@@ -1,5 +1,6 @@
 "use client";
 
+import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,7 @@ export function McpServerForm({
   server,
   pending,
   error,
+  sandboxed,
   onSubmit,
 }: {
   open: boolean;
@@ -49,6 +51,7 @@ export function McpServerForm({
   server?: McpServer;
   pending: boolean;
   error?: string;
+  sandboxed: boolean;
   onSubmit: (body: McpServerCreate) => void;
 }) {
   // Keyed on the server so reopening for another one starts from its saved values.
@@ -56,7 +59,14 @@ export function McpServerForm({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg">
         {open && (
-          <FormBody key={server?.id ?? "new"} server={server} pending={pending} error={error} onSubmit={onSubmit} />
+          <FormBody
+            key={server?.id ?? "new"}
+            server={server}
+            pending={pending}
+            error={error}
+            sandboxed={sandboxed}
+            onSubmit={onSubmit}
+          />
         )}
       </DialogContent>
     </Dialog>
@@ -68,11 +78,13 @@ function FormBody({
   server,
   pending,
   error,
+  sandboxed,
   onSubmit,
 }: {
   server?: McpServer;
   pending: boolean;
   error?: string;
+  sandboxed: boolean;
   onSubmit: (body: McpServerCreate) => void;
 }) {
   const [name, setName] = useState(server?.name ?? "");
@@ -105,7 +117,9 @@ function FormBody({
       <DialogHeader>
         <DialogTitle>{server ? `Edit ${server.name}` : "Add MCP server"}</DialogTitle>
         <DialogDescription className="text-pretty">
-          A local server the API starts as a process, once per session, in that session&apos;s workspace.
+          {sandboxed
+            ? "A program started inside each session's own computer, once per session, with the session's files as its working folder."
+            : "A local server the API starts as a process, once per session, in that session's workspace."}
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-1.5">
@@ -151,8 +165,22 @@ function FormBody({
           value={env}
           onChange={(e) => setEnv(e.target.value)}
           placeholder="GITHUB_TOKEN=…"
+          aria-describedby="mcp-env-note"
         />
-        <p className="text-xs text-muted-foreground">Encrypted in the database and visible only to you. The server gets these plus PATH and HOME.</p>
+        {sandboxed ? (
+          <p className="flex gap-1.5 text-xs text-pretty text-muted-foreground" id="mcp-env-note">
+            <TriangleAlert className="mt-px size-3.5 shrink-0" strokeWidth={1.75} />
+            <span>
+              Encrypted in the database and visible only to you. The server reads them inside the session&apos;s computer,
+              where the agent&apos;s <code className="font-mono">bash</code> can read them too, so use keys that allow only
+              what you&apos;d let the agent do.
+            </span>
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground" id="mcp-env-note">
+            Encrypted in the database and visible only to you. The server gets these plus PATH and HOME.
+          </p>
+        )}
       </div>
       {shown && <p className="text-sm text-pretty text-destructive">{shown}</p>}
       <DialogFooter>

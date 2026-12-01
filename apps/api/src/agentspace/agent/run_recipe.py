@@ -145,6 +145,10 @@ def run_recipe(
         """The model's catalog entry, or None when there's no catalog or it doesn't know the model."""
         return await lookup_model() if lookup_model else None
 
+    # Set when the run's loop is over. An MCP server still connecting in the background (ADR-017) may open the
+    # sandbox after that, and a finished run's stream must not get more events.
+    finished = False
+
     def workspace_for(emit: Emit, skills: list[Skill]) -> tuple[Workspace, list[Skill]]:
         """This run's workspace, and the skills as its tools reach them (copied into a sandbox, or in place)."""
         if settings.workspace_backend == "local":
@@ -154,7 +158,8 @@ def run_recipe(
 
         async def on_status(status: WorkspaceStatus, error: str | None) -> None:
             """Tell the UI the sandbox is starting, ready or failed, so a wait is never blank."""
-            await emit(WorkspaceStatusEvent(status=status, error=error))
+            if not finished:
+                await emit(WorkspaceStatusEvent(status=status, error=error))
 
         open_box = session_box(
             sandboxes,
@@ -223,6 +228,14 @@ def run_recipe(
 
     async def prompt_or_continue(emit: Emit) -> None:
         """This run: workspace, tools and skills, the agent loop, then compaction if the context needs it (ADR-009)."""
+        nonlocal finished  # TS: assigns the outer `let finished`, which Python would otherwise shadow
+        try:
+            await run_once(emit)
+        finally:
+            finished = True
+
+    async def run_once(emit: Emit) -> None:
+        """The body of `prompt_or_continue`."""
         run.workspace.mkdir(parents=True, exist_ok=True)
         # In a sandbox, bash can't reach our server or its secrets, so it's always allowed there (ADR-035).
         bash = settings.enable_bash or settings.workspace_backend != "local"
@@ -234,8 +247,9 @@ def run_recipe(
         workspace, skills = workspace_for(emit, found_skills)
         # Inside the run, so the stream is already open while slow servers are waited for.
         # Never for a read-only session: an MCP tool can do anything its server does, writes included.
+        # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         if mcp and mcp_servers and allows_mcp(session.tools):
-            tools.extend(await mcp.tools_for(session.id, run.workspace, list(mcp_servers)))
+            tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
         await agent(emit, prompt, tools, skills, workspace)
         if not settings.compaction_enabled:
             return

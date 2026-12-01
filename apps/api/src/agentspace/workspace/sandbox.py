@@ -2,25 +2,65 @@
 
 The sandbox itself is behind the `Box` port, so the vendor (Daytona, `workspace/daytona.py`) and a
 test fake are interchangeable. This module owns what every vendor shares: path checks, the error
-wording `LocalWorkspace` uses, the per-file lock, rg's exit codes, and the command time limit.
+wording `LocalWorkspace` uses, the per-file lock, rg's exit codes, the command time limit, and how a
+long-running program (a stdio MCP server) is started in a terminal and kept apart from the shell (ADR-036).
 """
 
 import asyncio
 import contextlib
+import logging
 import posixpath
 import shlex
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+import uuid
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import DirEntry, PathKind
+from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, PathKind
 from agentspace.workspace.file_lock import key_lock
+
+log = logging.getLogger(__name__)
 
 # Text chunks of a command's output, in the order they arrive.
 type OnOutput = Callable[[str], None]
+# Byte chunks of a terminal's output, in the order they arrive.
+type OnBytes = Callable[[bytes], None]
+
+# A spawned program's first line is typed into a terminal still in cooked mode, which cuts a line at 4,095 bytes.
+MAX_START_LINE_BYTES = 4000
+# How long a terminal may take to open and reach the program's `exec` (not the program's own start-up).
+SPAWN_START_TIMEOUT_S = 60
+# While a request to a spawned program is in flight, the sandbox is pinged this often so auto-stop (15 min
+# without API calls) doesn't stop it under the call, the rule `bash` follows (ADR-036).
+KEEPALIVE_SECONDS = 300
+# The end of a spawned program's stderr log read back to explain a failure, and how long that read may take.
+STDERR_TAIL_BYTES = 2000
+STDERR_READ_TIMEOUT_S = 30
+# The pre-start output (prompt, echoed command) kept to explain a terminal that closed before the program ran.
+START_OUTPUT_KEPT = 2000
+
+
+class Terminal(Protocol):
+    """An interactive shell in a sandbox, opened by `Box.terminal`: bytes in, one stream of bytes out."""
+
+    async def send(self, data: bytes) -> None:
+        """Type `data` into it. Raises `ConnectionError` once the terminal is gone."""
+        ...
+
+    async def wait(self) -> int | None:
+        """Wait until it closes: the shell's (or `exec`ed program's) exit code, or None if the connection was lost."""
+        ...
+
+    async def keep_awake(self) -> None:
+        """Tell the vendor the sandbox is in use, so auto-stop doesn't count it as idle; may raise `ToolError`."""
+        ...
+
+    async def kill(self) -> None:
+        """End it and every process in it, and close the connection; best effort, never raises."""
+        ...
 
 
 class Box(Protocol):
@@ -58,6 +98,14 @@ class Box(Protocol):
         """
         ...
 
+    async def terminal(self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes) -> Terminal:
+        """Open an interactive shell in `cwd`, `env` added to its environment, its output going to `on_output`.
+
+        `env` travels outside the URL and the command line (Daytona: a WebSocket subprotocol), so secrets
+        stay out of access logs and `ps`. The terminal stays open until it is killed or its shell exits.
+        """
+        ...
+
 
 # Opens (creates or wakes) the session's sandbox; called on first use, again only if it failed.
 type OpenBox = Callable[[], Awaitable[Box]]
@@ -66,14 +114,28 @@ type OpenBox = Callable[[], Awaitable[Box]]
 class SandboxWorkspace:
     """The folder `root` inside a sandbox, opened on first use, plus read-only folders (skills) reads may reach."""
 
-    def __init__(self, open_box: OpenBox, *, root: str, read_roots: Sequence[str] = (), default_timeout: float) -> None:
-        """`root` and `read_roots` are absolute paths in the sandbox; `default_timeout` caps a command given none."""
+    def __init__(
+        self,
+        open_box: OpenBox,
+        *,
+        root: str,
+        read_roots: Sequence[str] = (),
+        default_timeout: float,
+        keepalive_seconds: float = KEEPALIVE_SECONDS,
+    ) -> None:
+        """`root` and `read_roots` are absolute paths in the sandbox; `default_timeout` caps a command given none.
+
+        `keepalive_seconds`: how often a spawned program's request in flight pings the sandbox (tests shorten it).
+        """
         self._open_box = open_box
         self._box: Box | None = None
         self._opening = asyncio.Lock()
         self.root = posixpath.normpath(root)
         self.read_roots = tuple(posixpath.normpath(r) for r in read_roots)
         self.default_timeout = default_timeout
+        # Spawned programs' stderr logs: next to the workspace, so the model's file tools don't list them.
+        self.logs = posixpath.join(posixpath.dirname(self.root), ".agentspace", "mcp")
+        self.keepalive_seconds = keepalive_seconds
 
     async def _get_box(self) -> Box:
         """The sandbox, opened once; parallel tool calls wait for the same opening."""
@@ -82,6 +144,13 @@ class SandboxWorkspace:
                 # Not cached on failure, so the next tool call tries again.
                 self._box = await self._open_box()
             return self._box
+
+    async def _reopen_box(self, stale: Box) -> Box:
+        """Forget `stale` and open the sandbox again (waking it if it stopped); parallel callers share one reopen."""
+        async with self._opening:
+            if self._box is stale:
+                self._box = None
+        return await self._get_box()
 
     def _inside(self, path: str) -> str:
         """`path` as an absolute sandbox path, refused unless it is in the workspace.
@@ -203,6 +272,196 @@ class SandboxWorkspace:
             merged = f"exec 2>&1\n{command}"
             async with asyncio.timeout(timeout or self.default_timeout):
                 return await box.run(merged, cwd=self.root, on_stdout=write, on_stderr=write)
+
+    async def spawn(self, command: str, args: Sequence[str], *, env: Mapping[str, str], name: str) -> "TerminalProcess":
+        """Start `command` in a terminal in the workspace root, its stdout clean and its stderr in `<logs>/<name>.log`.
+
+        The terminal is switched to raw mode first: cooked mode cuts any line over 4,095 bytes, and echo would
+        send our own input back as output (step 60 spike). Everything before a one-time marker, printed just
+        before the program takes over the shell with `exec`, is the shell's own noise and is dropped.
+        """
+        if not SPAWN_NAME.fullmatch(name):
+            raise ValueError(f"Not a valid process name: {name!r}")
+        log_file = f"{self.logs}/{name}.log"
+        # Printed in two halves, so the shell's echo of this very line never contains the whole marker.
+        left, right = uuid.uuid4().hex, uuid.uuid4().hex
+        program = shlex.join([command, *args])
+        # `2>` (not `2>>`): each start gets a fresh log, so its tail never shows an older run's error.
+        # The bare `exec 2>` moves the shell's own stderr to the log too, so what the shell says after the
+        # marker (bash 5 prints "exit" when it quits) can't leak into the program's output.
+        # `exec` only returns when it failed (say, command not found); `exit` then ends the terminal with its code.
+        start = (
+            f"mkdir -p {shlex.quote(self.logs)} && stty raw -echo && printf '%s%s\\n' {left} {right} && "
+            f"exec 2>{shlex.quote(log_file)} && exec {program}; exit $?\n"
+        )
+        if len(start.encode()) > MAX_START_LINE_BYTES:
+            raise ToolError(f"The command line of '{command}' is too long to start in the sandbox.")
+        marker = (left + right).encode()
+        box = await self._get_box()
+        process = TerminalProcess(box, marker=marker, log_file=log_file, keepalive=self.keepalive_seconds)
+        try:
+            terminal = await box.terminal(cwd=self.root, env=env, on_output=process.feed)
+        except ToolError:
+            # The sandbox may have stopped since this workspace opened it (Daytona refuses the terminal, 400).
+            # Open it again, which wakes it, and try once more; nothing has started yet, so a retry is safe.
+            box = await self._reopen_box(box)
+            process = TerminalProcess(box, marker=marker, log_file=log_file, keepalive=self.keepalive_seconds)
+            terminal = await box.terminal(cwd=self.root, env=env, on_output=process.feed)
+        try:
+            await process.attach(terminal, start.encode())
+        except BaseException:
+            # TS: like `catch (e) { await process.kill(); throw e }`; BaseException also covers cancellation.
+            await process.kill()
+            raise
+        return process
+
+
+class TerminalProcess:
+    """A program running in a sandbox terminal, behind the `Process` protocol; made by `SandboxWorkspace.spawn`."""
+
+    def __init__(self, box: Box, *, marker: bytes, log_file: str, keepalive: float) -> None:
+        """Not started until `attach`; `marker` is the line that says the shell's noise is over."""
+        self._box = box
+        self._marker = marker + b"\n"
+        self._log_file = log_file
+        self._keepalive = keepalive
+        self._terminal: Terminal | None = None
+        self._before = b""
+        """Output before the marker: the prompt and echoed input, dropped (its end kept for errors)."""
+        self._started = asyncio.Event()
+        self._pending = b""
+        self._lines: asyncio.Queue[bytes | None] = asyncio.Queue()  # None marks the end of stdout
+        self._ended = False
+        self._watcher: asyncio.Task[int | None] | None = None
+        self._busy = 0
+        self._pinger: asyncio.Task[None] | None = None
+
+    def feed(self, chunk: bytes) -> None:
+        """One chunk of terminal output: dropped until the marker line, then split into stdout lines."""
+        if self._ended:
+            return
+        if not self._started.is_set():
+            data = self._before + chunk
+            at = data.find(self._marker)
+            if at == -1:
+                # Keep enough to find a marker cut across two chunks, and the end for an error message.
+                self._before = data[-max(START_OUTPUT_KEPT, len(self._marker)) :]
+                return
+            self._before = data[:at][-START_OUTPUT_KEPT:]
+            self._started.set()
+            chunk = data[at + len(self._marker) :]
+        *lines, self._pending = (self._pending + chunk).split(b"\n")  # TS: like const [...lines, last] = ...
+        for line in lines:
+            self._lines.put_nowait(line)
+        if len(self._pending) > MAX_LINE_BYTES:
+            log.warning("A spawned program's stdout line passed %d bytes; ending its stream.", MAX_LINE_BYTES)
+            self._end()
+
+    async def attach(self, terminal: Terminal, start: bytes) -> None:
+        """Type the start line into `terminal` and wait until the program has taken over (the marker came)."""
+        self._terminal = terminal
+        self._watcher = asyncio.create_task(self._watch(terminal))
+        await terminal.send(start)
+        started = asyncio.create_task(self._started.wait())
+        try:
+            done, _ = await asyncio.wait(
+                {started, self._watcher}, timeout=SPAWN_START_TIMEOUT_S, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            started.cancel()
+        if self._started.is_set():
+            return
+        seen = self._before.decode(errors="replace").strip()[-500:]
+        if self._watcher in done:
+            raise ToolError(f"The sandbox's terminal closed before the program started. Its output:\n{seen}")
+        raise ToolError(f"The sandbox's terminal didn't start the program within {SPAWN_START_TIMEOUT_S} s.")
+
+    async def _watch(self, terminal: Terminal) -> int | None:
+        """Wait for the terminal to close, then end stdout; returns what `wait` reports."""
+        try:
+            return await terminal.wait()
+        finally:
+            self._end()
+
+    def _end(self) -> None:
+        """End stdout once: what's left of a line, then the end marker."""
+        if self._ended:
+            return
+        self._ended = True
+        if self._pending and self._started.is_set() and len(self._pending) <= MAX_LINE_BYTES:
+            self._lines.put_nowait(self._pending)
+        self._pending = b""
+        self._lines.put_nowait(None)
+
+    async def lines(self) -> AsyncIterator[bytes]:
+        """stdout lines, in order, until the terminal closes."""
+        while (line := await self._lines.get()) is not None:
+            yield line
+
+    async def write(self, data: bytes) -> None:
+        """Type `data` into the terminal; raw mode passes it to the program as it is."""
+        if self._terminal is None or self._ended:
+            raise ConnectionError("The program's terminal is closed.")
+        await self._terminal.send(data)
+
+    async def wait(self) -> int | None:
+        """The program's exit code, or None when the connection to the sandbox was lost."""
+        assert self._watcher is not None, "wait() before attach()"
+        # TS: shield: a caller that stops waiting doesn't stop the watcher everyone else relies on.
+        return await asyncio.shield(self._watcher)
+
+    async def stderr_tail(self) -> str:
+        """The end of the program's stderr log, read with a command in the sandbox; "" if it can't be read."""
+        out: list[str] = []
+        command = f"tail -c {STDERR_TAIL_BYTES} {shlex.quote(self._log_file)} 2>/dev/null || true"
+        try:
+            async with asyncio.timeout(STDERR_READ_TIMEOUT_S):
+                await self._box.run(command, cwd="/", on_stdout=out.append, on_stderr=lambda _chunk: None)
+        except (ToolError, TimeoutError) as exc:
+            log.warning("Reading %s failed: %s", self._log_file, exc)
+            return ""
+        return "".join(out)
+
+    # TS: @asynccontextmanager turns this generator into something for `async with`; code before `yield` runs on
+    # entry, the `finally` on exit, like a try/finally around the block.
+    @contextlib.asynccontextmanager
+    async def keep_awake(self) -> AsyncGenerator[None]:
+        """Ping the sandbox every `keepalive` seconds while at least one block is inside."""
+        self._busy += 1
+        if self._pinger is None:
+            self._pinger = asyncio.create_task(self._ping())
+        try:
+            yield
+        finally:
+            self._busy -= 1
+            if self._busy == 0 and self._pinger is not None:
+                self._pinger.cancel()
+                self._pinger = None
+
+    async def _ping(self) -> None:
+        """Keep the sandbox awake until cancelled; a failed ping is logged, and the call goes on."""
+        while True:
+            await asyncio.sleep(self._keepalive)
+            if self._terminal is None:
+                continue
+            try:
+                await self._terminal.keep_awake()
+            except ToolError as exc:
+                log.warning("Keeping the sandbox awake for a spawned program failed: %s", exc)
+
+    async def kill(self) -> None:
+        """Kill the terminal, which takes the program (and what it started) with it."""
+        if self._pinger is not None:
+            self._pinger.cancel()
+            self._pinger = None
+        if self._terminal is not None:
+            await self._terminal.kill()
+        if self._watcher is not None:
+            # A killed terminal closes at once; `wait` (unlike `wait_for`) never raises, so this can't fail the kill.
+            await asyncio.wait({self._watcher}, timeout=5)
+            if not self._watcher.done():
+                self._watcher.cancel()
+        self._end()
 
 
 def _normalize(root: str, path: str) -> str:

@@ -1049,7 +1049,7 @@
           "mcp"
         ],
         "summary": "Test Server",
-        "description": "Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.\n\n403 while MCP is off, since this runs the server's command on the host.",
+        "description": "Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.\n\nWith a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a\nminute). 403 while MCP is off on this server, since this would run the server's command on the host.",
         "operationId": "test_server_mcp_servers__server_id__test_post",
         "security": [
           {
@@ -1671,6 +1671,10 @@
             "type": "boolean",
             "title": "Mcp Enabled"
           },
+          "runs_in_sandbox": {
+            "type": "boolean",
+            "title": "Runs In Sandbox"
+          },
           "admin_token_set": {
             "type": "boolean",
             "title": "Admin Token Set"
@@ -1686,11 +1690,12 @@
         "type": "object",
         "required": [
           "mcp_enabled",
+          "runs_in_sandbox",
           "admin_token_set",
           "servers"
         ],
         "title": "McpServerList",
-        "description": "The saved servers, and whether the API starts them at all."
+        "description": "The saved servers, where they run, and whether the API starts them at all."
       },
       "McpServerPublic": {
         "properties": {

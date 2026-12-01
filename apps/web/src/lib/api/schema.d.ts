@@ -396,7 +396,8 @@ export interface paths {
          * Test Server
          * @description Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.
          *
-         *     403 while MCP is off, since this runs the server's command on the host.
+         *     With a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a
+         *     minute). 403 while MCP is off on this server, since this would run the server's command on the host.
          */
         post: operations["test_server_mcp_servers__server_id__test_post"];
         delete?: never;
@@ -653,11 +654,13 @@ export interface components {
         };
         /**
          * McpServerList
-         * @description The saved servers, and whether the API starts them at all.
+         * @description The saved servers, where they run, and whether the API starts them at all.
          */
         McpServerList: {
             /** Mcp Enabled */
             mcp_enabled: boolean;
+            /** Runs In Sandbox */
+            runs_in_sandbox: boolean;
             /** Admin Token Set */
             admin_token_set: boolean;
             /** Servers */

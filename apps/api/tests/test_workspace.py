@@ -9,6 +9,7 @@ import asyncio
 import os
 import shlex
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
@@ -284,3 +285,67 @@ async def test_exec_returns_when_a_background_child_holds_the_output_and_kills_i
     assert time.monotonic() - started < 15  # not held open until the child's 30 s are up
     assert (tmp_path / "o.log").read_text() == "hi\n"
     assert await sh(ws, "kill -0 $(cat child.pid) 2>/dev/null && echo ALIVE || echo DEAD", tmp_path) == "DEAD\n"
+
+
+# --- spawn: a long-running program, talked to both ways (ADR-036) ----------------------------------------------------
+
+# Upper-cases each stdin line back to stdout, logs to stderr, and exits with the code a line `exit N` asks for.
+PROGRAM = """
+import os, sys
+print("started in", os.getcwd(), "token", os.environ.get("SPAWN_TOKEN"), file=sys.stderr, flush=True)
+for line in sys.stdin:
+    if line.startswith("exit "):
+        print("leaving on request", file=sys.stderr, flush=True)
+        sys.exit(int(line.split()[1]))
+    sys.stdout.write(line.upper())
+    sys.stdout.flush()
+"""
+
+
+def python_for(backend: Backend) -> str:
+    """This test run's Python on this machine; the sandbox image's own in Daytona."""
+    return "python3" if backend.name == "daytona" else sys.executable
+
+
+async def test_spawn_talks_both_ways_in_the_root_and_keeps_stderr_apart(backend: Backend) -> None:
+    ws = backend.make([])
+    process = await ws.spawn(python_for(backend), ["-u", "-c", PROGRAM], env={"SPAWN_TOKEN": "t0k"}, name="upper")
+    try:
+        lines = aiter(process.lines())  # TS: like taking `[Symbol.asyncIterator]()` once and calling next() on it
+        # Past a cooked terminal's 4,095-byte line, and past what Daytona takes as one WebSocket message (~64 KiB).
+        long = "ab" * 100_000
+        for text in ("hello", long, "héllo 👋"):
+            await process.write(f"{text}\n".encode())
+            assert (await anext(lines)).decode() == text.upper()
+        await process.write(b"exit 4\n")
+        assert await anext(lines, None) is None  # stdout ended
+        assert await process.wait() == 4
+        tail = await process.stderr_tail()
+        # Only the program's own stderr: no shell prompt, no echoed input, and stdout never mixed in.
+        assert f"started in {backend.root} token t0k" in tail and "leaving on request" in tail
+        assert "HELLO" not in tail
+    finally:
+        await process.kill()
+
+
+async def test_kill_stops_a_spawned_program_and_ends_its_output(backend: Backend) -> None:
+    ws = backend.make([])
+    process = await ws.spawn(python_for(backend), ["-c", "import time; time.sleep(120)"], env={}, name="sleeper")
+    async with asyncio.timeout(30):
+        await process.kill()
+        assert [line async for line in process.lines()] == []
+        await process.wait()
+        await process.kill()  # twice is fine
+
+
+async def test_a_spawned_program_that_does_not_exist_says_so(backend: Backend) -> None:
+    ws = backend.make([])
+    try:
+        process = await ws.spawn("definitely-not-a-command-xyz", [], env={}, name="missing")
+    except ToolError as exc:  # this server: the start itself fails
+        assert "definitely-not-a-command-xyz" in str(exc)
+        return
+    # A sandbox: the shell's `exec` fails, the terminal closes with 127, and the log says why.
+    assert [line async for line in process.lines()] == []
+    assert await process.wait() == 127
+    assert "not found" in await process.stderr_tail()
