@@ -1,0 +1,202 @@
+{
+  "_meta": {
+    "generated": "2026-12-01",
+    "session": "claude.ai web chat (Claude Opus 5.5), Firecracker sandbox",
+    "notes": [
+      "Parameter schemas are reproduced from the tool definitions loaded in this session.",
+      "Descriptions are condensed to their usage rules; the originals are often several paragraphs.",
+      "'deferred' tools exist but their schemas only load on demand via ToolSearch, so only names are listed for them."
+    ]
+  },
+  "sandbox": [
+    {
+      "name": "Bash",
+      "description": "Run a bash command in the sandbox VM (as root). cd persists within working dirs. Avoid cat/head/sed/echo for file work (use Read/Write/Edit). Background runs are killed a few minutes after the reply ends.",
+      "params": {
+        "command": {"type": "string", "required": true},
+        "description": {"type": "string", "desc": "Plain-language description of what the command does"},
+        "timeout": {"type": "number", "desc": "ms; default 120000, max 600000 foreground"},
+        "run_in_background": {"type": "boolean"}
+      }
+    },
+    {
+      "name": "Read",
+      "description": "Read a file (cat -n format, 2000 lines default). Also renders images, PDFs (pages param, max 20/request), and .ipynb.",
+      "params": {
+        "file_path": {"type": "string", "required": true, "desc": "absolute path"},
+        "offset": {"type": "integer"},
+        "limit": {"type": "integer"},
+        "pages": {"type": "string", "desc": "PDF page range e.g. '1-5'"},
+        "allow_large": {"type": "boolean"}
+      }
+    },
+    {
+      "name": "Write",
+      "description": "Create or overwrite a file. Must Read an existing file first before overwriting.",
+      "params": {
+        "file_path": {"type": "string", "required": true},
+        "content": {"type": "string", "required": true}
+      }
+    },
+    {
+      "name": "Edit",
+      "description": "Exact string replacement in a file. old_string must be unique unless replace_all.",
+      "params": {
+        "file_path": {"type": "string", "required": true},
+        "old_string": {"type": "string", "required": true},
+        "new_string": {"type": "string", "required": true},
+        "replace_all": {"type": "boolean", "default": false}
+      }
+    }
+  ],
+  "web_and_info": [
+    {
+      "name": "WebSearch",
+      "description": "Web search, returns ~10 results with titles/URLs. 'standard' by default; 'extended' for niche/recent/hard facts (costlier).",
+      "params": {
+        "query": {"type": "string", "required": true, "minLength": 2},
+        "mode": {"enum": ["standard", "extended"], "required": true},
+        "allowed_domains": {"type": "array<string>"},
+        "blocked_domains": {"type": "array<string>"}
+      }
+    },
+    {
+      "name": "WebFetch",
+      "description": "Fetch a URL already seen in the conversation, convert to markdown, and have a small model answer `prompt` about it. Not raw HTML. Fails on auth/localhost.",
+      "params": {
+        "url": {"type": "string", "format": "uri", "required": true},
+        "prompt": {"type": "string", "required": true},
+        "offset": {"type": "integer", "desc": "char offset to read further into long pages"}
+      }
+    },
+    {
+      "name": "mcp__claude_ai__image_search",
+      "description": "Find images on the web, rendered inline. Not for copyrighted characters, sports, movie stills, minors, graphic content.",
+      "params": {
+        "query": {"type": "string", "required": true},
+        "max_results": {"type": "integer", "min": 3, "max": 5}
+      }
+    },
+    {
+      "name": "mcp__claude_ai__launch_extended_search_task",
+      "description": "Launch a long-running research agent. Only when Advanced Research is enabled.",
+      "params": {
+        "command": {"type": "string", "required": true},
+        "output_markdown_artifact": {"type": "boolean"},
+        "output_react_artifact": {"type": "boolean"}
+      }
+    },
+    {"name": "mcp__claude_ai__read_research_report", "params": {"task_id": {"type": "string", "required": true}}},
+    {"name": "mcp__claude_ai__current_time", "description": "Current ISO timestamp in user's timezone.", "params": {}},
+    {"name": "mcp__claude_ai__approximate_location", "description": "City/region/country from latest message's IP. Only for location-dependent requests.", "params": {}},
+    {
+      "name": "mcp__claude_ai__us_election_info",
+      "description": "Live AP results for US races/chambers.",
+      "params": {
+        "results": {"type": "object", "props": ["kind(race|chamber)", "year", "state", "office", "district", "chamber", "election(general|runoff|special)", "race_name"]},
+        "shows_results_card": {"type": "boolean"},
+        "language": {"enum": ["en", "es"]}
+      }
+    },
+    {
+      "name": "mcp__widgets__fetch_sports_data",
+      "params": {
+        "data_type": {"enum": ["scores", "standings", "game_stats"], "required": true},
+        "league": {"enum": ["nfl","nba","nhl","mlb","wnba","ncaafb","ncaamb","ncaawb","epl","la_liga","serie_a","bundesliga","ligue_1","mls","champions_league","world_cup","tennis","golf","nascar","cricket","mma"], "required": true},
+        "team": {"type": "string"},
+        "game_id": {"type": "string"}
+      }
+    },
+    {"name": "mcp__widgets__weather_fetch", "params": {"latitude": {"type": "number", "required": true}, "longitude": {"type": "number", "required": true}, "location_name": {"type": "string", "required": true}}},
+    {
+      "name": "mcp__widgets__places_search",
+      "description": "Google Places search, 1-10 parallel queries. Results must be shown via places_map_display_v0 or text.",
+      "params": {
+        "queries": {"type": "array<{query:string, max_results?:1-10}>", "required": true},
+        "location_bias_lat": {"type": "number"},
+        "location_bias_lng": {"type": "number"},
+        "location_bias_radius": {"type": "number"}
+      }
+    }
+  ],
+  "display_widgets": [
+    {"name": "mcp__visualize__read_me", "description": "Load design guidance before show_widget.", "params": {"modules": {"type": "array", "enum": ["diagram","mockup","interactive","data_viz","art","chart","elicitation"]}, "platform": {"enum": ["mobile","desktop","unknown"]}}},
+    {"name": "mcp__visualize__show_widget", "description": "Render inline SVG or HTML (scripts allowed; sendPrompt() available).", "params": {"title": {"type": "string", "required": true}, "widget_code": {"type": "string", "required": true}, "loading_messages": {"type": "array<string>", "min": 1, "max": 4, "required": true}}},
+    {"name": "mcp__widgets__chart_display_v0", "description": "Native line/bar/scatter chart, max 12 series.", "params": {"style": {"enum": ["line","bar","scatter"], "required": true}, "series": {"type": "array<{name?, color?, values?|points?}>", "required": true}, "title": {"type": "string"}, "x_axis": {"type": "object", "props": ["data","min","max","scale","title"]}, "y_axis": {"type": "object"}}},
+    {"name": "mcp__widgets__comparison_card_display_v0", "params": {"products": "2-3 × {name, price?, url?, attributes[2-8]{label,value}}", "summary": "string"}},
+    {"name": "mcp__widgets__featured_card_display_v0", "params": {"products": "1 × {name, price?, url?, blurb?}", "summary": "string"}},
+    {"name": "mcp__widgets__product_carousel_display_v0", "params": {"products": "1-6 × {name, price?, url?, blurb?}", "summary": "string"}},
+    {"name": "mcp__widgets__places_map_display_v0", "params": {"locations": "array<{name, latitude, longitude, place_id?, notes?, address?, arrival_time?}>", "days": "array<{day_number, title?, narrative?, locations[]}>", "mode": "markers|itinerary", "show_route": "boolean", "travel_mode": "driving|walking|transit|bicycling", "title": "string", "narrative": "string"}},
+    {"name": "mcp__widgets__places_list_display_v0", "params": {"places": "1-8 × {name, description?, tips?[≤3]}", "summary": "string"}},
+    {"name": "mcp__widgets__itinerary_display_v0", "params": {"days": "1-7 × {day_label, stops[1-12]{name, time?, blurb?}}", "title": "string", "summary": "string"}},
+    {"name": "mcp__widgets__link_preview_display_v0", "params": {"links": "1-6 × {url, title, domain?, snippet?}", "summary": "string"}},
+    {"name": "mcp__widgets__message_compose_v1", "params": {"kind": "email|textMessage|other", "variants": "array<{label, body, subject?}>", "summary_title": "string"}},
+    {"name": "mcp__widgets__options_card_display_v0", "description": "Health-only options card.", "params": {"options": "2-8 × {title, description, bullets[2-8]}", "title": "string", "summary": "string"}},
+    {"name": "mcp__widgets__quiz_display_v0", "params": {"title": "string", "questions": "array<{id, question_type:'multiple_choice', prompt, options[{id,text}], correct_option_id, explanation, hint?, correct_feedback?, incorrect_feedback?}>", "initial_mode": "quiz|flashcards", "description": "string", "summary": "string"}},
+    {"name": "mcp__widgets__recipe_display_v0", "params": {"title": "string", "ingredients": "array<{id(4 chars), name, amount, unit?}>", "steps": "array<{id, title, content (use {ingredient_id}), timer_seconds?}>", "base_servings": "int", "description": "string", "notes": "string"}},
+    {"name": "mcp__widgets__step_card_display_v0", "params": {"steps": "2-8 × {title, description}", "summary": "string"}},
+    {"name": "mcp__widgets__translation_display_v0", "params": {"source_text": "string", "translation": "string", "source_language": "string", "target_language": "string", "target_lang": "BCP-47", "source_lang": "BCP-47", "pronunciation": "string (non-Latin targets)", "summary": "string"}}
+  ],
+  "artifacts": [
+    {"name": "mcp__claude-artifacts__guide", "description": "Read publishing rules; topics pages/design/editorial/diagrams.", "params": {"topic": {"enum": ["pages","design","editorial","diagrams"]}}},
+    {"name": "mcp__claude-artifacts__publish_version", "description": "Create (omit slug) or republish an HTML artifact. Optimistic concurrency via base_version. 16 MiB cap.", "params": {"content": {"type": "string", "required": true, "desc": "full HTML starting <!DOCTYPE html>"}, "slug": "string", "base_version": "string", "title": "string", "icon": "string", "label": "string", "contract": "semver", "deadline": "now|15m|1h|24h|7d|ISO", "shared_live": "users|org|public", "artifact_title": "string", "favicon": "string (legacy)"}},
+    {"name": "mcp__claude-artifacts__publish_files", "description": "Publish from files on disk (bytes don't pass through the model). ≤256 files, 32 MiB/file, 64 MiB/call. mode patch|replace.", "params": {"files": {"type": "array<{as, path?, uri?}>", "required": true}, "slug": "string", "base_version": "string", "title": "string", "icon": "string", "label": "string", "mode": "patch|replace", "remove": "array<string>", "contract": "string", "shared_live": "string", "artifact_title": "string"}},
+    {"name": "mcp__claude-artifacts__edit_version", "description": "Find/replace edits on live index.html (or another text file), published as one new version.", "params": {"slug": {"required": true}, "base_version": {"required": true}, "edits": {"type": "array<{old_text,new_text}>", "min": 1, "max": 64, "required": true}, "path": "string", "title": "string", "label": "string", "shared_live": "string", "artifact_title": "string"}},
+    {"name": "mcp__claude-artifacts__get_artifact", "description": "Metadata only (version, title, read mode, URL).", "params": {"slug": {"type": "string", "required": true}}},
+    {"name": "mcp__claude-artifacts__read_artifact", "description": "Read the HTML of an artifact the user can open.", "params": {"slug": {"required": true}, "offset": "int", "limit": "int"}},
+    {"name": "mcp__claude-artifacts__list_artifacts", "params": {"query": "string", "type": "string", "shared_only": "boolean", "paged": "boolean", "cursor": "string", "limit": "number"}},
+    {"_deferred": ["create_from_type", "list_types", "describe_type", "describe_capabilities", "declare_capabilities", "read_declaration", "list_files", "read_file", "copy_file", "copy_asset", "upload_asset", "list_assets", "read_asset", "delete_asset", "delete_artifact", "create_folder", "list_folders", "move_to_folder", "pin_artifact", "unpin_artifact", "watch", "unwatch", "read_comments", "reply_comment", "resolve_comment", "reply_shared_comment", "read_shared_artifact", "db_get", "db_list", "db_query", "db_write", "db_str_replace", "db_profiles", "db_rules_get", "db_usage", "db_whoami"]}
+  ],
+  "claude_docs": [
+    {"name": "mcp__Claude_Docs__batch", "description": "Create a doc or apply several ops atomically.", "params": {"container": "{kind, id?, create?}", "batch": "array", "opId": "string", "verbose": "boolean"}},
+    {"name": "mcp__Claude_Docs__update", "description": "Edit tab contents, rename doc/tab, change a stored value.", "params": {"ref": {"required": true, "shape": "{object: project|file|node|utterance|enum, id}"}, "payload": {"required": true, "type": "object|string"}, "container": "{kind,id,version?}", "answering": "string", "engine": "string", "opId": "string", "verbose": "boolean"}},
+    {"name": "mcp__Claude_Docs__guide", "params": {"items": "array e.g. ['topic.index','topic.editing','refusal.<code>']"}},
+    {"_deferred": ["create", "read", "query", "export", "delete"]}
+  ],
+  "user_communication": [
+    {"name": "SendUserMessage", "params": {"message": {"type": "string", "required": true}}},
+    {"name": "SendUserFile", "params": {"files": {"type": "array<string>", "required": true}, "status": {"enum": ["normal","proactive"], "required": true}, "caption": "string", "display": "render|attach"}},
+    {"name": "AskUserQuestion", "params": {"questions": "1-4 × {question, header(≤12 chars), options[2-4]{label, description?, preview?}, multiSelect}"}},
+    {"name": "TaskCreate", "params": {"subject": {"required": true}, "description": {"required": true}, "activeForm": "string", "metadata": "object"}},
+    {"name": "TaskUpdate", "params": {"taskId": {"required": true}, "status": "pending|in_progress|completed|deleted", "subject": "string", "description": "string", "activeForm": "string", "owner": "string", "metadata": "object", "addBlocks": "array", "addBlockedBy": "array"}},
+    {"name": "ReadNotifications", "description": "Read queued GitHub/scheduled/cross-session notifications.", "params": {}},
+    {"name": "ReportFindings", "description": "Typed code-review findings for the UI.", "params": {"findings": "array<{file, summary, failure_scenario, line?, severity?, category?, verdict?, outcome?, short_summary?}>", "level": "low|medium|high|xhigh|max"}}
+  ],
+  "memory": [
+    {"name": "mcp__memory__memory_list", "params": {"path_prefix": "string", "cursor": "string", "include_preview": "boolean"}},
+    {"name": "mcp__memory__memory_read", "params": {"path": "string | array<string> (≤20)"}},
+    {"name": "mcp__memory__memory_write", "params": {"path": "string", "content": "string", "if_version": "version token or 'new'"}},
+    {"name": "mcp__memory__memory_str_replace", "params": {"path": "string", "old_str": "string", "new_str": "string", "if_version": "string"}},
+    {"name": "mcp__memory__memory_append", "params": {"path": "string", "content": "string", "if_version": "string"}},
+    {"_deferred": ["memory_delete"]}
+  ],
+  "scheduling_and_github": [
+    {"name": "mcp__claude-code-remote__send_later", "description": "One-shot message back into THIS chat later.", "params": {"message": {"required": true}, "at": "ISO or local[TZ]", "delay_minutes": "int ≥1", "name": "string", "initiation": "human_request|human_schedule|own_followup|own_initiative"}},
+    {"name": "mcp__claude-code-remote__create_trigger", "description": "Scheduled task; each run is a fresh session.", "params": {"name": {"required": true}, "prompt": {"required": true}, "initiation": {"required": true}, "cron_expression": "5-field, optional CRON_TZ=", "run_once_at": "ISO", "environment_id": "env_…", "requires_local_device": "boolean", "folders": "array<abs path>", "notifications": "{push?, email?}", "permission_mode": "default"}},
+    {"name": "mcp__claude-code-remote__add_repo", "params": {"owner": {"required": true}, "repo": {"required": true}, "access": "read|push"}},
+    {"name": "mcp__claude-code-remote__list_repos", "params": {"query": "string", "limit": "int ≤200"}},
+    {"name": "mcp__claude-code-remote__register_repo_root", "params": {"owner": "string", "repo": "string", "directory": "abs path"}},
+    {"_deferred": ["list_triggers", "update_trigger", "delete_trigger", "fire_trigger"]}
+  ],
+  "agents_and_extensions": [
+    {"name": "Agent", "description": "Spawn a subagent (general-purpose, Explore, Plan, claude, statusline-setup) or 'fork' of self. Only when the user asks.", "params": {"description": {"required": true}, "prompt": {"required": true}, "subagent_type": "string", "model": "sonnet|opus|haiku|fable", "effort": "low…max", "isolation": "worktree|remote", "run_in_background": "boolean"}},
+    {"name": "Skill", "description": "Load a skill's SKILL.md instructions (xlsx, pptx, docx, pdf, frontend-design, dataviz, deep-research, …).", "params": {"skill": {"required": true}, "args": "string"}},
+    {"name": "ToolSearch", "description": "Load schemas for deferred tools.", "params": {"query": {"required": true, "desc": "'select:A,B' or keywords"}, "max_results": "number"}},
+    {"name": "SearchMcpRegistry", "params": {"keywords": "array<string> 1-8"}},
+    {"name": "SuggestConnectors", "params": {"uuids": "array<string>"}},
+    {"name": "RefreshMcpTools", "params": {"server": "string"}},
+    {"name": "SearchPlugins", "params": {"keywords": "array<string>"}},
+    {"name": "SuggestPluginInstall", "params": {"contextLabel": "string", "plugins": "array<{pluginId, pluginName, description, skills?}>", "trigger": "user_asked|proactive"}},
+    {"name": "SuggestSkills", "params": {"keywords": "array<string>", "contextLabel": "string", "trigger": "user_asked|proactive"}},
+    {"name": "propose_skills", "params": {"proposals": "1-3 × {name, kind: new|improvement, description, skillMd?, edits?, target?, evidence?}"}},
+    {"name": "ShowOnboardingRolePicker", "params": {}},
+    {"name": "mcp__claude_ai__show_recommendation_cards", "params": {"app_ids": "array of ios|android|claude_code_terminal|claude_code_vscode|claude_code_jetbrains|excel|powerpoint|word|outlook|chrome", "descriptions": "object"}},
+    {"name": "mcp__claude_ai__end_conversation", "description": "Last resort for abusive conversations; requires confirmation.", "params": {}}
+  ],
+  "user_device_and_browsers": [
+    {"name": "enable__mcp__remote-devices__computer", "description": "Turn on computer use on the user's own machine (via Claude desktop app).", "params": {"task": "string"}},
+    {"_deferred_enable": ["enable__mcp__remote-devices__Claude_Browser"]},
+    {"_deferred_claude_in_chrome": ["tabs_context_mcp", "tabs_create_mcp", "tabs_close_mcp", "navigate", "computer", "read_page", "get_page_text", "find", "form_input", "file_upload", "upload_image", "javascript_tool", "read_console_messages", "read_network_requests", "resize_window", "gif_creator", "browser_batch", "list_connected_browsers", "select_browser"]}
+  ],
+  "other_deferred": ["ListConnectors", "ListPlugins", "ListSkills", "SearchSkills", "ListMcpResourcesTool", "ReadMcpResourceTool", "ReadMcpResourceDirTool", "McpTaskCheck", "McpTaskShowQuestion", "Monitor", "NotebookEdit", "PushNotification", "SendMessage", "TaskGet", "TaskList", "TaskStop"]
+}
