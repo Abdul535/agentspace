@@ -202,3 +202,16 @@ Where the first change differs from, or adds to, the decision above:
 - **The settings-page Test** allows 120 s for start and handshake (was 60), plus the sandbox's own open or wake.
   The Next.js proxy's 30 s default timeout is raised to 600 s, so a first test that creates the sandbox and
   downloads the server with `npx` isn't cut off.
+- **Found on a real sandbox (2026-12-02):**
+  - Daytona's terminal drops the connection, with no exit code, on any single WebSocket message over about
+    64 KiB: 64,000 bytes got through and 70,000 didn't. The spike only tried up to 10 KB. `DaytonaTerminal.send`
+    now sends at most 32 KiB per message, in order, under a lock. `test_spawn_talks_both_ways...[daytona]`
+    sends a 200 KB line.
+  - After a stop, Daytona refuses a new terminal on the stopped sandbox (HTTP 400). `spawn` then opens the
+    sandbox again, which wakes it, and retries once. So the first call after a stop works in the same run,
+    instead of failing once.
+  - The sandbox's interactive shell is zsh. The start line works there as it does in bash.
+  - `@modelcontextprotocol/server-filesystem` in a real sandbox: connected in about 8 s with 16 tools; a
+    104 KB write landed intact (sha256); the log held its stderr; closing left no server process.
+  - A call in flight when the sandbox stopped failed 2.3 s later with the "computer stopped" error. It wasn't
+    retried, and the next call reconnected in about 6 s, wake included.

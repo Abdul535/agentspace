@@ -51,6 +51,9 @@ KEEPALIVE_SECONDS = 300
 DRAIN_SECONDS = 0.5
 # A terminal is this wide, so the shell's echo of a start line rarely wraps (it is dropped anyway).
 TERMINAL_COLUMNS = 400
+# The largest piece of input sent as one WebSocket message. Measured on a real sandbox (2026-12-02): a
+# 64,000-byte message got through, a 70,000-byte one closed the terminal with no exit code. Halved for margin.
+TERMINAL_FRAME_BYTES = 32 * 1024
 
 # States a sandbox passes through on its way to running or stopped; we wait them out.
 _WAKING = {SandboxState.CREATING, SandboxState.STARTING, SandboxState.RESTORING, SandboxState.RESUMING}
@@ -199,12 +202,18 @@ class DaytonaTerminal:
         self._sandbox = sandbox
         self._handle = handle
         self._session = session
+        self._sending = asyncio.Lock()
 
     async def send(self, data: bytes) -> None:
-        """One WebSocket message; a dead socket (the sandbox stopped) is a `ConnectionError`."""
+        """`data` in frames of at most `TERMINAL_FRAME_BYTES`, in order; a dead socket is a `ConnectionError`.
+
+        One lock for the whole write, so two writers' frames never interleave.
+        """
         try:
-            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
-                await self._handle.send_input(data)
+            async with self._sending:
+                for start in range(0, len(data), TERMINAL_FRAME_BYTES):
+                    async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                        await self._handle.send_input(data[start : start + TERMINAL_FRAME_BYTES])
         except (DaytonaError, TimeoutError) as exc:
             raise ConnectionError(f"The sandbox's terminal is gone: {exc}") from exc
 

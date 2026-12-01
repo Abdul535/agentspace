@@ -176,12 +176,35 @@ async def test_a_sandbox_that_stops_mid_call_is_a_tool_error_and_the_next_call_r
         await manager.shutdown()
 
 
-async def test_a_terminal_that_will_not_open_fails_the_connect_with_the_vendors_reason(tmp_path: Path) -> None:
-    box = HostBox()
-    box.terminal_error = ToolError("The sandbox failed (open a terminal): DaytonaError. Try again.")
+async def test_a_refused_terminal_reopens_the_sandbox_once_and_then_gives_the_vendors_reason(tmp_path: Path) -> None:
     (tmp_path / "ws").mkdir()
+    refused = ToolError("The sandbox failed (open a terminal): DaytonaBadRequestError. Try again.")
+    opened: list[HostBox] = []
+
+    async def open_box() -> Box:
+        """A sandbox that stopped after the first open: its terminal is refused until it is opened (woken) again."""
+        box = HostBox(f"box-{len(opened)}")
+        if not opened:
+            box.terminal_error = refused
+        opened.append(box)
+        return box
+
+    ws = SandboxWorkspace(open_box, root=str(tmp_path / "ws"), default_timeout=30)
+    client = await connect(ws, fake_config())
+    await client.close()
+    assert len(opened) == 2  # reopened once, and the server started in the woken sandbox
+
+    # Refused again after reopening: one retry only, then the vendor's reason.
+    broken = HostBox()
+    broken.terminal_error = refused
+
+    async def always_refused() -> Box:
+        """A sandbox whose terminal never opens."""
+        broken.terminal_error = refused
+        return broken
+
     with pytest.raises(McpError, match="open a terminal"):
-        await connect(sandbox_workspace(box, tmp_path / "ws"), fake_config())
+        await connect(SandboxWorkspace(always_refused, root=str(tmp_path / "ws"), default_timeout=30), fake_config())
 
 
 def test_tool_names_are_sanitized_and_hashed_when_long_or_taken() -> None:

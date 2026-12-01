@@ -312,7 +312,8 @@ async def test_spawn_talks_both_ways_in_the_root_and_keeps_stderr_apart(backend:
     process = await ws.spawn(python_for(backend), ["-u", "-c", PROGRAM], env={"SPAWN_TOKEN": "t0k"}, name="upper")
     try:
         lines = aiter(process.lines())  # TS: like taking `[Symbol.asyncIterator]()` once and calling next() on it
-        long = "ab" * 20_000  # far past a cooked terminal's 4,095-byte line
+        # Past a cooked terminal's 4,095-byte line, and past what Daytona takes as one WebSocket message (~64 KiB).
+        long = "ab" * 100_000
         for text in ("hello", long, "héllo 👋"):
             await process.write(f"{text}\n".encode())
             assert (await anext(lines)).decode() == text.upper()

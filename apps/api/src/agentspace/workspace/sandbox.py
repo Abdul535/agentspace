@@ -145,6 +145,13 @@ class SandboxWorkspace:
                 self._box = await self._open_box()
             return self._box
 
+    async def _reopen_box(self, stale: Box) -> Box:
+        """Forget `stale` and open the sandbox again (waking it if it stopped); parallel callers share one reopen."""
+        async with self._opening:
+            if self._box is stale:
+                self._box = None
+        return await self._get_box()
+
     def _inside(self, path: str) -> str:
         """`path` as an absolute sandbox path, refused unless it is in the workspace.
 
@@ -287,16 +294,17 @@ class SandboxWorkspace:
         )
         if len(start.encode()) > MAX_START_LINE_BYTES:
             raise ToolError(f"The command line of '{command}' is too long to start in the sandbox.")
+        marker = (left + right).encode()
         box = await self._get_box()
-        process = TerminalProcess(
-            box, marker=(left + right).encode(), log_file=log_file, keepalive=self.keepalive_seconds
-        )
+        process = TerminalProcess(box, marker=marker, log_file=log_file, keepalive=self.keepalive_seconds)
         try:
             terminal = await box.terminal(cwd=self.root, env=env, on_output=process.feed)
         except ToolError:
-            # Perhaps the sandbox stopped since this workspace opened it: the next try opens (wakes) it again.
-            self._box = None
-            raise
+            # The sandbox may have stopped since this workspace opened it (Daytona refuses the terminal, 400).
+            # Open it again, which wakes it, and try once more; nothing has started yet, so a retry is safe.
+            box = await self._reopen_box(box)
+            process = TerminalProcess(box, marker=marker, log_file=log_file, keepalive=self.keepalive_seconds)
+            terminal = await box.terminal(cwd=self.root, env=env, on_output=process.feed)
         try:
             await process.attach(terminal, start.encode())
         except BaseException:
