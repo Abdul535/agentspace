@@ -287,10 +287,12 @@ class SandboxWorkspace:
         left, right = uuid.uuid4().hex, uuid.uuid4().hex
         program = shlex.join([command, *args])
         # `2>` (not `2>>`): each start gets a fresh log, so its tail never shows an older run's error.
+        # The bare `exec 2>` moves the shell's own stderr to the log too, so what the shell says after the
+        # marker (bash 5 prints "exit" when it quits) can't leak into the program's output.
         # `exec` only returns when it failed (say, command not found); `exit` then ends the terminal with its code.
         start = (
             f"mkdir -p {shlex.quote(self.logs)} && stty raw -echo && printf '%s%s\\n' {left} {right} && "
-            f"exec {program} 2>{shlex.quote(log_file)}; exit $?\n"
+            f"exec 2>{shlex.quote(log_file)} && exec {program}; exit $?\n"
         )
         if len(start.encode()) > MAX_START_LINE_BYTES:
             raise ToolError(f"The command line of '{command}' is too long to start in the sandbox.")
