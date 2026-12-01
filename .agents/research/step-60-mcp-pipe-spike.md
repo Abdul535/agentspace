@@ -56,7 +56,8 @@ Conditions:
 1. `stty raw -echo`, and start the server with `exec`. Drop everything before a one-time marker printed just
    before `exec`, not a fixed 2 s wait.
 2. Redirect the server's stderr to a log file.
-3. Ping the sandbox while any MCP server is connected.
+3. Keep the sandbox awake while an MCP call is in flight. ADR-036 chose this over pinging while a server is
+   merely connected, so an idle session still stops.
 4. Treat a closed terminal as "server gone": mark it disconnected, start it again on the next call, and
    return a tool error for a call that was in flight.
 

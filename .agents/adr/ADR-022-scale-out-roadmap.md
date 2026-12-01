@@ -116,7 +116,7 @@ per session, and workspace files survive deploys.
     Workspace files live in the sandbox, not on our tasks. `bash` is allowed
     only on sandboxed sessions. Network limits and a per-user sandbox cap
     (step 57).
-60. [ ] **MCP inside the sandbox (ADR).** Stdio MCP servers start inside the
+60. [ ] **MCP inside the sandbox (ADR-036).** Stdio MCP servers start inside the
     session's sandbox instead of on our task, and remote (HTTP) MCP servers are
     allowed directly. Then `enable_mcp` can be on in production.
 
