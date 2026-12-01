@@ -1,8 +1,8 @@
 """A minimal MCP client over stdio, after pi's `packages/mcp/src/client.ts` and `transports/stdio.ts` (ADR-017).
 
-The server is a child process. Each message is one line of JSON-RPC 2.0 on its
-stdin (to it) or stdout (from it); its stderr is kept only as a short tail for
-error messages. A reader task matches replies to waiting requests by id.
+The server is a `Process` the workspace started (`Workspace.spawn`, ADR-036): on this server, or in the
+session's sandbox. Each message is one line of JSON-RPC 2.0 on its stdin (to it) or stdout (from it); its
+stderr is read only to explain a failure. A reader task matches replies to waiting requests by id.
 """
 
 import asyncio
@@ -10,14 +10,11 @@ import contextlib
 import itertools
 import json
 import logging
-import os
-import signal
-from collections import deque
-from collections.abc import Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from agentspace.workspace import Process
 
 log = logging.getLogger(__name__)
 
@@ -26,16 +23,15 @@ PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 CLIENT_INFO = {"name": "agentspace", "version": "0.1.0"}
 
-# One JSON-RPC line may hold a large tool result or an image; asyncio's default line limit is 64 KB.
-MAX_LINE_BYTES = 32 * 1024 * 1024
-STDERR_TAIL_CHARS = 2000
-# How long a server gets to exit on its own after stdin closes, then after SIGTERM, before the next step.
-STDIN_CLOSE_GRACE_S = 0.5
-SIGTERM_GRACE_S = 2.0
-
-# Variables a child server inherits from the API's environment, like the official SDKs' default.
-# The rest (API keys among them) stay out unless the server's own `env` sets them.
-INHERITED_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "TMPDIR")
+# After stdout closes, how long the process gets to report its exit code before we explain without it.
+EXIT_WAIT_S = 1.0
+# How long a request to a server that just ended waits for the reason (reading a sandbox log takes a few calls).
+REASON_WAIT_S = 35.0
+# When the pipe broke without an exit code: the sandbox stopped or restarted (a local process always has one).
+LOST_MESSAGE = (
+    "Lost the connection to the MCP server: the session's computer stopped or restarted. "
+    "The server starts again on the next call; check whether this call's work was done before repeating it."
+)
 
 
 # TS: class McpError extends Error {}
@@ -66,56 +62,32 @@ class CallToolResult(BaseModel):
     is_error: bool = Field(default=False, alias="isError")
 
 
-def child_env(env: Mapping[str, str]) -> dict[str, str]:
-    """The environment a server starts with: a few safe variables from ours, then its own `env`."""
-    # TS: a dict comprehension, like Object.fromEntries(KEYS.filter((k) => k in env).map((k) => [k, env[k]])).
-    base = {key: os.environ[key] for key in INHERITED_ENV if key in os.environ}
-    return base | dict(env)  # TS: `|` merges dicts, right side wins, like { ...base, ...env }
-
-
 class StdioClient:
-    """One running MCP server process and the JSON-RPC session with it."""
+    """The JSON-RPC session with one running MCP server, on top of its `Process`."""
 
-    def __init__(self, command: str, args: Sequence[str], env: Mapping[str, str], cwd: Path) -> None:
-        self.command, self.args, self.env, self.cwd = command, list(args), dict(env), cwd
-        self.process: asyncio.subprocess.Process | None = None
+    def __init__(self, process: Process, label: str) -> None:
+        """`label` names the server in logs; nothing is sent until `start`."""
+        self.process = process
+        self.label = label
         self.pending: dict[int, asyncio.Future[Any]] = {}
         self.ids = itertools.count(1)  # TS: a generator of 1, 2, 3, ...; next(self.ids) takes the next one
         self.write_lock = asyncio.Lock()
-        self.stderr_tail: deque[str] = deque(maxlen=50)
-        self.tasks: list[asyncio.Task[None]] = []
+        self.reader: asyncio.Task[None] | None = None
         self.closed = False
+        self.exit_message: str | None = None
+        """Why the server can't be reached, once known (its exit code, its last output, or a lost sandbox)."""
         self.instructions: str | None = None
         """What the server says about itself in `initialize`; shown on the settings page's test result."""
         self.server_info: dict[str, Any] = {}
 
     @property
     def alive(self) -> bool:
-        """Whether the process is running and the session is usable."""
-        return not self.closed and self.process is not None and self.process.returncode is None
-
-    def stderr_text(self) -> str:
-        """The last lines the server wrote to stderr, for error messages."""
-        return "".join(self.stderr_tail)[-STDERR_TAIL_CHARS:]
+        """Whether the session is usable: the server's stdout is open and we haven't closed it."""
+        return not self.closed
 
     async def start(self) -> None:
-        """Start the process and run the `initialize` handshake. Closes the process again if any step fails."""
-        try:
-            self.process = await asyncio.create_subprocess_exec(
-                self.command,
-                *self.args,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=self.cwd,
-                env=child_env(self.env),
-                limit=MAX_LINE_BYTES,
-                # Its own process group, so stopping it also stops what `npx` / `uvx` started (pi does the same).
-                start_new_session=True,
-            )
-        except OSError as exc:
-            raise McpError(f"Could not start '{self.command}': {exc}") from exc
-        self.tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
+        """Run the `initialize` handshake. Kills the process if any step fails."""
+        self.reader = asyncio.create_task(self._read_stdout())
         try:
             result = await self.request(
                 "initialize",
@@ -150,22 +122,31 @@ class StdioClient:
         return CallToolResult.model_validate(result)
 
     async def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 60) -> dict[str, Any]:
-        """Send a request and wait for its reply; on timeout or cancellation, tell the server to stop working on it."""
+        """Send a request and wait for its reply; on timeout or cancellation, tell the server to stop working on it.
+
+        While it waits, the server's sandbox is kept awake, so auto-stop can't cut the call off (ADR-036).
+        """
         if not self.alive:
-            raise McpError(self._exit_message())
+            # It may have just ended (a command not found exits at once): wait for the reader to say why.
+            if self.reader is not None and self.reader is not asyncio.current_task():
+                await asyncio.wait({self.reader}, timeout=REASON_WAIT_S)
+            raise McpError(self._why_gone())
         request_id = next(self.ids)
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self.pending[request_id] = future
         try:
-            await self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
-            # TS: `async with` runs cleanup on exit, like try/finally; this one raises TimeoutError when time runs out.
-            async with asyncio.timeout(timeout):
-                result = await future
+            # TS: `async with` runs cleanup on exit, like try/finally (here: stop pinging the sandbox).
+            async with self.process.keep_awake():
+                await self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+                # This one raises TimeoutError when time runs out.
+                async with asyncio.timeout(timeout):
+                    result = await future
         except (TimeoutError, asyncio.CancelledError):
             # The server may still be working on it; tell it to stop (best effort, never awaited for long).
             if self.alive:
                 with contextlib.suppress(Exception):  # TS: try { ... } catch {} — any failure here is ignored
-                    await self.notify("notifications/cancelled", {"requestId": request_id, "reason": "cancelled"})
+                    async with asyncio.timeout(5):
+                        await self.notify("notifications/cancelled", {"requestId": request_id, "reason": "cancelled"})
             raise
         finally:
             self.pending.pop(request_id, None)
@@ -181,39 +162,64 @@ class StdioClient:
         await self._send(message)
 
     async def _send(self, message: dict[str, Any]) -> None:
-        """Write one message as a line on the server's stdin."""
-        if self.process is None or self.process.stdin is None or self.closed:
-            raise McpError(self._exit_message())
+        """Write one message as a line on the server's stdin; a gone server ends the session."""
+        if self.closed:
+            raise McpError(self._why_gone())
+        # ASCII-only JSON (the default): a terminal in a sandbox then never sees a control or multi-byte character.
         line = json.dumps(message, separators=(",", ":")) + "\n"
         # One writer at a time, so two concurrent calls can't interleave their bytes.
         async with self.write_lock:
             try:
-                self.process.stdin.write(line.encode())
-                await self.process.stdin.drain()
-            except (ConnectionError, RuntimeError) as exc:
-                raise McpError(self._exit_message()) from exc
+                await self.process.write(line.encode())
+            except ConnectionError as exc:
+                # The pipe is gone (a stopped sandbox often shows it only here). Killing it ends the reader, which
+                # fails every other waiting call with the same reason; the next call reconnects.
+                self.closed = True
+                self.exit_message = self.exit_message or LOST_MESSAGE
+                await self.process.kill()
+                raise McpError(self.exit_message) from exc
 
     async def _read_stdout(self) -> None:
-        """Read messages until the server closes stdout, then fail whatever is still waiting."""
-        assert self.process is not None and self.process.stdout is not None  # TS: like `!`, but checked at runtime
+        """Read messages until the server's stdout ends, then fail whatever is still waiting, saying why."""
         try:
-            while line := await self.process.stdout.readline():  # TS: `:=` assigns inside the condition
+            async for line in self.process.lines():
                 try:
                     message = json.loads(line)
                 except json.JSONDecodeError:
                     # Servers sometimes print logs to stdout; skip anything that isn't JSON.
-                    log.debug("MCP %s: non-JSON stdout line: %r", self.command, line[:200])
+                    log.debug("MCP %s: non-JSON stdout line: %r", self.label, line[:200])
                     continue
                 if isinstance(message, dict):
                     await self._dispatch(message)
-        except (ValueError, ConnectionError) as exc:  # ValueError: a line over MAX_LINE_BYTES
-            log.warning("MCP %s: stdout closed: %s", self.command, exc)
         finally:
+            # Unusable from here on; a request that arrives meanwhile waits for the reason (see `request`).
+            # Closed on our side (`close`, a broken pipe): nothing to explain, and no time to spend reading logs.
+            ended_by_us = self.closed
             self.closed = True
-            error = McpError(self._exit_message())
+            self.exit_message = self.exit_message or (
+                "The MCP server was stopped." if ended_by_us else await self._explain_exit()
+            )
+            error = McpError(self.exit_message)
             for future in self.pending.values():
                 if not future.done():
                     future.set_exception(error)
+
+    async def _explain_exit(self) -> str:
+        """Why stdout ended: the exit code and the end of stderr, or that the sandbox's connection was lost."""
+        try:
+            async with asyncio.timeout(EXIT_WAIT_S):
+                code = await self.process.wait()
+        except TimeoutError:
+            return "The MCP server closed its output. It starts again on the next call."
+        if code is None:
+            return LOST_MESSAGE
+        text = f"The MCP server exited with code {code}"
+        tail = (await self.process.stderr_tail()).strip()
+        return f"{text}. Its last output:\n{tail}" if tail else f"{text}."
+
+    def _why_gone(self) -> str:
+        """The reason the server can't be reached, or a general one while it is still being worked out."""
+        return self.exit_message or "The MCP server is not running. It starts again on the next call."
 
     async def _dispatch(self, message: dict[str, Any]) -> None:
         """Route one message: a reply to us, a request from the server, or a notification (ignored for now)."""
@@ -236,39 +242,11 @@ class StdioClient:
             with contextlib.suppress(McpError):
                 await self._send(reply)
 
-    async def _read_stderr(self) -> None:
-        """Keep the last lines the server logs, so a crash can say why."""
-        assert self.process is not None and self.process.stderr is not None
-        with contextlib.suppress(ValueError, ConnectionError):
-            while line := await self.process.stderr.readline():
-                self.stderr_tail.append(line.decode(errors="replace"))
-
-    def _exit_message(self) -> str:
-        """Why the server can't be reached, with its exit code and the end of its stderr when known."""
-        code = self.process.returncode if self.process else None
-        text = "The MCP server is not running" if code is None else f"The MCP server exited with code {code}"
-        tail = self.stderr_text().strip()
-        return f"{text}. Its last output:\n{tail}" if tail else f"{text}."
-
     async def close(self) -> None:
-        """Stop the server: close stdin, then SIGTERM, then SIGKILL its process group, waiting a little between."""
+        """End the session: kill the process (and what it started), then stop the reader."""
         self.closed = True
-        process = self.process
-        if process is not None and process.returncode is None:
-            if process.stdin is not None:
-                with contextlib.suppress(Exception):
-                    process.stdin.close()
-            for sig, grace in ((None, STDIN_CLOSE_GRACE_S), (signal.SIGTERM, SIGTERM_GRACE_S), (signal.SIGKILL, 5.0)):
-                if sig is not None:
-                    with contextlib.suppress(ProcessLookupError, PermissionError):
-                        os.killpg(process.pid, sig)  # the whole group: the server and anything it started
-                try:
-                    async with asyncio.timeout(grace):
-                        await process.wait()
-                    break
-                except TimeoutError:
-                    continue
-        for task in self.tasks:
-            task.cancel()
-        # TS: like Promise.allSettled: wait for the readers to stop, ignoring their errors.
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        await self.process.kill()
+        if self.reader is not None:
+            self.reader.cancel()
+            # TS: like Promise.allSettled: wait for the reader to stop, ignoring its error.
+            await asyncio.gather(self.reader, return_exceptions=True)

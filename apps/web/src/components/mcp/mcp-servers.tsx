@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { McpServer, McpServerCreate } from "@/lib/api/client";
 import { getMcpAdminToken, setMcpAdminToken, subscribeMcpAdminToken } from "@/lib/api/mcp-admin-token";
 import {
@@ -29,6 +30,8 @@ export function McpServers() {
   const [editing, setEditing] = useState<McpServer | null>();
 
   const saving = editing ? update : create;
+  // In a sandbox backend, servers start in the user's own sandbox: no admin token, MCP always on (ADR-036).
+  const sandboxed = servers.data?.runs_in_sandbox ?? false;
 
   function submit(body: McpServerCreate) {
     const done = { onSuccess: () => setEditing(undefined) };
@@ -48,7 +51,9 @@ export function McpServers() {
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold tracking-tight text-balance">MCP servers</h1>
           <p className="text-sm text-pretty text-muted-foreground">
-            Programs that give the agent more tools. Each enabled server joins your sessions on their next message.
+            {sandboxed
+              ? "Programs that give the agent more tools. Each enabled server starts inside a session's own computer, next to its files, on the session's next message."
+              : "Programs that give the agent more tools. Each enabled server joins your sessions on their next message."}
           </p>
         </div>
         <Button onClick={() => openForm(null)}>
@@ -68,7 +73,7 @@ export function McpServers() {
         </Alert>
       )}
 
-      {servers.data && !servers.data.admin_token_set && (
+      {servers.data && !sandboxed && !servers.data.admin_token_set && (
         <Alert>
           <AlertTitle>No admin token</AlertTitle>
           <AlertDescription className="text-pretty">
@@ -78,7 +83,7 @@ export function McpServers() {
           </AlertDescription>
         </Alert>
       )}
-      {servers.data?.admin_token_set && <AdminTokenField />}
+      {servers.data?.admin_token_set && !sandboxed && <AdminTokenField />}
 
       {servers.isPending && <Skeleton className="h-24 w-full" />}
       {servers.isError && <p className="text-sm text-destructive">Can&apos;t load MCP servers.</p>}
@@ -94,6 +99,7 @@ export function McpServers() {
             key={server.id}
             server={server}
             canTest={servers.data.mcp_enabled}
+            sandboxed={sandboxed}
             onEdit={() => openForm(server)}
           />
         ))}
@@ -105,6 +111,7 @@ export function McpServers() {
         server={editing ?? undefined}
         pending={saving.isPending}
         error={saving.error?.message}
+        sandboxed={sandboxed}
         onSubmit={submit}
       />
     </div>
@@ -112,11 +119,27 @@ export function McpServers() {
 }
 
 // One server: its command line, an on/off switch, and its test result once tested.
-function ServerCard({ server, canTest, onEdit }: { server: McpServer; canTest: boolean; onEdit: () => void }) {
+function ServerCard({
+  server,
+  canTest,
+  sandboxed,
+  onEdit,
+}: {
+  server: McpServer;
+  canTest: boolean;
+  sandboxed: boolean;
+  onEdit: () => void;
+}) {
   const update = useUpdateMcpServer();
   const remove = useDeleteMcpServer();
   const test = useTestMcpServer();
   const envCount = Object.keys(server.env).length;
+  // Why Test can't be pressed right now, shown on hover and focus; undefined when it can.
+  const testBlocked = !canTest
+    ? "MCP is off: set AGENTSPACE_ENABLE_MCP=true in the API to start servers."
+    : test.isPending
+      ? "A test is already running."
+      : undefined;
 
   return (
     <li className="flex flex-col gap-3 rounded-xl border bg-card p-4">
@@ -140,16 +163,31 @@ function ServerCard({ server, canTest, onEdit }: { server: McpServer; canTest: b
         />
       </div>
       <div className="flex gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!canTest || test.isPending}
-          title={canTest ? "Start it once and list its tools" : "Turn MCP on in the API first"}
-          onClick={() => test.mutate(server.id)}
-        >
-          {test.isPending ? <Loader2 className="animate-spin" data-icon="inline-start" /> : <Plug data-icon="inline-start" />}
-          Test
-        </Button>
+        <Tooltip>
+          {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+          <TooltipTrigger asChild>
+            <span tabIndex={testBlocked ? 0 : undefined}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={Boolean(testBlocked)}
+                aria-describedby={testBlocked ? `test-blocked-${server.id}` : undefined}
+                onClick={() => test.mutate(server.id)}
+              >
+                {test.isPending ? (
+                  <Loader2 className="animate-spin" data-icon="inline-start" />
+                ) : (
+                  <Plug data-icon="inline-start" />
+                )}
+                Test
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="top" id={testBlocked ? `test-blocked-${server.id}` : undefined}>
+            {testBlocked ??
+              (sandboxed ? "Start it once in your test computer and list its tools" : "Start it once and list its tools")}
+          </TooltipContent>
+        </Tooltip>
         <Button variant="ghost" size="sm" onClick={onEdit}>
           <Pencil data-icon="inline-start" />
           Edit
@@ -165,23 +203,65 @@ function ServerCard({ server, canTest, onEdit }: { server: McpServer; canTest: b
           Delete
         </Button>
       </div>
-      {test.error && <p className="text-sm text-destructive">{test.error.message}</p>}
-      {test.data && <TestResult result={test.data} />}
+      {test.isPending && <TestStarting sandboxed={sandboxed} />}
+      {!test.isPending && test.error && (
+        <p className="text-sm text-pretty text-destructive">Couldn&apos;t run the test: {test.error.message}</p>
+      )}
+      {!test.isPending && test.data && <TestResult result={test.data} />}
     </li>
   );
+}
+
+// While a test runs: in a sandbox, the first one also creates (or wakes) the user's test computer.
+function TestStarting({ sandboxed }: { sandboxed: boolean }) {
+  return (
+    <div role="status" aria-live="polite" className="flex flex-col gap-1 border bg-muted/50 p-3">
+      <span className="flex items-center gap-1.5 text-sm font-medium">
+        <Loader2 className="size-4 animate-spin text-muted-foreground" strokeWidth={1.75} />
+        {sandboxed ? "Starting a test computer…" : "Starting the server…"}
+      </span>
+      <span className="text-xs text-pretty text-muted-foreground">
+        {sandboxed
+          ? "The server runs in a computer of your own, kept for tests. Creating or waking it can take a minute; then the server starts and lists its tools."
+          : "Starting it and listing its tools. A first `npx` or `uvx` start downloads the server, which can take a while."}
+      </span>
+    </div>
+  );
+}
+
+// The API's failure text, split into what went wrong and the server's own last output (its stderr).
+function splitError(error: string): { message: string; output?: string } {
+  const at = error.indexOf("Its last output:\n");
+  if (at === -1) return { message: error };
+  return { message: error.slice(0, at).trim(), output: error.slice(at + "Its last output:\n".length) };
 }
 
 // What a test found: the tools the server offers, or why it failed to start.
 function TestResult({ result }: { result: NonNullable<ReturnType<typeof useTestMcpServer>["data"]> }) {
   if (!result.ok) {
+    const { message, output } = splitError(result.error ?? "No reason given.");
     return (
-      <div className="flex flex-col gap-1.5 rounded-lg bg-destructive/5 p-3">
+      <div role="alert" className="flex flex-col gap-2 border border-destructive/40 bg-destructive/5 p-3">
         <span className="flex items-center gap-1.5 text-sm font-medium text-destructive">
-          <CircleX className="size-4" /> Failed to start
+          <CircleX className="size-4" strokeWidth={1.75} /> Failed to start
         </span>
-        <pre className="max-h-48 overflow-auto font-mono text-xs whitespace-pre-wrap text-muted-foreground">
-          {result.error}
-        </pre>
+        <p className="text-sm text-pretty">{message}</p>
+        {output && (
+          <div className="flex flex-col gap-1">
+            <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+              Last output
+            </span>
+            <pre className="max-h-48 overflow-auto border bg-card p-2 font-mono text-xs whitespace-pre-wrap">
+              {output}
+            </pre>
+          </div>
+        )}
+        <p className="text-xs text-pretty text-muted-foreground">
+          {/* The API words a failure of the computer itself (not the server) as "The sandbox …". */}
+          {message.startsWith("The sandbox")
+            ? "The test computer itself had a problem, not your server. Test again in a moment."
+            : "Fix the command, arguments or environment with Edit, then test again."}
+        </p>
       </div>
     );
   }

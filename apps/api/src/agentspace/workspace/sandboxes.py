@@ -83,6 +83,11 @@ def sandbox_name(prefix: str, session_id: str) -> str:
     return f"{prefix}-{session_id}"
 
 
+def mcp_test_sandbox_name(prefix: str, user_id: str) -> str:
+    """The user's own sandbox for the settings page's MCP server test (ADR-036): one per user, found by name."""
+    return f"{prefix}-mcptest-{user_id}"
+
+
 def workspace_folder(home: str) -> str:
     """The session's files, inside its sandbox."""
     return f"{home}/workspace"

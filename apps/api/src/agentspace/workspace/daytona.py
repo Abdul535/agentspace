@@ -6,6 +6,8 @@ Everything Daytona-specific lives here; the spike's findings (ADR-004) shape it:
   closes. So the command's shell prints its exit code into the stream as it exits, then kills its group.
 - Auto-stop counts API calls, not running processes, so a long command pings the sandbox now and then.
 - Every call is a round trip (0.3–1 s from a laptop), so a command makes as few as it can.
+- A long-running program (a stdio MCP server) runs in a terminal (PTY) WebSocket, the one pipe that goes both
+  ways without echoing our input back (step 60 spike, ADR-036).
 """
 
 import asyncio
@@ -24,13 +26,15 @@ from daytona import (
     DaytonaError,
     DaytonaFileNotFoundError,
     DaytonaNotFoundError,
+    PtySize,
     SandboxState,
     SessionExecuteRequest,
 )
+from daytona.handle.async_pty_handle import AsyncPtyHandle
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import DirEntry, PathKind
-from agentspace.workspace.sandbox import OnOutput
+from agentspace.workspace.sandbox import OnBytes, OnOutput
 from agentspace.workspace.sandboxes import Found, SandboxNameTakenError, SandboxSpec
 
 log = logging.getLogger(__name__)
@@ -45,6 +49,8 @@ LIFECYCLE_TIMEOUT_SECONDS = 300
 KEEPALIVE_SECONDS = 300
 # After the exit code arrives, how long stderr's last chunk may take; usually the log closes at once.
 DRAIN_SECONDS = 0.5
+# A terminal is this wide, so the shell's echo of a start line rarely wraps (it is dropped anyway).
+TERMINAL_COLUMNS = 400
 
 # States a sandbox passes through on its way to running or stopped; we wait them out.
 _WAKING = {SandboxState.CREATING, SandboxState.STARTING, SandboxState.RESTORING, SandboxState.RESUMING}
@@ -170,6 +176,65 @@ class DaytonaBox:
         except (TimeoutError, DaytonaError) as exc:
             # A leftover process dies with the sandbox's next stop; nothing the user can act on.
             log.warning("Killing a Daytona command in %s failed: %s", self.id, exc)
+
+    async def terminal(self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes) -> "DaytonaTerminal":
+        """A new PTY session; `env` goes as a WebSocket subprotocol, never in the URL (the SDK's own choice)."""
+        session = f"agentspace-{uuid.uuid4().hex}"
+        async with _vendor_call("open a terminal"):
+            handle = await self._sandbox.process.create_pty_session(
+                id=session,
+                on_data=on_output,
+                cwd=cwd,
+                envs=dict(env) or None,
+                pty_size=PtySize(cols=TERMINAL_COLUMNS, rows=24),
+            )
+        return DaytonaTerminal(self._sandbox, handle, session)
+
+
+class DaytonaTerminal:
+    """One open PTY session, behind the `Terminal` port."""
+
+    def __init__(self, sandbox: AsyncSandbox, handle: AsyncPtyHandle, session: str) -> None:
+        """Wraps a connected SDK handle; `session` is its id, used to kill it."""
+        self._sandbox = sandbox
+        self._handle = handle
+        self._session = session
+
+    async def send(self, data: bytes) -> None:
+        """One WebSocket message; a dead socket (the sandbox stopped) is a `ConnectionError`."""
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                await self._handle.send_input(data)
+        except (DaytonaError, TimeoutError) as exc:
+            raise ConnectionError(f"The sandbox's terminal is gone: {exc}") from exc
+
+    async def wait(self) -> int | None:
+        """The exit code Daytona reports when the terminal ends; None when the socket closed without one."""
+        try:
+            result = await self._handle.wait()
+        except asyncio.CancelledError:
+            # `disconnect()` cancels the SDK's reader task, which `wait()` re-raises here. Only a cancel aimed
+            # at us (our task is `cancelling()`) must go on; the reader's own means the connection is gone.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise
+            return None
+        return result.exit_code
+
+    async def keep_awake(self) -> None:
+        """Daytona's auto-stop counts API calls, so one call resets it (spike: an open socket doesn't)."""
+        async with _vendor_call("keep the sandbox awake"):
+            await self._sandbox.refresh_activity()
+
+    async def kill(self) -> None:
+        """Kill the PTY session (its shell, and the program `exec`ed in it) and close the socket."""
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                await self._sandbox.process.kill_pty_session(self._session)
+        except (TimeoutError, DaytonaError) as exc:
+            # Already gone (it exited, or the sandbox stopped): a leftover dies with the sandbox's next stop.
+            log.info("Killing Daytona terminal %s in %s: %s", self._session, self._sandbox.id, exc)
+        await self._handle.disconnect()
 
 
 class ExitMarker:

@@ -91,9 +91,11 @@ class Settings(BaseSettings):
     ]
     """With `sandbox_network=allow_list`, the only sites a sandbox can reach. Set as JSON."""
     enable_mcp: bool = False
-    """Start the saved MCP servers. Off by default: each one runs a command on the host (ADR-017)."""
+    """Start the saved MCP servers with the `local` backend. Off by default: each one runs a command on the host
+    (ADR-017). With `daytona` they run in the user's own sandbox and are always on (ADR-036)."""
     mcp_admin_token: str | None = None
-    """Secret the web page must send to add, change, delete or test MCP servers; those routes refuse all while unset."""
+    """With the `local` backend, the secret the web page must send to add, change, delete or test MCP servers; those
+    routes refuse all while unset. Not used with `daytona`, where a server can reach only its user's sandbox."""
     mcp_wait_seconds: float = 10
     """How long a run waits for its MCP servers to connect before going on without the slow ones."""
     mcp_call_timeout_seconds: float = 60
@@ -130,6 +132,11 @@ class Settings(BaseSettings):
         if self.workspace_backend == "daytona" and not self.daytona_api_key:
             raise ValueError("AGENTSPACE_WORKSPACE_BACKEND=daytona needs DAYTONA_API_KEY.")
         return self
+
+    @property
+    def mcp_on(self) -> bool:
+        """Whether saved MCP servers start: always in a sandbox, on this server only when switched on (ADR-036)."""
+        return self.enable_mcp or self.workspace_backend != "local"
 
     # TS: @property makes a getter: `settings.resolved_skills_dir`, read without parentheses.
     @property

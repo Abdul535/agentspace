@@ -466,6 +466,22 @@ async def test_a_sandbox_that_cannot_start_reports_it_and_the_model_hears_why(
     assert result.is_error and "RateLimit" in str(result.content)
 
 
+async def test_a_sandboxed_runs_mcp_server_starts_in_its_sandbox(
+    sandboxed: Recipe, fake: FakeProvider, tmp_path: Path
+) -> None:
+    sandboxed.mcp_servers = [fake_config()]
+    fake.replies = [tool_reply(ToolCall(id="c1", name="mcp__fake__cwd", arguments={})), text_reply("there")]
+    try:
+        events = await sandboxed.run(PromptRun(prompt=UserMessage(content="where are you?")))
+    finally:
+        await sandboxed.mcp.shutdown()
+
+    result = next(m for m in sandboxed.messages if isinstance(m, ToolResultMessage))
+    # The server's working folder is the sandbox's workspace, not the session's folder on this server (ADR-036).
+    assert Path(str(result.content[0].text)).resolve() == (tmp_path / "box/workspace").resolve()
+    assert statuses(events) == ["starting", "ready"]  # the MCP connect opened the sandbox, and the UI heard why
+
+
 # --- queues (ADR-003 step 14) ---------------------------------------------------------------------------------------
 
 

@@ -1,10 +1,10 @@
 """Per-session MCP connections, after pi's `extensions/mcp/runtime.ts` and `index.ts` (ADR-017).
 
-Each session gets its own server processes, started on its first run with the
-session's workspace as their working folder, and closed after a while idle.
-A run waits a short time for servers to connect; a server that is slow keeps
-connecting in the background and joins a later run. A dead connection is
-made again on the next call.
+Each session gets its own server processes, started on its first run through the
+run's workspace (on this server, or in the session's sandbox, ADR-036), and closed
+after a while idle. A run waits a short time for servers to connect; a server that
+is slow keeps connecting in the background and joins a later run. A dead connection
+(a crash, or a sandbox that stopped) is made again on the next call.
 """
 
 import asyncio
@@ -13,11 +13,11 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
 
-from agentspace.agent.tool import Tool
+from agentspace.agent.tool import Tool, ToolError
 from agentspace.mcp.client import McpError, McpToolInfo, StdioClient
 from agentspace.mcp.tools import GetClient, McpTool, mcp_tool_name
+from agentspace.workspace import Workspace
 
 log = logging.getLogger(__name__)
 
@@ -34,12 +34,24 @@ class ServerConfig:
     env: tuple[tuple[str, str], ...]
 
 
+async def connect(workspace: Workspace, config: ServerConfig) -> StdioClient:
+    """Start the server in `workspace` and run the handshake; an `McpError` saying why if either fails."""
+    try:
+        process = await workspace.spawn(config.command, config.args, env=dict(config.env), name=config.id)
+    except ToolError as exc:
+        raise McpError(str(exc)) from exc
+    client = StdioClient(process, config.name)
+    await client.start()  # kills the process itself if the handshake fails
+    return client
+
+
 class Connection:
     """One server for one session: its client, connected on demand and again after it dies."""
 
-    def __init__(self, config: ServerConfig, cwd: Path, connect_timeout: float) -> None:
+    def __init__(self, config: ServerConfig, workspace: Workspace, connect_timeout: float) -> None:
         self.config = config
-        self.cwd = cwd
+        self.workspace = workspace
+        """The latest run's workspace: a reconnect starts the server there (and wakes its sandbox if asleep)."""
         self.connect_timeout = connect_timeout
         self.client: StdioClient | None = None
         self.connecting: asyncio.Task[StdioClient] | None = None
@@ -60,10 +72,8 @@ class Connection:
 
     async def _connect(self) -> StdioClient:
         """Start the process and handshake, within the connect timeout (long, for `npx` downloads)."""
-        config = self.config
-        client = StdioClient(config.command, config.args, dict(config.env), self.cwd)
         async with asyncio.timeout(self.connect_timeout):
-            await client.start()
+            client = await connect(self.workspace, self.config)
         self.client = client
         return client
 
@@ -118,8 +128,11 @@ class McpManager:
         """Start the task that closes idle sessions' servers."""
         self.reaper = asyncio.create_task(self._reap_idle())
 
-    async def tools_for(self, session_id: str, workspace: Path, configs: list[ServerConfig]) -> list[Tool]:
-        """The tools of the session's servers that connect within the wait, connecting or reconnecting as needed."""
+    async def tools_for(self, session_id: str, workspace: Workspace, configs: list[ServerConfig]) -> list[Tool]:
+        """The tools of the session's servers that connect within the wait, connecting or reconnecting as needed.
+
+        Servers start in `workspace`, the run's own: in a sandbox, the first connect opens (or wakes) it.
+        """
         session = self.sessions.setdefault(session_id, SessionConnections())
         session.last_used = time.monotonic()
         wanted = {config.id: config for config in configs}
@@ -131,6 +144,8 @@ class McpManager:
         for config in configs:
             if config.id not in session.servers:
                 session.servers[config.id] = Connection(config, workspace, self.connect_timeout)
+            # A server kept from an earlier run reconnects through this run's workspace, never a finished run's.
+            session.servers[config.id].workspace = workspace
         if not session.servers:
             return []
 

@@ -1,6 +1,8 @@
 """HTTP routes for the MCP servers on the settings page: list, add, change, delete and test (ADR-017).
 
 Each user has their own servers, and their env values are encrypted in the database (ADR-025).
+With the `daytona` backend a server runs in the user's own sandbox, so MCP is always on and no
+admin token is asked for; with `local` it runs on this server, behind both (ADR-036).
 """
 
 import asyncio
@@ -14,17 +16,30 @@ from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement
 from sqlmodel import col, select
 
-from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep
+from agentspace.agent.tool import ToolError
+from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, UserDep
+from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
 from agentspace.mcp.client import McpError, StdioClient
 from agentspace.mcp.manager import McpManager, ServerConfig
 from agentspace.session.models import McpServerRow, UserRow, utcnow
+from agentspace.workspace import Workspace
+from agentspace.workspace.local import LocalWorkspace
+from agentspace.workspace.sandbox import SandboxWorkspace
+from agentspace.workspace.sandboxes import (
+    Sandboxes,
+    WorkspaceStatus,
+    mcp_test_sandbox_name,
+    session_box,
+    workspace_folder,
+)
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp"])
 
 # Letters, digits, `_` and `-`, as pi allows; it becomes part of every tool name.
 NAME_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
-TEST_TIMEOUT_S = 60
+# Starting a server and listing its tools; long enough for `npx -y` to download it on a first run.
+TEST_TIMEOUT_S = 120
 
 
 def get_mcp(request: Request) -> McpManager:
@@ -39,7 +54,12 @@ admin_token_header = APIKeyHeader(name="X-MCP-Admin-Token", auto_error=False)
 
 
 def require_mcp_admin(settings: SettingsDep, token: Annotated[str | None, Security(admin_token_header)] = None) -> None:
-    """Only callers with the admin token may save or start a command: these routes run programs on the host."""
+    """With the `local` backend, only callers with the admin token may save or start a command: it runs on the host.
+
+    With a sandbox backend a server reaches only its user's own sandbox, no more than their `bash` (ADR-036).
+    """
+    if settings.workspace_backend != "local":
+        return
     expected = settings.mcp_admin_token
     if not expected:
         raise HTTPException(
@@ -89,12 +109,14 @@ class McpServerPublic(BaseModel):
 
 
 class McpServerList(BaseModel):
-    """The saved servers, and whether the API starts them at all."""
+    """The saved servers, where they run, and whether the API starts them at all."""
 
     mcp_enabled: bool
-    """False until `AGENTSPACE_ENABLE_MCP=true`; servers can be saved but not tested or used."""
+    """Always true in a sandbox; on this server, false until `AGENTSPACE_ENABLE_MCP=true` (saved but never started)."""
+    runs_in_sandbox: bool
+    """Servers start in the user's own sandbox (`daytona` backend): no admin token, and the env is readable there."""
     admin_token_set: bool
-    """Whether `AGENTSPACE_MCP_ADMIN_TOKEN` is set; without it no one can add, change or test servers."""
+    """Whether `AGENTSPACE_MCP_ADMIN_TOKEN` is set; locally, nobody can add, change or test servers without it."""
     servers: list[McpServerPublic]
 
 
@@ -150,7 +172,7 @@ async def enabled_server_configs(
     db: DBDep, settings: SettingsDep, user: UserDep, box: SecretBoxDep
 ) -> list[ServerConfig]:
     """The servers the caller's runs connect to: their enabled ones, or none while MCP is off."""
-    if not settings.enable_mcp:
+    if not settings.mcp_on:
         return []
     rows = await db.exec(
         select(McpServerRow).where(owned_by(user), col(McpServerRow.enabled)).order_by(col(McpServerRow.name))
@@ -186,7 +208,10 @@ async def list_servers(db: DBDep, settings: SettingsDep, user: UserDep, box: Sec
     rows = await db.exec(select(McpServerRow).where(owned_by(user)).order_by(col(McpServerRow.name)))
     servers = [public(row, box) for row in rows]
     return McpServerList(
-        mcp_enabled=settings.enable_mcp, admin_token_set=bool(settings.mcp_admin_token), servers=servers
+        mcp_enabled=settings.mcp_on,
+        runs_in_sandbox=settings.workspace_backend != "local",
+        admin_token_set=bool(settings.mcp_admin_token),
+        servers=servers,
     )
 
 
@@ -233,24 +258,60 @@ async def delete_server(row: ServerRowDep, db: DBDep, mcp: McpDep) -> None:
     await mcp.close_server(row.id)
 
 
+async def _no_status(_status: WorkspaceStatus, _error: str | None) -> None:
+    """The test's sandbox has no run stream to report to; the page shows its own "Starting a test computer"."""
+
+
+def workspace_for_test(settings: Settings, sandboxes: Sandboxes | None, user_id: str) -> Workspace:
+    """Where a test starts a server: a scratch folder on this server, or the user's own test sandbox (ADR-036).
+
+    The test sandbox is get-or-create by name like a session's (ADR-035): nothing exists before the first
+    test, and it stops after the same idle time as any other sandbox.
+    """
+    if settings.workspace_backend == "local":
+        cwd = settings.data_dir / "mcp-test"
+        cwd.mkdir(parents=True, exist_ok=True)
+        return LocalWorkspace(cwd)
+    if sandboxes is None:
+        raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
+    open_box = session_box(
+        sandboxes,
+        name=mcp_test_sandbox_name(settings.sandbox_prefix, user_id),
+        labels={"agentspace.mcptest": user_id, "agentspace.prefix": settings.sandbox_prefix},
+        skills=[],
+        on_status=_no_status,
+    )
+    return SandboxWorkspace(
+        open_box, root=workspace_folder(sandboxes.home), default_timeout=settings.sandbox_exec_timeout_seconds
+    )
+
+
 @router.post("/{server_id}/test", dependencies=AdminOnly)
-async def test_server(row: ServerRowDep, settings: SettingsDep, box: SecretBoxDep) -> McpServerTest:
+async def test_server(
+    row: ServerRowDep, settings: SettingsDep, box: SecretBoxDep, user: UserDep, sandboxes: SandboxesDep
+) -> McpServerTest:
     """Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.
 
-    403 while MCP is off, since this runs the server's command on the host.
+    With a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a
+    minute). 403 while MCP is off on this server, since this would run the server's command on the host.
     """
-    if not settings.enable_mcp:
+    if not settings.mcp_on:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "MCP is off. Set AGENTSPACE_ENABLE_MCP=true to start servers.")
-    cwd = settings.data_dir / "mcp-test"
-    cwd.mkdir(parents=True, exist_ok=True)
-    client = StdioClient(row.command, row.args, plain_env(row, box), cwd)
+    config = server_config(row, box)
+    workspace = workspace_for_test(settings, sandboxes, user.id)
+    try:
+        # Not inside the test's time limit: in a sandbox this includes creating or waking it.
+        process = await workspace.spawn(config.command, config.args, env=dict(config.env), name=config.id)
+    except ToolError as exc:
+        return McpServerTest(ok=False, error=str(exc))
+    client = StdioClient(process, row.name)
     try:
         async with asyncio.timeout(TEST_TIMEOUT_S):
             await client.start()
             tools = await client.list_tools()
     except (McpError, TimeoutError) as exc:
         message = str(exc) or f"No answer within {TEST_TIMEOUT_S} s."
-        if isinstance(exc, TimeoutError) and (tail := client.stderr_text().strip()):
+        if isinstance(exc, TimeoutError) and (tail := (await process.stderr_tail()).strip()):
             message += f" Its last output:\n{tail}"
         return McpServerTest(ok=False, error=message)
     finally:

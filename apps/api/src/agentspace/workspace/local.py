@@ -5,21 +5,30 @@ anything the API's user can (ADR-003 step 3), which is why `bash` is off in prod
 """
 
 import asyncio
+import contextlib
 import os
 import shutil
 import signal
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections import deque
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import DirEntry, PathKind
+from agentspace.workspace import MAX_LINE_BYTES, DirEntry, PathKind
 from agentspace.workspace.file_lock import file_lock
 from agentspace.workspace.paths import resolve_in_workspace, resolve_readable
 
-# Environment variables a command inherits; everything else (API keys included) stays with the server.
+# Environment variables a command or spawned program inherits; everything else (API keys included) stays here.
 ENV_ALLOWLIST = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TERM", "TMPDIR")
+# Characters of a spawned program's stderr kept, to explain a crash.
+STDERR_TAIL_CHARS = 2000
+# How long a spawned program gets to exit on its own after stdin closes, then after SIGTERM, before SIGKILL.
+STDIN_CLOSE_GRACE_S = 0.5
+SIGTERM_GRACE_S = 2.0
+# How long `stderr_tail` waits for the last of stderr after the program ended (a child may still hold the pipe).
+STDERR_DRAIN_S = 1.0
 
 
 class LocalWorkspace:
@@ -117,6 +126,103 @@ class LocalWorkspace:
         assert code is not None  # set once wait() returned; the assert tells the type checker
         # A signal-killed shell reports -N; report 128 + N as shells do, so it never reads as success.
         return code if code >= 0 else 128 - code
+
+    async def spawn(self, command: str, args: Sequence[str], *, env: Mapping[str, str], name: str) -> "LocalProcess":
+        """Start `command` here as a child in its own process group, with only the allowed variables plus `env`."""
+        base = {key: os.environ[key] for key in ENV_ALLOWLIST if key in os.environ}
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                command,
+                *args,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=self.root,
+                env=base | dict(env),  # TS: `|` merges dicts, right side wins, like { ...base, ...env }
+                limit=MAX_LINE_BYTES,
+                # Its own process group, so stopping it also stops what `npx` / `uvx` started (pi does the same).
+                start_new_session=True,
+            )
+        except OSError as exc:
+            raise ToolError(f"Could not start '{command}': {exc}") from exc
+        return LocalProcess(proc)
+
+
+class LocalProcess:
+    """A program `LocalWorkspace.spawn` started on this server, behind the `Process` protocol."""
+
+    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+        """Starts keeping the end of its stderr at once, so the pipe never fills and blocks it."""
+        self._proc = proc
+        self._stderr: deque[str] = deque(maxlen=50)
+        self._stderr_task = asyncio.create_task(self._read_stderr())
+
+    async def lines(self) -> AsyncIterator[bytes]:
+        """stdout lines until it closes, or until a line is over `MAX_LINE_BYTES`."""
+        stdout = self._proc.stdout
+        assert stdout is not None  # set because of PIPE; tells the type checker
+        try:
+            # TS: `:=` assigns inside the condition, like `while ((line = await read()))`.
+            while line := await stdout.readline():
+                yield line.rstrip(b"\n")
+        except (ValueError, ConnectionError):  # ValueError: a line over the limit
+            return
+
+    async def write(self, data: bytes) -> None:
+        """Write and wait until the pipe took it; a closed pipe is a `ConnectionError`."""
+        stdin = self._proc.stdin
+        if stdin is None or stdin.is_closing():
+            raise ConnectionError("The process's stdin is closed.")
+        try:
+            stdin.write(data)
+            await stdin.drain()
+        except (ConnectionError, RuntimeError) as exc:
+            raise ConnectionError(str(exc)) from exc
+
+    async def wait(self) -> int | None:
+        """Its exit code once it exits; a local process can't be "lost", so never None."""
+        return await self._proc.wait()
+
+    async def stderr_tail(self) -> str:
+        """The end of its stderr, after giving the last lines a moment to arrive."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(self._stderr_task), STDERR_DRAIN_S)
+        return "".join(self._stderr)[-STDERR_TAIL_CHARS:]
+
+    # TS: a context manager that does nothing, like `{ [Symbol.asyncDispose]() {} }`; nothing here can fall asleep.
+    def keep_awake(self) -> contextlib.AbstractAsyncContextManager[None]:
+        """Nothing to keep awake on this server."""
+        return contextlib.nullcontext()
+
+    async def kill(self) -> None:
+        """Close stdin, then SIGTERM, then SIGKILL its process group, waiting a little between."""
+        proc = self._proc
+        if proc.returncode is None:
+            if proc.stdin is not None:
+                with contextlib.suppress(Exception):  # TS: try { ... } catch {} — closing a dead pipe may fail
+                    proc.stdin.close()
+            for sig, grace in ((None, STDIN_CLOSE_GRACE_S), (signal.SIGTERM, SIGTERM_GRACE_S), (signal.SIGKILL, 5.0)):
+                if sig is not None:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(proc.pid, sig)  # the whole group: the program and anything it started
+                try:
+                    async with asyncio.timeout(grace):
+                        await proc.wait()
+                    break
+                except TimeoutError:
+                    continue
+        # A child that outlived the group signal (it made its own group) may hold stderr open; stop reading.
+        self._stderr_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._stderr_task
+
+    async def _read_stderr(self) -> None:
+        """Keep the last lines it logs, so a crash can say why."""
+        stderr = self._proc.stderr
+        assert stderr is not None
+        with contextlib.suppress(ValueError, ConnectionError):
+            while line := await stderr.readline():
+                self._stderr.append(line.decode(errors="replace"))
 
 
 def _kind(target: Path) -> PathKind | None:

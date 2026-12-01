@@ -2,13 +2,21 @@
 
 Tools hand a workspace the path string the model sent; the workspace resolves it, refuses
 anything outside, and does the work. `LocalWorkspace` does it on this server's disk. A
-sandbox backend (ADR-022 step 28) will do it inside a remote sandbox, and no tool changes.
+sandbox backend (ADR-035) does it inside a remote sandbox, and no tool changes. `spawn` starts a
+long-running program there, such as a stdio MCP server (ADR-036).
 """
 
-from collections.abc import AsyncGenerator, Callable, Sequence
+import re
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
+
+# One stdout line of a spawned program may hold a large tool result or an image (asyncio's default limit is 64 KB).
+MAX_LINE_BYTES = 32 * 1024 * 1024
+# A spawned program's `name`: it names its stderr log file in a sandbox, so nothing that could leave the folder.
+SPAWN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 # TS: type PathKind = "file" | "dir"
 type PathKind = Literal["file", "dir"]
@@ -21,6 +29,40 @@ class DirEntry:
     name: str
     is_dir: bool
     """True for a folder, and for a symlink to one."""
+
+
+class Process(Protocol):
+    """A program started by `Workspace.spawn`, talked to through its stdin and stdout (ADR-036).
+
+    Its stderr is kept apart (in memory, or a log file in a sandbox) and only read to explain a failure.
+    """
+
+    def lines(self) -> AsyncIterator[bytes]:
+        """Its stdout, one line at a time without the newline; ends when stdout closes. Iterate it once.
+
+        A line longer than `MAX_LINE_BYTES` ends the stream too.
+        """
+        ...
+
+    async def write(self, data: bytes) -> None:
+        """Write `data` to its stdin. Raises `ConnectionError` once it is gone."""
+        ...
+
+    async def wait(self) -> int | None:
+        """Wait until it ends: its exit code, or None when the connection to it was lost (its sandbox stopped)."""
+        ...
+
+    async def stderr_tail(self) -> str:
+        """The end of what it wrote to stderr, to explain a failure; "" when there is nothing or it can't be read."""
+        ...
+
+    def keep_awake(self) -> AbstractAsyncContextManager[None]:
+        """Keep its sandbox from stopping while the block runs (a request in flight); a no-op on this server."""
+        ...
+
+    async def kill(self) -> None:
+        """Stop it and everything it started; safe to call twice, and never raises."""
+        ...
 
 
 # TS: like an interface — any class with these methods fits, no "implements" needed.
@@ -68,5 +110,14 @@ class Workspace(Protocol):
 
         stdout and stderr go to the local file `output`, merged in the order written, while it runs.
         Raises `TimeoutError` after `timeout` seconds. Every process the command started is gone on return.
+        """
+        ...
+
+    async def spawn(self, command: str, args: Sequence[str], *, env: Mapping[str, str], name: str) -> Process:
+        """Start `command` with `args` in the workspace root, stdin kept open, and return it running.
+
+        It gets `env` on top of a few harmless variables (PATH, HOME, ...), never this server's secrets.
+        `name` matches `SPAWN_NAME` and names its stderr log. Raises `ToolError` when it can't be started;
+        a command that starts and exits at once is a `Process` whose `lines()` end straight away.
         """
         ...

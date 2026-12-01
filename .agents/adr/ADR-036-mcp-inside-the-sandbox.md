@@ -176,3 +176,29 @@ After both, `AGENTSPACE_ENABLE_MCP` comes out of the production checklist
 - What the spike didn't test: many servers or sessions at once, and real npm
   servers (the spike blocked the network). The first change tests
   `@modelcontextprotocol/server-filesystem` in a real sandbox before it lands.
+
+## Build notes (change 1, 2026-12-02)
+Where the first change differs from, or adds to, the decision above:
+- **`Process` has six members, not four:** `lines()`, `write()`, `wait()`, `kill()`, plus `stderr_tail()` (the
+  log tail that explains a failed start) and `keep_awake()` (a context manager each request runs inside; a
+  no-op on this server). `wait()` returns `None` when the connection was lost with no exit code: that is how
+  a stopped sandbox is told apart from a crash. `spawn` also takes a `name` (the server id), which names the
+  log file.
+- **`Box.terminal(...)` returns a `Terminal` port** (`send`, `wait`, `keep_awake`, `kill`). `keep_awake` sits on
+  the terminal, so `Box` grows by one method only. Tests use a real pseudo-terminal with bash
+  (`tests/host_box.py`), so raw mode, echo and the marker run for real offline.
+- **The start line** is `mkdir -p <logs> && stty raw -echo && printf '%s%s\n' <a> <b> && exec <cmd> 2><log>; exit $?`.
+  The marker is printed in two halves, so the shell's echo of this line never contains it. stderr goes to the
+  log with `2>`, not `2>>`, so each start's tail shows only that start. If `exec` fails (say, command not
+  found), `exit $?` closes the terminal with 127. A start line over 4,000 bytes is refused, since it's typed
+  while the terminal is still in cooked mode. `spawn` returns only after the marker arrived, so nothing is
+  written before raw mode is on.
+- **Logs live in `<home>/.agentspace/mcp/<server_id>.log`**, next to the workspace and not inside it.
+- **A broken pipe on write** is the usual way a stopped sandbox shows up (the spike: handles "noticed nothing
+  until we used them"). The client then kills the process. Every waiting call fails with the same "the
+  session's computer stopped or restarted" error, and the next call reconnects.
+- **A connection reconnects through the latest run's workspace.** A connect still running after its run ended
+  doesn't send `workspace_status` events into that finished run.
+- **The settings-page Test** allows 120 s for start and handshake (was 60), plus the sandbox's own open or wake.
+  The Next.js proxy's 30 s default timeout is raised to 600 s, so a first test that creates the sandbox and
+  downloads the server with `npx` isn't cut off.

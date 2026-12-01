@@ -3,21 +3,26 @@
 import asyncio
 import sys
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from host_box import HostBox
+from test_sandboxes import FakeSandboxes
 
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import ImageContent, TextContent, ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import provider_lookup
+from agentspace.api.deps import get_sandboxes, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.mcp.client import CallToolResult, McpError, StdioClient
-from agentspace.mcp.manager import McpManager, ServerConfig
+from agentspace.mcp.client import CallToolResult, McpError
+from agentspace.mcp.manager import McpManager, ServerConfig, connect
 from agentspace.mcp.tools import McpArgs, McpTool, convert_result, cut_middle, mcp_tool_name
+from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
+from agentspace.workspace.sandbox import Box, SandboxWorkspace
 
 ADMIN_TOKEN = "test-admin-token"
 FAKE_SERVER = str(Path(__file__).parent / "fixtures" / "fake_mcp_server.py")
@@ -32,9 +37,39 @@ def fake_config(name: str = "fake", env: dict[str, str] | None = None) -> Server
     return ServerConfig(id=f"id-{name}", name=name, command=PYTHON, args=(FAKE_SERVER,), env=tuple((env or {}).items()))
 
 
-async def test_client_handshakes_lists_and_calls(tmp_path: Path) -> None:
-    client = StdioClient(PYTHON, [FAKE_SERVER], {}, tmp_path)
-    await client.start()
+@dataclass
+class Where:
+    """Where a test's servers run: a workspace, and the fake sandbox behind it (None on this server)."""
+
+    workspace: Workspace
+    box: HostBox | None
+    root: Path
+
+
+def sandbox_workspace(box: HostBox, root: Path, keepalive: float = 300) -> SandboxWorkspace:
+    """A `SandboxWorkspace` over an already-running fake sandbox, its root at `root`."""
+
+    async def open_box() -> Box:
+        """The box, already running."""
+        return box
+
+    return SandboxWorkspace(open_box, root=str(root), default_timeout=30, keepalive_seconds=keepalive)
+
+
+# TS: a fixture with `params` runs each test that asks for it once per value, like `describe.each`.
+@pytest.fixture(params=["local", "sandbox"])
+def where(request: pytest.FixtureRequest, tmp_path: Path) -> Where:
+    """The server runs here (`LocalWorkspace`), or in a terminal in a fake sandbox (`SandboxWorkspace`, ADR-036)."""
+    root = tmp_path / "ws"
+    root.mkdir()
+    if request.param == "local":
+        return Where(LocalWorkspace(root), None, root)
+    box = HostBox()
+    return Where(sandbox_workspace(box, root), box, root)
+
+
+async def test_client_handshakes_lists_and_calls(where: Where) -> None:
+    client = await connect(where.workspace, fake_config())
     try:
         assert client.server_info["name"] == "fake" and client.instructions == "A fake server."
         tools = await client.list_tools()
@@ -46,37 +81,107 @@ async def test_client_handshakes_lists_and_calls(tmp_path: Path) -> None:
         )
         assert one.content[0]["text"] == "one" and two.content[0]["text"] == "two"
         cwd = await client.call_tool("cwd", {}, timeout=5)
-        assert Path(cwd.content[0]["text"]).resolve() == tmp_path.resolve()
+        assert Path(cwd.content[0]["text"]).resolve() == where.root.resolve()
     finally:
         await client.close()
     assert not client.alive
 
 
-async def test_a_crash_fails_the_call_with_the_servers_last_output(tmp_path: Path) -> None:
-    client = StdioClient(PYTHON, [FAKE_SERVER], {}, tmp_path)
-    await client.start()
+async def test_long_lines_and_unicode_cross_intact(where: Where) -> None:
+    # A terminal in cooked mode cuts a line at 4,095 bytes (step 60 spike); raw mode must carry both ways whole.
+    text = "héllo 👋 — ünïcode\ttab " + "x" * 100_000
+    client = await connect(where.workspace, fake_config())
+    try:
+        assert (await client.call_tool("echo", {"text": text}, timeout=10)).content[0]["text"] == text
+    finally:
+        await client.close()
+
+
+async def test_a_crash_fails_the_call_with_the_servers_last_output(where: Where) -> None:
+    client = await connect(where.workspace, fake_config())
     with pytest.raises(McpError, match="exited with code 3") as exc:
-        await client.call_tool("crash", {}, timeout=5)
-    assert "crashing on purpose" in str(exc.value)
+        await client.call_tool("crash", {}, timeout=10)
+    assert "crashing on purpose" in str(exc.value)  # in a sandbox, read back from the server's stderr log
     await client.close()
 
 
-async def test_a_command_that_does_not_exist_is_an_mcp_error(tmp_path: Path) -> None:
-    with pytest.raises(McpError, match="Could not start"):
-        await StdioClient("definitely-not-a-command-xyz", [], {}, tmp_path).start()
+async def test_a_command_that_does_not_exist_is_an_mcp_error(where: Where) -> None:
+    missing = ServerConfig(id="id-missing", name="missing", command="definitely-not-a-command-xyz", args=(), env=())
+    # Here the start fails at once; in a sandbox the shell's `exec` fails, and its stderr says why.
+    with pytest.raises(McpError, match=r"Could not start|exited with code 127[^$]*not found"):
+        await connect(where.workspace, missing)
 
 
 async def test_the_server_gets_only_safe_variables_plus_its_own_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    where: Where, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "secret")
-    client = StdioClient(PYTHON, [FAKE_SERVER], {"MY_TOKEN": "abc"}, tmp_path)
-    await client.start()
+    client = await connect(where.workspace, fake_config(env={"MY_TOKEN": "abc"}))
     try:
         assert (await client.call_tool("env", {"key": "MY_TOKEN"}, timeout=5)).content[0]["text"] == "abc"
         assert (await client.call_tool("env", {"key": "OPENROUTER_API_KEY"}, timeout=5)).content[0]["text"] == "<unset>"
     finally:
         await client.close()
+
+
+async def test_the_sandbox_terminal_gets_the_env_out_of_band_and_stderr_goes_to_a_log(tmp_path: Path) -> None:
+    box = HostBox()
+    (tmp_path / "ws").mkdir()
+    client = await connect(sandbox_workspace(box, tmp_path / "ws"), fake_config(env={"MY_TOKEN": "s3cret"}))
+    try:
+        # The secret is never typed into the terminal (where a shell's history or `ps` would see it).
+        typed = box.terminals[0]
+        assert typed.sent and all(b"s3cret" not in chunk for chunk in typed.sent)
+        log = tmp_path / ".agentspace" / "mcp" / "id-fake.log"
+        assert "fake server starting" in log.read_text()
+    finally:
+        await client.close()
+
+
+async def test_a_call_in_flight_keeps_the_sandbox_awake_and_an_idle_server_does_not(tmp_path: Path) -> None:
+    box = HostBox()
+    (tmp_path / "ws").mkdir()
+    client = await connect(sandbox_workspace(box, tmp_path / "ws", keepalive=0.2), fake_config())
+    try:
+        terminal = box.terminals[0]
+        await asyncio.sleep(0.5)
+        assert terminal.pings == 0  # connected but idle: the sandbox may stop (ADR-036)
+        await client.call_tool("slow", {}, timeout=10)  # sleeps 5 s
+        assert terminal.pings >= 10
+        pings = terminal.pings
+        await asyncio.sleep(0.5)
+        assert terminal.pings == pings  # the call is over, so is the pinging
+    finally:
+        await client.close()
+
+
+async def test_a_sandbox_that_stops_mid_call_is_a_tool_error_and_the_next_call_reconnects(tmp_path: Path) -> None:
+    box = HostBox()
+    (tmp_path / "ws").mkdir()
+    manager = McpManager()
+    try:
+        tools = {
+            t.name: t for t in await manager.tools_for("s1", sandbox_workspace(box, tmp_path / "ws"), [fake_config()])
+        }
+        ctx = ToolContext(workspace=LocalWorkspace(tmp_path))
+        slow = asyncio.create_task(tools["mcp__fake__slow"].execute(McpArgs(), ctx))
+        await asyncio.sleep(0.5)
+        box.terminals[0].lose()
+        # Never retried: the server may already have done the work.
+        with pytest.raises(ToolError, match="computer stopped or restarted"):
+            await slow
+        echo = await tools["mcp__fake__echo"].execute(McpArgs.model_validate({"text": "back"}), ctx)
+        assert echo.content == [TextContent(text="back")] and len(box.terminals) == 2
+    finally:
+        await manager.shutdown()
+
+
+async def test_a_terminal_that_will_not_open_fails_the_connect_with_the_vendors_reason(tmp_path: Path) -> None:
+    box = HostBox()
+    box.terminal_error = ToolError("The sandbox failed (open a terminal): DaytonaError. Try again.")
+    (tmp_path / "ws").mkdir()
+    with pytest.raises(McpError, match="open a terminal"):
+        await connect(sandbox_workspace(box, tmp_path / "ws"), fake_config())
 
 
 def test_tool_names_are_sanitized_and_hashed_when_long_or_taken() -> None:
@@ -119,7 +224,7 @@ def test_long_text_keeps_its_start_and_end() -> None:
 async def test_manager_gives_tools_reconnects_after_a_crash_and_drops_removed_servers(tmp_path: Path) -> None:
     manager = McpManager(wait_timeout=10)
     try:
-        tools = await manager.tools_for("s1", tmp_path, [fake_config()])
+        tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [fake_config()])
         by_name = {t.name: t for t in tools}
         assert "mcp__fake__echo" in by_name
         echo, crash = by_name["mcp__fake__echo"], by_name["mcp__fake__crash"]
@@ -137,7 +242,7 @@ async def test_manager_gives_tools_reconnects_after_a_crash_and_drops_removed_se
         )
 
         # A server no longer configured is stopped; a tool still holding it can't start it again.
-        assert await manager.tools_for("s1", tmp_path, []) == []
+        assert await manager.tools_for("s1", LocalWorkspace(tmp_path), []) == []
         with pytest.raises(ToolError, match="changed or removed"):
             await echo.execute(McpArgs.model_validate({"text": "x"}), ctx)
     finally:
@@ -147,7 +252,7 @@ async def test_manager_gives_tools_reconnects_after_a_crash_and_drops_removed_se
 async def test_a_server_error_result_and_a_timeout_are_tool_errors(tmp_path: Path) -> None:
     manager = McpManager(call_timeout=0.3)
     try:
-        tools = {t.name: t for t in await manager.tools_for("s1", tmp_path, [fake_config()])}
+        tools = {t.name: t for t in await manager.tools_for("s1", LocalWorkspace(tmp_path), [fake_config()])}
         assert isinstance(tools["mcp__fake__fail"], McpTool)
         failed = await tools["mcp__fake__fail"].execute(McpArgs(), ToolContext(workspace=LocalWorkspace(tmp_path)))
         assert failed.is_error and failed.content == [TextContent(text="it broke")]
@@ -161,7 +266,7 @@ async def test_a_broken_server_is_skipped_and_the_others_still_work(tmp_path: Pa
     manager = McpManager()
     broken = ServerConfig(id="id-broken", name="broken", command="definitely-not-a-command-xyz", args=(), env=())
     try:
-        tools = await manager.tools_for("s1", tmp_path, [broken, fake_config()])
+        tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [broken, fake_config()])
         assert tools and all(t.name.startswith("mcp__fake__") for t in tools)
     finally:
         await manager.shutdown()
@@ -171,7 +276,7 @@ async def test_a_slow_server_is_not_waited_for(tmp_path: Path) -> None:
     manager = McpManager(wait_timeout=0.2)
     slow = ServerConfig(id="id-slow", name="slow", command=PYTHON, args=("-c", "import time; time.sleep(30)"), env=())
     try:
-        assert await manager.tools_for("s1", tmp_path, [slow]) == []
+        assert await manager.tools_for("s1", LocalWorkspace(tmp_path), [slow]) == []
     finally:
         await manager.shutdown()
 
@@ -279,3 +384,33 @@ def test_without_an_admin_token_configured_no_one_can_change_servers(tmp_path: P
         created = client.post("/mcp-servers", json={"name": "fake", "command": PYTHON, "args": [FAKE_SERVER]})
         assert created.status_code == 403 and "AGENTSPACE_MCP_ADMIN_TOKEN" in created.json()["detail"]
         assert client.get("/mcp-servers").json()["admin_token_set"] is False
+
+
+def test_in_a_sandbox_mcp_is_on_needs_no_admin_token_and_tests_in_the_users_test_sandbox(tmp_path: Path) -> None:
+    vendor = FakeSandboxes(str(tmp_path / "box"))
+    # The key by its field name: pydantic-settings accepts it, though ty only knows the env alias.
+    settings = Settings(  # ty: ignore[pydantic-discarded-extra-argument]
+        _env_file=None, data_dir=tmp_path, workspace_backend="daytona", daytona_api_key="test"
+    )
+    app = create_app(settings)
+    app.dependency_overrides[get_sandboxes] = lambda: vendor
+    # No admin token header, and AGENTSPACE_ENABLE_MCP unset: a server reaches only the user's own sandbox.
+    with TestClient(app) as client:
+        listed = client.get("/mcp-servers").json()
+        assert listed["mcp_enabled"] is True and listed["runs_in_sandbox"] is True
+        server = client.post("/mcp-servers", json={"name": "fake", "command": PYTHON, "args": [FAKE_SERVER]})
+        assert server.status_code == 201
+
+        test = client.post(f"/mcp-servers/{server.json()['id']}/test").json()
+        assert test["ok"] is True and "echo" in [t["name"] for t in test["tools"]]
+        [name] = vendor.boxes  # created on the first test, one per user
+        assert name.startswith("agentspace-mcptest-") and vendor.labels[name]["agentspace.mcptest"]
+
+        # A server that fails to start shows the end of its stderr log, read back from the sandbox.
+        script = "import sys; sys.stderr.write('missing API_KEY\\n'); sys.exit(2)"
+        broken = client.post("/mcp-servers", json={"name": "broken", "command": PYTHON, "args": ["-c", script]})
+        failed = client.post(f"/mcp-servers/{broken.json()['id']}/test").json()
+        assert (
+            failed["ok"] is False and "exited with code 2" in failed["error"] and "missing API_KEY" in failed["error"]
+        )
+        assert list(vendor.boxes) == [name] and vendor.creates == 1  # the same test sandbox again
