@@ -1,6 +1,6 @@
 # ADR-036 — MCP servers run inside the session's sandbox; remote ones are called from our server
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-01
 - **Deciders:** project owner
 
