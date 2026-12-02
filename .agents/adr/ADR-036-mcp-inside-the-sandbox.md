@@ -215,3 +215,42 @@ Where the first change differs from, or adds to, the decision above:
     104 KB write landed intact (sha256); the log held its stderr; closing left no server process.
   - A call in flight when the sandbox stopped failed 2.3 s later with the "computer stopped" error. It wasn't
     retried, and the next call reconnected in about 6 s, wake included.
+
+## Build notes (change 2, 2026-12-02)
+Remote (HTTP) servers. Where the build differs from, or adds to, section 3:
+- **Modules.** `McpClient` (`mcp/client.py`) holds the protocol both transports share: the handshake, listing
+  and calling. `StdioClient` and `HttpClient` (`mcp/http.py`) only send and receive. The manager's config is
+  `StdioServer | HttpServer`, and `connect` picks the transport. A remote connect never touches the run's
+  workspace, so it doesn't open or wake a sandbox, and a remote server's Test makes no test sandbox.
+- **The address guard (`mcp/egress.py`)** is an httpx transport, after CompanyOS's `ssrf-guard.ts` and
+  `safeEgressFetch`. Every request resolves the host, refuses it if *any* address isn't public, then connects
+  to the checked IP (TLS still checks the certificate against the name, through httpcore's `sni_hostname`). So
+  DNS rebinding gains nothing. "Public" is Python's `is_global` minus multicast, and IPv6 forms that carry an
+  IPv4 address (mapped, 6to4, NAT64, IPv4-compatible) are judged by that IPv4 address. The client turns off
+  `trust_env`, since an environment proxy would connect to the name itself, around the guard.
+- **Redirects** are followed only on the same site (scheme, host and port), at most 5, and each hop is a new
+  guarded request. A redirect to another site is refused with "save that URL instead", because the user's
+  headers (tokens) would follow it. httpx strips only `Authorization` on such a redirect, not other headers.
+- **Only `https` URLs, with no user name or password in them.** A URL can't point at this machine anyway
+  (the guard), so plain `http` would only send tokens unencrypted. A self-hoster can't use a server on their
+  own network; a setting to allow that can come later if asked for.
+- **Secrets.** The URL is encrypted too (some providers put a key in it), and it's shown to its owner like
+  stdio env is. Header values are encrypted and never returned: the API sends `header_names`. On edit, a
+  header sent as `null` keeps its saved value, and a name left out is removed. A server's kind (command or
+  URL) can't change in place. Moving the URL to another site (scheme, host or port) needs every header's value
+  typed again in the same change, or the saved token would follow it there unseen. Error messages and logs
+  never quote the URL's query, where a key may be. The table gains `url` and `headers`; `command` becomes nullable, with a check
+  constraint that exactly one of `command` and `url` is set.
+- **Not built yet, compared with pi:** the GET stream for messages the server starts on its own, resuming a
+  broken event stream with `Last-Event-ID`, and OAuth sign-in (ADR-017 stage 3). A 401 says sign-in servers
+  aren't supported yet. A server request inside a response stream gets an answer: `ping`, and "method not
+  found" for the rest. The older HTTP+SSE transport (`/sse` URLs) isn't supported, and a 404 or 405 says so.
+- **An expired session** (404 with a session id) closes the client, so the call fails once and the next call
+  reconnects, as a dead stdio process does. It isn't retried silently, since a tool call may already have acted.
+- **Limits.** Replies and events are capped at 16 MB (pi's default), counting each `data:` line's break, so a flood
+  of empty lines can't slip past. An error body is cut to its first 8 KB, and
+  an HTML error page isn't quoted at all. The settings-page Test allows 30 s for a remote server (120 s for
+  stdio, which may download first).
+- **Tested against a real server:** `https://mcp.deepwiki.com/mcp` (no account) connected through the guard,
+  with TLS to the pinned IP behind Cloudflare. It listed 3 tools, and `read_wiki_structure`
+  returned its result. `https://localhost/mcp` and `https://169.254.169.254/` were refused before any request.

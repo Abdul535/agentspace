@@ -946,7 +946,7 @@
           "mcp"
         ],
         "summary": "Update Server",
-        "description": "Change a server; its running processes stop now and start again with the new settings when next needed.",
+        "description": "Change a server; its running connections stop now and start again with the new settings when next needed.",
         "operationId": "update_server_mcp_servers__server_id__patch",
         "security": [
           {
@@ -1049,7 +1049,7 @@
           "mcp"
         ],
         "summary": "Test Server",
-        "description": "Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.\n\nWith a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a\nminute). 403 while MCP is off on this server, since this would run the server's command on the host.",
+        "description": "Connect to the server once, list its tools and stop. A failure is a result with `ok: false`, not an HTTP error.\n\nA stdio server starts in the caller's test sandbox with a sandbox backend, created or woken first (which can\ntake a minute); a remote one is called from this server. 403 while MCP is off on this server.",
         "operationId": "test_server_mcp_servers__server_id__test_post",
         "security": [
           {
@@ -1631,8 +1631,15 @@
             "title": "Name"
           },
           "command": {
-            "type": "string",
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Command"
           },
           "args": {
@@ -1651,6 +1658,25 @@
             "title": "Env",
             "default": {}
           },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Headers",
+            "default": {}
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled",
@@ -1659,11 +1685,10 @@
         },
         "type": "object",
         "required": [
-          "name",
-          "command"
+          "name"
         ],
         "title": "McpServerCreate",
-        "description": "A new stdio server: the command that starts it and its environment."
+        "description": "A new server: a stdio `command` with its args and env, or a remote `url` with its headers."
       },
       "McpServerList": {
         "properties": {
@@ -1707,8 +1732,23 @@
             "type": "string",
             "title": "Name"
           },
-          "command": {
+          "transport": {
             "type": "string",
+            "enum": [
+              "stdio",
+              "http"
+            ],
+            "title": "Transport"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Command"
           },
           "args": {
@@ -1724,6 +1764,24 @@
             },
             "type": "object",
             "title": "Env"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "header_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Header Names"
           },
           "enabled": {
             "type": "boolean",
@@ -1744,9 +1802,12 @@
         "required": [
           "id",
           "name",
+          "transport",
           "command",
           "args",
           "env",
+          "url",
+          "header_names",
           "enabled",
           "created_at",
           "updated_at"
@@ -1770,6 +1831,11 @@
               }
             ],
             "title": "Error"
+          },
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked",
+            "default": false
           },
           "server_name": {
             "anyOf": [
@@ -1874,6 +1940,38 @@
             ],
             "title": "Env"
           },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "headers": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headers"
+          },
           "enabled": {
             "anyOf": [
               {
@@ -1888,7 +1986,7 @@
         },
         "type": "object",
         "title": "McpServerUpdate",
-        "description": "Fields to change on a server; unset ones stay. Its running processes restart on the next message."
+        "description": "Fields to change on a server; unset ones stay. Its running connections restart on the next message."
       },
       "McpToolSummary": {
         "properties": {

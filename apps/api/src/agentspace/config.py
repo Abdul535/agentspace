@@ -91,8 +91,9 @@ class Settings(BaseSettings):
     ]
     """With `sandbox_network=allow_list`, the only sites a sandbox can reach. Set as JSON."""
     enable_mcp: bool = False
-    """Start the saved MCP servers with the `local` backend. Off by default: each one runs a command on the host
-    (ADR-017). With `daytona` they run in the user's own sandbox and are always on (ADR-036)."""
+    """Start (or, for a URL, connect to) the saved MCP servers with the `local` backend. Off by default: a stdio one
+    runs a command on the host (ADR-017). With `daytona` MCP is always on: stdio servers run in the user's own
+    sandbox, and remote ones are called from this server behind the address guard (ADR-036)."""
     mcp_admin_token: str | None = None
     """With the `local` backend, the secret the web page must send to add, change, delete or test MCP servers; those
     routes refuse all while unset. Not used with `daytona`, where a server can reach only its user's sandbox."""

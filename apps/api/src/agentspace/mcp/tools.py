@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from agentspace.agent.tool import Tool, ToolContext, ToolError, ToolResult
 from agentspace.ai.messages import ImageContent, TextContent, UserContent
 from agentspace.ai.provider import ToolSpec
-from agentspace.mcp.client import CallToolResult, McpError, McpToolInfo, StdioClient
+from agentspace.mcp.client import CallToolResult, McpClient, McpError, McpToolInfo
 from agentspace.tools.read import MAX_BYTES
 
 # Provider tool names allow at most 64 characters of `[A-Za-z0-9_-]`.
@@ -89,8 +89,8 @@ class McpArgs(BaseModel):
 
 
 # How a tool reaches its server's live client, reconnecting if the process died since (ADR-017).
-# TS: type GetClient = () => Promise<StdioClient>
-type GetClient = Callable[[], Awaitable[StdioClient]]
+# TS: type GetClient = () => Promise<McpClient>
+type GetClient = Callable[[], Awaitable[McpClient]]
 
 
 class McpTool(Tool[McpArgs]):
