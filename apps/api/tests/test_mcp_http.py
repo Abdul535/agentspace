@@ -21,7 +21,7 @@ from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.mcp.client import McpError
 from agentspace.mcp.egress import BlockedAddressError, GuardedTransport
-from agentspace.mcp.http import HttpClient
+from agentspace.mcp.http import HttpClient, sse_messages
 from agentspace.mcp.manager import HttpServer, McpManager
 from agentspace.workspace.local import LocalWorkspace
 
@@ -376,3 +376,30 @@ async def test_a_long_plain_error_body_is_cut_short() -> None:
     with pytest.raises(McpError, match="HTTP 400: bad request") as caught:
         await client_for(server).start()
     assert len(str(caught.value)) < 500
+
+
+async def test_errors_never_quote_the_urls_query_where_a_key_may_be() -> None:
+    server = FakeRemoteServer()
+    server.fail_next = [httpx.Response(405, text="nope")]
+    with pytest.raises(McpError) as caught:
+        await client_for(server, url=f"{URL}?api_key=sk-SECRET").start()
+    assert "mcp.example.com/mcp" in str(caught.value) and "SECRET" not in str(caught.value)
+
+
+async def test_an_event_of_many_empty_data_lines_still_counts_toward_the_cap() -> None:
+    response = httpx.Response(200, content=b"data:\n" * 1000 + b"\n")
+    with pytest.raises(McpError, match="over"):
+        [message async for message in sse_messages(response, limit=100)]
+
+
+def test_moving_a_server_to_another_site_needs_its_header_values_again(client: TestClient) -> None:
+    server = client.post("/mcp-servers", json=remote_body()).json()
+    url = f"/mcp-servers/{server['id']}"
+    # Otherwise the saved token, which the owner can't read back, would be sent to the new site.
+    elsewhere = "https://other.example.com/mcp"
+    assert client.patch(url, json={"url": elsewhere}).status_code == 422
+    assert client.patch(url, json={"url": elsewhere, "headers": {"Authorization": None}}).status_code == 422
+    moved = client.patch(url, json={"url": elsewhere, "headers": {"Authorization": "Bearer new"}})
+    assert moved.status_code == 200
+    # A new path on the same site keeps them.
+    assert client.patch(url, json={"url": "https://other.example.com/v2/mcp"}).status_code == 200

@@ -237,7 +237,9 @@ Remote (HTTP) servers. Where the build differs from, or adds to, section 3:
 - **Secrets.** The URL is encrypted too (some providers put a key in it), and it's shown to its owner like
   stdio env is. Header values are encrypted and never returned: the API sends `header_names`. On edit, a
   header sent as `null` keeps its saved value, and a name left out is removed. A server's kind (command or
-  URL) can't change in place. The table gains `url` and `headers`; `command` becomes nullable, with a check
+  URL) can't change in place. Moving the URL to another site (scheme, host or port) needs every header's value
+  typed again in the same change, or the saved token would follow it there unseen. Error messages and logs
+  never quote the URL's query, where a key may be. The table gains `url` and `headers`; `command` becomes nullable, with a check
   constraint that exactly one of `command` and `url` is set.
 - **Not built yet, compared with pi:** the GET stream for messages the server starts on its own, resuming a
   broken event stream with `Last-Event-ID`, and OAuth sign-in (ADR-017 stage 3). A 401 says sign-in servers
@@ -245,7 +247,8 @@ Remote (HTTP) servers. Where the build differs from, or adds to, section 3:
   found" for the rest. The older HTTP+SSE transport (`/sse` URLs) isn't supported, and a 404 or 405 says so.
 - **An expired session** (404 with a session id) closes the client, so the call fails once and the next call
   reconnects, as a dead stdio process does. It isn't retried silently, since a tool call may already have acted.
-- **Limits.** Replies and events are capped at 16 MB (pi's default). An error body is cut to its first 8 KB, and
+- **Limits.** Replies and events are capped at 16 MB (pi's default), counting each `data:` line's break, so a flood
+  of empty lines can't slip past. An error body is cut to its first 8 KB, and
   an HTML error page isn't quoted at all. The settings-page Test allows 30 s for a remote server (120 s for
   stdio, which may download first).
 - **Tested against a real server:** `https://mcp.deepwiki.com/mcp` (no account) connected through the guard,

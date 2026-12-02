@@ -110,7 +110,7 @@ async def sse_messages(response: httpx.Response, limit: int = MAX_MESSAGE_BYTES)
             field, _, value = line.partition(":")
             value = value.removeprefix(" ")
             if field == "data":
-                size += len(value)
+                size += len(value) + 1  # with its line break, so a flood of empty lines counts too
                 if size > limit:
                     raise McpError(f"An event from the MCP server is over {limit // (1024 * 1024)} MB.")
                 data.append(value)
@@ -139,6 +139,11 @@ class HttpClient(McpClient):
     def alive(self) -> bool:
         """Usable until closed or until the server forgot the session."""
         return not self.closed
+
+    @property
+    def shown_url(self) -> str:
+        """The URL for messages and logs: without its query, where some providers put a key."""
+        return str(self.url.copy_with(query=None, fragment=None))
 
     async def request(
         self, method: str, params: dict[str, Any] | None = None, timeout: float = 60, retry: bool = False
@@ -200,7 +205,7 @@ class HttpClient(McpClient):
                         return self._result(item, message["method"])
                 raise RetryableError(f"The MCP server's event stream ended before it answered {message['method']}.")
             raise McpError(
-                f"{self.url} is not an MCP server: it answered with {kind or 'no content type'}, not JSON or an "
+                f"{self.shown_url} is not an MCP server: it answered with {kind or 'no content type'}, not JSON or an "
                 "event stream. Check the URL (it often ends in /mcp). Servers that only offer the older HTTP+SSE "
                 "transport (a URL ending in /sse) aren't supported yet."
             )
@@ -269,7 +274,7 @@ class HttpClient(McpClient):
             url = self._redirect_target(url, response)
             # Later requests go straight to where the server moved.
             self.url = url
-        raise McpError(f"The MCP server at {self.url} redirected more than {MAX_REDIRECTS} times.")
+        raise McpError(f"The MCP server at {self.shown_url} redirected more than {MAX_REDIRECTS} times.")
 
     def _redirect_target(self, url: httpx.URL, response: httpx.Response) -> httpx.URL:
         """Where a redirect points; refused if it leaves the site, as the user's headers (tokens) would follow."""
@@ -305,8 +310,9 @@ class HttpClient(McpClient):
             raise RetryableError(f"The MCP server is busy or failing (HTTP {status}){text}")
         if status in (404, 405):
             raise McpError(
-                f"{self.url} answered HTTP {status}{text}: it's not an MCP address. Check the URL: it often ends in "
-                "/mcp. Servers that only offer the older HTTP+SSE transport (a URL ending in /sse) aren't supported."
+                f"{self.shown_url} answered HTTP {status}{text}: it's not an MCP address. Check the URL: it often "
+                "ends in /mcp. Servers that only offer the older HTTP+SSE transport (a URL ending in /sse) aren't "
+                "supported."
             )
         raise McpError(f"The MCP server answered HTTP {status}{text}")
 

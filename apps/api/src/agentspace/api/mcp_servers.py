@@ -367,6 +367,16 @@ async def update_server(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"This server {kind}, so it has no {', '.join(wrong)}. Delete it and add it again to change its kind.",
         )
+    if "url" in changes and moves_site(plain_url(row, box), changes["url"]):
+        # The saved header values would follow the URL there, and their owner can't read them back to check:
+        # a new site gets new values, typed in this same change.
+        given = changes.get("headers") or {}
+        if any(given.get(name) is None for name in row.headers):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "The URL now points at another site, so its saved headers aren't sent there: type their values "
+                "again (or remove them).",
+            )
     for key, value in changes.items():
         if key == "env":
             value = box.encrypt_dict(user.id, value)
@@ -380,6 +390,14 @@ async def update_server(
     await db.commit()
     await mcp.close_server(row.id)
     return public(row, box)
+
+
+def moves_site(old: str | None, new: str) -> bool:
+    """Whether `new` is on another site (scheme, host or port) than `old`."""
+    if old is None:
+        return True
+    a, b = httpx.URL(old), httpx.URL(new)
+    return (a.scheme, a.host, a.port) != (b.scheme, b.host, b.port)
 
 
 def merged_headers(row: McpServerRow, wanted: dict[str, str | None], box: SecretBox) -> dict[str, str]:
