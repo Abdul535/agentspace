@@ -116,9 +116,10 @@ per session, and workspace files survive deploys.
     Workspace files live in the sandbox, not on our tasks. `bash` is allowed
     only on sandboxed sessions. Network limits and a per-user sandbox cap
     (step 57).
-60. [ ] **MCP inside the sandbox (ADR-036).** Stdio MCP servers start inside the
-    session's sandbox instead of on our task, and remote (HTTP) MCP servers are
-    allowed directly. Then `enable_mcp` can be on in production.
+60. [x] **MCP inside the sandbox (ADR-036; built).** Stdio MCP servers start inside the
+    session's sandbox instead of on our task (PR #48), and remote (HTTP) MCP servers are
+    called from our server behind an address guard. `enable_mcp` is no longer needed in
+    production: with `daytona`, MCP is on.
 
 ### Milestone D — Separate workers
 After D, slow agent runs and fast API requests scale separately.

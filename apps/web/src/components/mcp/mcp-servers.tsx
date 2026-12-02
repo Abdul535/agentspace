@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, CircleX, KeyRound, Loader2, Pencil, Plug, Plus, Trash2 } from "lucide-react";
+import { CircleCheck, CircleX, Globe, KeyRound, Loader2, Pencil, Plug, Plus, ShieldX, Trash2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
 import { McpServerForm } from "@/components/mcp/mcp-server-form";
@@ -11,7 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { McpServer, McpServerCreate } from "@/lib/api/client";
+import type { McpServer, McpServerCreate, McpServerTest, McpServerUpdate } from "@/lib/api/client";
 import { getMcpAdminToken, setMcpAdminToken, subscribeMcpAdminToken } from "@/lib/api/mcp-admin-token";
 import {
   useCreateMcpServer,
@@ -33,11 +33,9 @@ export function McpServers() {
   // In a sandbox backend, servers start in the user's own sandbox: no admin token, MCP always on (ADR-036).
   const sandboxed = servers.data?.runs_in_sandbox ?? false;
 
-  function submit(body: McpServerCreate) {
-    const done = { onSuccess: () => setEditing(undefined) };
-    if (editing) update.mutate({ id: editing.id, change: body }, done);
-    else create.mutate(body, done);
-  }
+  const done = { onSuccess: () => setEditing(undefined) };
+  const createServer = (body: McpServerCreate) => create.mutate(body, done);
+  const updateServer = (change: McpServerUpdate) => editing && update.mutate({ id: editing.id, change }, done);
 
   function openForm(server: McpServer | null) {
     create.reset();
@@ -52,8 +50,8 @@ export function McpServers() {
           <h1 className="text-xl font-semibold tracking-tight text-balance">MCP servers</h1>
           <p className="text-sm text-pretty text-muted-foreground">
             {sandboxed
-              ? "Programs that give the agent more tools. Each enabled server starts inside a session's own computer, next to its files, on the session's next message."
-              : "Programs that give the agent more tools. Each enabled server joins your sessions on their next message."}
+              ? "Programs that give the agent more tools: a command that starts inside a session's own computer, next to its files, or a remote server our server connects to by URL. Each enabled one joins your sessions on their next message."
+              : "Programs that give the agent more tools: a command the API starts, or a remote server it connects to by URL. Each enabled one joins your sessions on their next message."}
           </p>
         </div>
         <Button onClick={() => openForm(null)}>
@@ -66,7 +64,7 @@ export function McpServers() {
         <Alert>
           <AlertTitle>MCP is off</AlertTitle>
           <AlertDescription className="text-pretty">
-            Starting a server runs its command on this machine, so the API starts none until you set{" "}
+            Starting a server runs its command on this machine, so the API starts or connects to none until you set{" "}
             <code className="font-mono">AGENTSPACE_ENABLE_MCP=true</code> in <code className="font-mono">apps/api/.env</code>{" "}
             and restart it. You can still add servers now.
           </AlertDescription>
@@ -91,6 +89,9 @@ export function McpServers() {
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-center">
           <Plug className="text-muted-foreground" />
           <p className="text-sm text-muted-foreground">No servers yet.</p>
+          <p className="text-xs text-pretty text-muted-foreground">
+            Add one with a command such as <code className="font-mono">npx</code>, or connect to a remote server&apos;s URL.
+          </p>
         </div>
       )}
       <ul className="flex flex-col gap-3">
@@ -112,13 +113,14 @@ export function McpServers() {
         pending={saving.isPending}
         error={saving.error?.message}
         sandboxed={sandboxed}
-        onSubmit={submit}
+        onCreate={createServer}
+        onUpdate={updateServer}
       />
     </div>
   );
 }
 
-// One server: its command line, an on/off switch, and its test result once tested.
+// One server: its command line or URL, an on/off switch, and its test result once tested.
 function ServerCard({
   server,
   canTest,
@@ -133,7 +135,9 @@ function ServerCard({
   const update = useUpdateMcpServer();
   const remove = useDeleteMcpServer();
   const test = useTestMcpServer();
+  const remote = server.transport === "http";
   const envCount = Object.keys(server.env).length;
+  const headerCount = server.header_names.length;
   // Why Test can't be pressed right now, shown on hover and focus; undefined when it can.
   const testBlocked = !canTest
     ? "MCP is off: set AGENTSPACE_ENABLE_MCP=true in the API to start servers."
@@ -146,9 +150,16 @@ function ServerCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-mono text-sm font-medium">{server.name}</span>
-          <code className="truncate font-mono text-xs text-muted-foreground" title={commandLine(server)}>
-            {commandLine(server)}
+          <code className="flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground" title={where(server)}>
+            {remote && <Globe className="size-3.5 shrink-0" strokeWidth={1.75} aria-label="Remote server" />}
+            <span className="truncate">{where(server)}</span>
           </code>
+          {remote && headerCount > 0 && (
+            <span className="text-xs text-muted-foreground">
+              <span className="tabular-nums">{headerCount}</span> header{headerCount === 1 ? "" : "s"}:{" "}
+              <span className="font-mono">{server.header_names.join(", ")}</span>
+            </span>
+          )}
           {envCount > 0 && (
             <span className="text-xs text-muted-foreground tabular-nums">
               {envCount} environment variable{envCount === 1 ? "" : "s"}
@@ -185,7 +196,11 @@ function ServerCard({
           </TooltipTrigger>
           <TooltipContent side="top" id={testBlocked ? `test-blocked-${server.id}` : undefined}>
             {testBlocked ??
-              (sandboxed ? "Start it once in your test computer and list its tools" : "Start it once and list its tools")}
+              (remote
+                ? "Connect to it from our server and list its tools"
+                : sandboxed
+                  ? "Start it once in your test computer and list its tools"
+                  : "Start it once and list its tools")}
           </TooltipContent>
         </Tooltip>
         <Button variant="ghost" size="sm" onClick={onEdit}>
@@ -203,11 +218,11 @@ function ServerCard({
           Delete
         </Button>
       </div>
-      {test.isPending && <TestStarting sandboxed={sandboxed} />}
+      {test.isPending && (remote ? <TestConnecting /> : <TestStarting sandboxed={sandboxed} />)}
       {!test.isPending && test.error && (
         <p className="text-sm text-pretty text-destructive">Couldn&apos;t run the test: {test.error.message}</p>
       )}
-      {!test.isPending && test.data && <TestResult result={test.data} />}
+      {!test.isPending && test.data && <TestResult result={test.data} remote={remote} />}
     </li>
   );
 }
@@ -229,6 +244,21 @@ function TestStarting({ sandboxed }: { sandboxed: boolean }) {
   );
 }
 
+// While a remote server is tested: our server connects to it, no computer to start.
+function TestConnecting() {
+  return (
+    <div role="status" aria-live="polite" className="flex flex-col gap-1 border bg-muted/50 p-3">
+      <span className="flex items-center gap-1.5 text-sm font-medium">
+        <Loader2 className="size-4 animate-spin text-muted-foreground" strokeWidth={1.75} />
+        Connecting…
+      </span>
+      <span className="text-xs text-pretty text-muted-foreground">
+        Our server is connecting to the URL and listing its tools. This takes a few seconds; it gives up after 30.
+      </span>
+    </div>
+  );
+}
+
 // The API's failure text, split into what went wrong and the server's own last output (its stderr).
 function splitError(error: string): { message: string; output?: string } {
   const at = error.indexOf("Its last output:\n");
@@ -236,14 +266,28 @@ function splitError(error: string): { message: string; output?: string } {
   return { message: error.slice(0, at).trim(), output: error.slice(at + "Its last output:\n".length) };
 }
 
-// What a test found: the tools the server offers, or why it failed to start.
-function TestResult({ result }: { result: NonNullable<ReturnType<typeof useTestMcpServer>["data"]> }) {
+// What a test found: the tools the server offers, or why it failed to start or connect.
+function TestResult({ result, remote }: { result: McpServerTest; remote: boolean }) {
+  if (result.blocked) {
+    return (
+      <div role="alert" className="flex flex-col gap-2 border border-destructive/40 bg-destructive/5 p-3">
+        <span className="flex items-center gap-1.5 text-sm font-medium text-destructive">
+          <ShieldX className="size-4" strokeWidth={1.75} /> Blocked: private address
+        </span>
+        <p className="text-sm text-pretty">{result.error}</p>
+        <p className="text-xs text-pretty text-muted-foreground">
+          Addresses such as localhost, 10.x, 192.168.x and the cloud metadata address are always refused. Use the
+          server&apos;s public https URL instead.
+        </p>
+      </div>
+    );
+  }
   if (!result.ok) {
     const { message, output } = splitError(result.error ?? "No reason given.");
     return (
       <div role="alert" className="flex flex-col gap-2 border border-destructive/40 bg-destructive/5 p-3">
         <span className="flex items-center gap-1.5 text-sm font-medium text-destructive">
-          <CircleX className="size-4" strokeWidth={1.75} /> Failed to start
+          <CircleX className="size-4" strokeWidth={1.75} /> {remote ? "Couldn't connect" : "Failed to start"}
         </span>
         <p className="text-sm text-pretty">{message}</p>
         {output && (
@@ -258,9 +302,11 @@ function TestResult({ result }: { result: NonNullable<ReturnType<typeof useTestM
         )}
         <p className="text-xs text-pretty text-muted-foreground">
           {/* The API words a failure of the computer itself (not the server) as "The sandbox …". */}
-          {message.startsWith("The sandbox")
-            ? "The test computer itself had a problem, not your server. Test again in a moment."
-            : "Fix the command, arguments or environment with Edit, then test again."}
+          {remote
+            ? "Fix the URL or headers with Edit, then test again."
+            : message.startsWith("The sandbox")
+              ? "The test computer itself had a problem, not your server. Test again in a moment."
+              : "Fix the command, arguments or environment with Edit, then test again."}
         </p>
       </div>
     );
@@ -289,8 +335,9 @@ function TestResult({ result }: { result: NonNullable<ReturnType<typeof useTestM
   );
 }
 
-// The command as one line, for display only (the API never runs it through a shell).
-function commandLine(server: McpServer): string {
+// Where the server is: its URL, or its command as one line (display only; the API never uses a shell).
+function where(server: McpServer): string {
+  if (server.transport === "http") return server.url ?? "";
   return [server.command, ...server.args].join(" ");
 }
 

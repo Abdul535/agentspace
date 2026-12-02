@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import Column, Index, String, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, Column, Index, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -83,20 +83,29 @@ class MessageRow(SQLModel, table=True):
 
 
 class McpServerRow(SQLModel, table=True):
-    """One MCP server from the settings page and the command that starts it; every enabled one joins its user's runs."""
+    """One MCP server from the settings page: a command that starts it, or a remote URL. Every enabled one joins
+    its user's runs."""
 
     __tablename__ = "mcp_servers"
-    __table_args__ = (UniqueConstraint("user_id", "name"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "name"),
+        # Exactly one way to reach it: a stdio command or a remote URL (ADR-036 §3).
+        CheckConstraint("(command IS NULL) <> (url IS NULL)", name="mcp_servers_command_or_url"),
+    )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
     user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
     name: str
     """Unique per user. Names its tools `mcp__<name>__<tool>`; letters, digits, `_` and `-` only."""
-    command: str
-    """One executable, not a shell line: e.g. `npx`."""
+    command: str | None = None
+    """A stdio server's one executable, not a shell line: e.g. `npx`. None for a remote server."""
     args: list[str] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
     env: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
     """Extra environment variables for the process; each value is encrypted for its user (ADR-025)."""
+    url: str | None = None
+    """A remote server's streamable-HTTP address, encrypted for its user (it may hold a key). None for stdio."""
+    headers: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False, server_default="{}"))
+    """Sent with every request to a remote server; names readable, values encrypted and never sent back."""
     enabled: bool = True
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)

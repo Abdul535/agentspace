@@ -105,11 +105,14 @@ here when it lands.
    A connect that misses the run's 10 s wait keeps going in the background
    for up to 120 s (`npx` downloads), so a later run can use it. Tested
    against `@modelcontextprotocol/server-filesystem`.
-2. [ ] **Streamable HTTP transport.** For remote servers by URL: POST JSON-RPC,
+2. [x] **Streamable HTTP transport.** For remote servers by URL: POST JSON-RPC,
    read JSON or SSE replies, keep the `Mcp-Session-Id` header, and send static
    headers (bearer tokens) from settings. Retry 408, 429 and 5xx twice for
    connects and lists, never for calls.
    *pi:* `transports/streamable-http.ts`.
+   Built with ADR-036 change 2: `mcp/http.py` (`HttpClient`), `mcp/egress.py`
+   (the address guard), and the `url` and `headers` columns. Called from our
+   server only; see ADR-036's build notes for what differs from pi.
 3. [ ] **OAuth sign-in (ADR-014 step 50).** Discover the auth server
    (RFC 9728 → RFC 8414), register the client (dynamic registration or a
    client metadata document), run the authorization-code flow with PKCE through

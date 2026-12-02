@@ -378,7 +378,7 @@ export interface paths {
         head?: never;
         /**
          * Update Server
-         * @description Change a server; its running processes stop now and start again with the new settings when next needed.
+         * @description Change a server; its running connections stop now and start again with the new settings when next needed.
          */
         patch: operations["update_server_mcp_servers__server_id__patch"];
         trace?: never;
@@ -394,10 +394,10 @@ export interface paths {
         put?: never;
         /**
          * Test Server
-         * @description Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.
+         * @description Connect to the server once, list its tools and stop. A failure is a result with `ok: false`, not an HTTP error.
          *
-         *     With a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a
-         *     minute). 403 while MCP is off on this server, since this would run the server's command on the host.
+         *     A stdio server starts in the caller's test sandbox with a sandbox backend, created or woken first (which can
+         *     take a minute); a remote one is called from this server. 403 while MCP is off on this server.
          */
         post: operations["test_server_mcp_servers__server_id__test_post"];
         delete?: never;
@@ -627,13 +627,13 @@ export interface components {
         };
         /**
          * McpServerCreate
-         * @description A new stdio server: the command that starts it and its environment.
+         * @description A new server: a stdio `command` with its args and env, or a remote `url` with its headers.
          */
         McpServerCreate: {
             /** Name */
             name: string;
             /** Command */
-            command: string;
+            command?: string | null;
             /**
              * Args
              * @default []
@@ -644,6 +644,15 @@ export interface components {
              * @default {}
              */
             env: {
+                [key: string]: string;
+            };
+            /** Url */
+            url?: string | null;
+            /**
+             * Headers
+             * @default {}
+             */
+            headers: {
                 [key: string]: string;
             };
             /**
@@ -675,14 +684,23 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /**
+             * Transport
+             * @enum {string}
+             */
+            transport: "stdio" | "http";
             /** Command */
-            command: string;
+            command: string | null;
             /** Args */
             args: string[];
             /** Env */
             env: {
                 [key: string]: string;
             };
+            /** Url */
+            url: string | null;
+            /** Header Names */
+            header_names: string[];
             /** Enabled */
             enabled: boolean;
             /**
@@ -705,6 +723,11 @@ export interface components {
             ok: boolean;
             /** Error */
             error?: string | null;
+            /**
+             * Blocked
+             * @default false
+             */
+            blocked: boolean;
             /** Server Name */
             server_name?: string | null;
             /** Server Version */
@@ -719,7 +742,7 @@ export interface components {
         };
         /**
          * McpServerUpdate
-         * @description Fields to change on a server; unset ones stay. Its running processes restart on the next message.
+         * @description Fields to change on a server; unset ones stay. Its running connections restart on the next message.
          */
         McpServerUpdate: {
             /** Name */
@@ -731,6 +754,12 @@ export interface components {
             /** Env */
             env?: {
                 [key: string]: string;
+            } | null;
+            /** Url */
+            url?: string | null;
+            /** Headers */
+            headers?: {
+                [key: string]: string | null;
             } | null;
             /** Enabled */
             enabled?: boolean | null;

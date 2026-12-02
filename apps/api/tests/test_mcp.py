@@ -18,7 +18,7 @@ from agentspace.api.deps import get_sandboxes, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.mcp.client import CallToolResult, McpError
-from agentspace.mcp.manager import McpManager, ServerConfig, connect
+from agentspace.mcp.manager import McpManager, StdioServer, connect
 from agentspace.mcp.tools import McpArgs, McpTool, convert_result, cut_middle, mcp_tool_name
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -32,9 +32,9 @@ PYTHON = sys.executable
 pytestmark = pytest.mark.anyio
 
 
-def fake_config(name: str = "fake", env: dict[str, str] | None = None) -> ServerConfig:
+def fake_config(name: str = "fake", env: dict[str, str] | None = None) -> StdioServer:
     """The fake server as a saved config."""
-    return ServerConfig(id=f"id-{name}", name=name, command=PYTHON, args=(FAKE_SERVER,), env=tuple((env or {}).items()))
+    return StdioServer(id=f"id-{name}", name=name, command=PYTHON, args=(FAKE_SERVER,), env=tuple((env or {}).items()))
 
 
 @dataclass
@@ -106,7 +106,7 @@ async def test_a_crash_fails_the_call_with_the_servers_last_output(where: Where)
 
 
 async def test_a_command_that_does_not_exist_is_an_mcp_error(where: Where) -> None:
-    missing = ServerConfig(id="id-missing", name="missing", command="definitely-not-a-command-xyz", args=(), env=())
+    missing = StdioServer(id="id-missing", name="missing", command="definitely-not-a-command-xyz", args=(), env=())
     # Here the start fails at once; in a sandbox the shell's `exec` fails, and its stderr says why.
     with pytest.raises(McpError, match=r"Could not start|exited with code 127[^$]*not found"):
         await connect(where.workspace, missing)
@@ -287,7 +287,7 @@ async def test_a_server_error_result_and_a_timeout_are_tool_errors(tmp_path: Pat
 
 async def test_a_broken_server_is_skipped_and_the_others_still_work(tmp_path: Path) -> None:
     manager = McpManager()
-    broken = ServerConfig(id="id-broken", name="broken", command="definitely-not-a-command-xyz", args=(), env=())
+    broken = StdioServer(id="id-broken", name="broken", command="definitely-not-a-command-xyz", args=(), env=())
     try:
         tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [broken, fake_config()])
         assert tools and all(t.name.startswith("mcp__fake__") for t in tools)
@@ -297,7 +297,7 @@ async def test_a_broken_server_is_skipped_and_the_others_still_work(tmp_path: Pa
 
 async def test_a_slow_server_is_not_waited_for(tmp_path: Path) -> None:
     manager = McpManager(wait_timeout=0.2)
-    slow = ServerConfig(id="id-slow", name="slow", command=PYTHON, args=("-c", "import time; time.sleep(30)"), env=())
+    slow = StdioServer(id="id-slow", name="slow", command=PYTHON, args=("-c", "import time; time.sleep(30)"), env=())
     try:
         assert await manager.tools_for("s1", LocalWorkspace(tmp_path), [slow]) == []
     finally:

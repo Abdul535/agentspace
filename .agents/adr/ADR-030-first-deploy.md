@@ -141,8 +141,11 @@ This replaces ADR-029's "production uses ElastiCache for Valkey 8".
 | `AGENTSPACE_SUPABASE_URL` | the Supabase project URL |
 | `AGENTSPACE_AUTO_MIGRATE` | `false`; the migration task does it |
 | `AGENTSPACE_SHUTDOWN_GRACE_SECONDS` | `100` |
-| `AGENTSPACE_ENABLE_BASH`, `AGENTSPACE_ENABLE_MCP` | `false` (the defaults) |
+| `AGENTSPACE_ENABLE_BASH` | `false` (the default) |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | optional (secret) |
+
+`AGENTSPACE_ENABLE_MCP` isn't set: with the `daytona` backend MCP is always on, stdio
+servers run in each user's sandbox, and remote ones pass the address guard (ADR-036).
 
 `AGENTSPACE_SECRET_KEY` is required in production, not optional. Without it the
 app generates a key into `/app/data`, which a deploy wipes. After that, every

@@ -1,6 +1,9 @@
-"""A minimal MCP client over stdio, after pi's `packages/mcp/src/client.ts` and `transports/stdio.ts` (ADR-017).
+"""A minimal MCP client, after pi's `packages/mcp/src/client.ts` and `transports/stdio.ts` (ADR-017).
 
-The server is a `Process` the workspace started (`Workspace.spawn`, ADR-036): on this server, or in the
+`McpClient` is the protocol both transports share: the handshake, listing tools and calling one. `StdioClient`
+speaks it over a process's pipes (below); `HttpClient` over streamable HTTP (`http.py`, ADR-036 §3).
+
+For stdio, the server is a `Process` the workspace started (`Workspace.spawn`, ADR-036): on this server, or in the
 session's sandbox. Each message is one line of JSON-RPC 2.0 on its stdin (to it) or stdout (from it); its
 stderr is read only to explain a failure. A reader task matches replies to waiting requests by id.
 """
@@ -10,6 +13,7 @@ import contextlib
 import itertools
 import json
 import logging
+from abc import ABC, abstractmethod
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -62,40 +66,53 @@ class CallToolResult(BaseModel):
     is_error: bool = Field(default=False, alias="isError")
 
 
-class StdioClient:
-    """The JSON-RPC session with one running MCP server, on top of its `Process`."""
+# TS: an abstract class; a subclass must implement every @abstractmethod before it can be created.
+class McpClient(ABC):
+    """One session with one MCP server: the handshake, tools and calls, on top of a transport's `request`."""
 
-    def __init__(self, process: Process, label: str) -> None:
-        """`label` names the server in logs; nothing is sent until `start`."""
-        self.process = process
+    def __init__(self, label: str) -> None:
+        """`label` names the server in logs and errors; nothing is sent until `start`."""
         self.label = label
-        self.pending: dict[int, asyncio.Future[Any]] = {}
-        self.ids = itertools.count(1)  # TS: a generator of 1, 2, 3, ...; next(self.ids) takes the next one
-        self.write_lock = asyncio.Lock()
-        self.reader: asyncio.Task[None] | None = None
-        self.closed = False
-        self.exit_message: str | None = None
-        """Why the server can't be reached, once known (its exit code, its last output, or a lost sandbox)."""
         self.instructions: str | None = None
         """What the server says about itself in `initialize`; shown on the settings page's test result."""
         self.server_info: dict[str, Any] = {}
+        self.protocol_version: str | None = None
 
     @property
+    @abstractmethod
     def alive(self) -> bool:
-        """Whether the session is usable: the server's stdout is open and we haven't closed it."""
-        return not self.closed
+        """Whether the session is usable; a dead one is replaced by a new connect on the next call."""
+
+    @abstractmethod
+    async def request(
+        self, method: str, params: dict[str, Any] | None = None, timeout: float = 60, retry: bool = False
+    ) -> dict[str, Any]:
+        """Send a request and return its result. `retry`: the transport may resend it if the server was busy."""
+
+    @abstractmethod
+    async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        """Send a notification: a message that gets no reply."""
+
+    @abstractmethod
+    async def close(self) -> None:
+        """End the session and free what it holds."""
+
+    async def _open(self) -> None:  # noqa: B027 — a hook with a default, not a method subclasses must write
+        """Get the transport ready before the handshake; nothing to do by default."""
 
     async def start(self) -> None:
-        """Run the `initialize` handshake. Kills the process if any step fails."""
-        self.reader = asyncio.create_task(self._read_stdout())
+        """Run the `initialize` handshake. Closes the session if any step fails."""
         try:
+            await self._open()
             result = await self.request(
                 "initialize",
                 {"protocolVersion": PROTOCOL_VERSION, "capabilities": {}, "clientInfo": CLIENT_INFO},
+                retry=True,
             )
             version = result.get("protocolVersion")
             if version not in SUPPORTED_VERSIONS:
                 raise McpError(f"The server chose an unsupported MCP version: {version}")
+            self.protocol_version = version
             self.instructions = result.get("instructions")
             self.server_info = result.get("serverInfo") or {}
             await self.notify("notifications/initialized")
@@ -109,7 +126,7 @@ class StdioClient:
         tools: list[McpToolInfo] = []
         cursor: str | None = None
         for _ in range(100):  # A guard against a server that pages forever.
-            result = await self.request("tools/list", {"cursor": cursor} if cursor else {})
+            result = await self.request("tools/list", {"cursor": cursor} if cursor else {}, retry=True)
             tools.extend(McpToolInfo.model_validate(tool) for tool in result.get("tools", []))
             cursor = result.get("nextCursor")
             if not cursor:
@@ -117,12 +134,41 @@ class StdioClient:
         raise McpError("tools/list returned more than 100 pages")
 
     async def call_tool(self, name: str, arguments: dict[str, Any], timeout: float) -> CallToolResult:
-        """Call a tool and wait for its result; `TimeoutError` after `timeout` seconds."""
+        """Call a tool and wait for its result; `TimeoutError` after `timeout` seconds. Never resent: it may act."""
         result = await self.request("tools/call", {"name": name, "arguments": arguments}, timeout=timeout)
         return CallToolResult.model_validate(result)
 
-    async def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 60) -> dict[str, Any]:
+
+class StdioClient(McpClient):
+    """The JSON-RPC session with one running MCP server, on top of its `Process`."""
+
+    def __init__(self, process: Process, label: str) -> None:
+        """`label` names the server in logs; nothing is sent until `start`."""
+        super().__init__(label)
+        self.process = process
+        self.pending: dict[int, asyncio.Future[Any]] = {}
+        self.ids = itertools.count(1)  # TS: a generator of 1, 2, 3, ...; next(self.ids) takes the next one
+        self.write_lock = asyncio.Lock()
+        self.reader: asyncio.Task[None] | None = None
+        self.closed = False
+        self.exit_message: str | None = None
+        """Why the server can't be reached, once known (its exit code, its last output, or a lost sandbox)."""
+
+    @property
+    def alive(self) -> bool:
+        """Whether the session is usable: the server's stdout is open and we haven't closed it."""
+        return not self.closed
+
+    async def _open(self) -> None:
+        """Start reading the server's stdout, where its replies arrive."""
+        self.reader = asyncio.create_task(self._read_stdout())
+
+    async def request(
+        self, method: str, params: dict[str, Any] | None = None, timeout: float = 60, retry: bool = False
+    ) -> dict[str, Any]:
         """Send a request and wait for its reply; on timeout or cancellation, tell the server to stop working on it.
+
+        `retry` is ignored: a pipe has no "busy, try again" answer.
 
         While it waits, the server's sandbox is kept awake, so auto-stop can't cut the call off (ADR-036).
         """

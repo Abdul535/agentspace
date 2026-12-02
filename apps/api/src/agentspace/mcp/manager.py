@@ -1,7 +1,8 @@
 """Per-session MCP connections, after pi's `extensions/mcp/runtime.ts` and `index.ts` (ADR-017).
 
-Each session gets its own server processes, started on its first run through the
-run's workspace (on this server, or in the session's sandbox, ADR-036), and closed
+Each session gets its own server connections, made on its first run. A stdio server
+starts through the run's workspace (on this server, or in the session's sandbox,
+ADR-036); a remote one is reached over HTTP from this server only (§3). Both are closed
 after a while idle. A run waits a short time for servers to connect; a server that
 is slow keeps connecting in the background and joins a later run. A dead connection
 (a crash, or a sandbox that stopped) is made again on the next call.
@@ -14,8 +15,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import httpx
+
 from agentspace.agent.tool import Tool, ToolError
-from agentspace.mcp.client import McpError, McpToolInfo, StdioClient
+from agentspace.mcp.client import McpClient, McpError, McpToolInfo, StdioClient
+from agentspace.mcp.egress import GuardedTransport
+from agentspace.mcp.http import HttpClient
 from agentspace.mcp.tools import GetClient, McpTool, mcp_tool_name
 from agentspace.workspace import Workspace
 
@@ -24,7 +29,7 @@ log = logging.getLogger(__name__)
 
 # TS: frozen=True makes the fields readonly; `==` compares field by field, which spots a changed config.
 @dataclass(frozen=True)
-class ServerConfig:
+class StdioServer:
     """What starting one stdio server needs, as saved on the settings page."""
 
     id: str
@@ -34,31 +39,60 @@ class ServerConfig:
     env: tuple[tuple[str, str], ...]
 
 
-async def connect(workspace: Workspace, config: ServerConfig) -> StdioClient:
-    """Start the server in `workspace` and run the handshake; an `McpError` saying why if either fails."""
-    try:
-        process = await workspace.spawn(config.command, config.args, env=dict(config.env), name=config.id)
-    except ToolError as exc:
-        raise McpError(str(exc)) from exc
-    client = StdioClient(process, config.name)
-    await client.start()  # kills the process itself if the handshake fails
+@dataclass(frozen=True)
+class HttpServer:
+    """What reaching one remote server needs: its URL and the headers sent with every request (plain, in memory)."""
+
+    id: str
+    name: str
+    url: str
+    headers: tuple[tuple[str, str], ...]
+
+
+# TS: a union type; `match config: case HttpServer():` narrows it like a check on a discriminant.
+type ServerConfig = StdioServer | HttpServer
+
+# Makes the network a remote server is reached through: the guarded real one, or a fake in tests.
+type MakeTransport = Callable[[], httpx.AsyncBaseTransport]
+
+
+async def connect(
+    workspace: Workspace, config: ServerConfig, make_transport: MakeTransport = GuardedTransport
+) -> McpClient:
+    """Connect and run the handshake; an `McpError` saying why if it fails.
+
+    A stdio server starts in `workspace`; a remote one is called from this server and never touches it.
+    """
+    match config:
+        case HttpServer():
+            client: McpClient = HttpClient(config.url, dict(config.headers), config.name, make_transport())
+        case StdioServer():
+            try:
+                process = await workspace.spawn(config.command, config.args, env=dict(config.env), name=config.id)
+            except ToolError as exc:
+                raise McpError(str(exc)) from exc
+            client = StdioClient(process, config.name)
+    await client.start()  # closes the client itself (and kills its process) if the handshake fails
     return client
 
 
 class Connection:
     """One server for one session: its client, connected on demand and again after it dies."""
 
-    def __init__(self, config: ServerConfig, workspace: Workspace, connect_timeout: float) -> None:
+    def __init__(
+        self, config: ServerConfig, workspace: Workspace, connect_timeout: float, make_transport: MakeTransport
+    ) -> None:
         self.config = config
+        self.make_transport = make_transport
         self.workspace = workspace
         """The latest run's workspace: a reconnect starts the server there (and wakes its sandbox if asleep)."""
         self.connect_timeout = connect_timeout
-        self.client: StdioClient | None = None
-        self.connecting: asyncio.Task[StdioClient] | None = None
+        self.client: McpClient | None = None
+        self.connecting: asyncio.Task[McpClient] | None = None
         self.closed = False
         """Set once the server was stopped for good, so a tool still holding it can't start an untracked process."""
 
-    async def get_client(self) -> StdioClient:
+    async def get_client(self) -> McpClient:
         """The live client, connecting first if there is none or it died."""
         if self.closed:
             raise McpError("This server was changed or removed; the next message will use its new settings.")
@@ -70,14 +104,14 @@ class Connection:
         # TS: shield means a caller that gives up (timeout, abort) doesn't cancel the connect for everyone else.
         return await asyncio.shield(self.connecting)
 
-    async def _connect(self) -> StdioClient:
+    async def _connect(self) -> McpClient:
         """Start the process and handshake, within the connect timeout (long, for `npx` downloads)."""
         async with asyncio.timeout(self.connect_timeout):
-            client = await connect(self.workspace, self.config)
+            client = await connect(self.workspace, self.config, self.make_transport)
         self.client = client
         return client
 
-    def _log_failure(self, task: asyncio.Task[StdioClient]) -> None:
+    def _log_failure(self, task: asyncio.Task[McpClient]) -> None:
         """Log a failed connect; reading the error here also stops asyncio warning that nobody did."""
         if not task.cancelled() and (exc := task.exception()) is not None:
             log.warning("MCP server %s failed to connect: %s", self.config.name, exc)
@@ -112,6 +146,7 @@ class McpManager:
         call_timeout: float = 60,
         idle_timeout: float = 600,
         is_busy: Callable[[str], bool] = lambda _session_id: False,
+        make_http_transport: MakeTransport = GuardedTransport,
     ) -> None:
         self.wait_timeout = wait_timeout
         """How long a run waits for its servers before going on without the slow ones."""
@@ -121,6 +156,8 @@ class McpManager:
         self.idle_timeout = idle_timeout
         self.is_busy = is_busy
         """Whether a session is running; its servers are never reaped mid-run, however long since a call."""
+        self.make_http_transport = make_http_transport
+        """The network remote servers are reached through: one guarded transport per connection (ADR-036 §3)."""
         self.sessions: dict[str, SessionConnections] = {}
         self.reaper: asyncio.Task[None] | None = None
 
@@ -143,7 +180,9 @@ class McpManager:
                 await conn.close()
         for config in configs:
             if config.id not in session.servers:
-                session.servers[config.id] = Connection(config, workspace, self.connect_timeout)
+                session.servers[config.id] = Connection(
+                    config, workspace, self.connect_timeout, self.make_http_transport
+                )
             # A server kept from an earlier run reconnects through this run's workspace, never a finished run's.
             session.servers[config.id].workspace = workspace
         if not session.servers:
@@ -181,7 +220,7 @@ class McpManager:
     def _client_getter(self, session: SessionConnections, conn: Connection) -> GetClient:
         """For a tool: its server's client, marking the session as in use."""
 
-        async def get_client() -> StdioClient:
+        async def get_client() -> McpClient:
             """Mark the session used, then return the live client (reconnecting if it died)."""
             session.last_used = time.monotonic()
             return await conn.get_client()

@@ -1,18 +1,24 @@
 """HTTP routes for the MCP servers on the settings page: list, add, change, delete and test (ADR-017).
 
 Each user has their own servers, and their env values are encrypted in the database (ADR-025).
-With the `daytona` backend a server runs in the user's own sandbox, so MCP is always on and no
+With the `daytona` backend a stdio server runs in the user's own sandbox, so MCP is always on and no
 admin token is asked for; with `local` it runs on this server, behind both (ADR-036).
+
+A remote server is a URL plus headers, both encrypted. It is reached from this server only, through
+the address guard, and the API never sends a header's value back: only which names are set (§3).
 """
 
 import asyncio
+import re
 import secrets
+from collections.abc import Callable
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal, Self
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ColumnElement
 from sqlmodel import col, select
 
@@ -20,8 +26,10 @@ from agentspace.agent.tool import ToolError
 from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, UserDep
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
-from agentspace.mcp.client import McpError, StdioClient
-from agentspace.mcp.manager import McpManager, ServerConfig
+from agentspace.mcp.client import McpClient, McpError, StdioClient
+from agentspace.mcp.egress import BlockedAddressError
+from agentspace.mcp.http import HttpClient
+from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioServer
 from agentspace.session.models import McpServerRow, UserRow, utcnow
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -40,6 +48,48 @@ router = APIRouter(prefix="/mcp-servers", tags=["mcp"])
 NAME_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
 # Starting a server and listing its tools; long enough for `npx -y` to download it on a first run.
 TEST_TIMEOUT_S = 120
+# A remote server is already running: connecting and listing should take seconds.
+REMOTE_TEST_TIMEOUT_S = 30
+MAX_URL_LENGTH = 2048
+MAX_HEADERS = 20
+# An HTTP header name (RFC 9110 "token"); a value can't hold a line break, which would start a new header.
+HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,100}$")
+# Headers the MCP client sets itself, which a saved value must not replace.
+RESERVED_HEADERS = frozenset(
+    {"host", "content-type", "content-length", "accept", "connection", "transfer-encoding"}
+    | {"mcp-session-id", "mcp-protocol-version"}
+)
+
+
+def check_url(url: str) -> str:
+    """A remote server's URL, if it's one we may call: `https`, with a host and no user name or password."""
+    url = url.strip()
+    if len(url) > MAX_URL_LENGTH:
+        raise ValueError(f"The URL is longer than {MAX_URL_LENGTH} characters.")
+    try:
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError(f"That isn't a valid URL: {exc}") from exc
+    if parsed.scheme != "https" or not parsed.host:
+        raise ValueError("The URL must start with https:// (headers such as tokens are never sent unencrypted).")
+    if parsed.userinfo:
+        raise ValueError("The URL must not contain a user name or password: put a token in a header instead.")
+    return str(parsed.copy_with(fragment=None))
+
+
+def check_headers[V: (str, str | None)](headers: dict[str, V]) -> dict[str, V]:
+    """Header names and values that are safe to send, none of them one the client sets itself."""
+    # TS: `[V: ...]` is a generic, like `<V extends string | null>`: create sends values, update may send null.
+    if len(headers) > MAX_HEADERS:
+        raise ValueError(f"At most {MAX_HEADERS} headers.")
+    for name, value in headers.items():
+        if not HEADER_NAME.match(name):
+            raise ValueError(f"'{name}' isn't a valid header name (letters, digits and - only, no spaces).")
+        if name.lower() in RESERVED_HEADERS:
+            raise ValueError(f"'{name}' is set by the MCP client itself and can't be saved.")
+        if value is not None and ("\r" in value or "\n" in value):
+            raise ValueError(f"The value of '{name}' can't contain a line break.")
+    return headers
 
 
 def get_mcp(request: Request) -> McpManager:
@@ -76,23 +126,64 @@ AdminOnly = [Depends(require_mcp_admin)]
 
 
 class McpServerCreate(BaseModel):
-    """A new stdio server: the command that starts it and its environment."""
+    """A new server: a stdio `command` with its args and env, or a remote `url` with its headers."""
 
     name: str = Field(pattern=NAME_PATTERN)  # TS: z.string().regex(...)
-    command: str = Field(min_length=1)
+    command: str | None = Field(default=None, min_length=1)
     args: list[str] = []
     env: dict[str, str] = {}
+    url: str | None = None
+    headers: dict[str, str] = {}
     enabled: bool = True
+
+    # TS: a field_validator is like zod's `.transform()` on one field; raising ValueError gives a 422.
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, url: str | None) -> str | None:
+        """Only an https URL with no password in it."""
+        return None if url is None else check_url(url)
+
+    @field_validator("headers")
+    @classmethod
+    def _check_headers(cls, headers: dict[str, str]) -> dict[str, str]:
+        """Only valid header names and values."""
+        return check_headers(headers)
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> Self:
+        """Exactly one way to reach the server, with only that kind's fields."""
+        if (self.command is None) == (self.url is None):
+            raise ValueError("Give either a command (a stdio server) or a URL (a remote server), not both.")
+        if self.url is not None and (self.args or self.env):
+            raise ValueError("A remote server has headers, not args or env.")
+        if self.command is not None and self.headers:
+            raise ValueError("A stdio server has env, not headers.")
+        return self
 
 
 class McpServerUpdate(BaseModel):
-    """Fields to change on a server; unset ones stay. Its running processes restart on the next message."""
+    """Fields to change on a server; unset ones stay. Its running connections restart on the next message."""
 
     name: str | None = Field(default=None, pattern=NAME_PATTERN)
     command: str | None = Field(default=None, min_length=1)
     args: list[str] | None = None
     env: dict[str, str] | None = None
+    url: str | None = None
+    headers: dict[str, str | None] | None = None
+    """The full set of header names; `null` keeps that header's saved value, and a name left out is removed."""
     enabled: bool | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, url: str | None) -> str | None:
+        """Only an https URL with no password in it."""
+        return None if url is None else check_url(url)
+
+    @field_validator("headers")
+    @classmethod
+    def _check_headers(cls, headers: dict[str, str | None] | None) -> dict[str, str | None] | None:
+        """Only valid header names and values."""
+        return None if headers is None else check_headers(headers)
 
 
 class McpServerPublic(BaseModel):
@@ -100,9 +191,13 @@ class McpServerPublic(BaseModel):
 
     id: str
     name: str
-    command: str
+    transport: Literal["stdio", "http"]
+    command: str | None
     args: list[str]
     env: dict[str, str]
+    url: str | None
+    header_names: list[str]
+    """Which headers a remote server has saved; their values never leave the API."""
     enabled: bool
     created_at: datetime
     updated_at: datetime
@@ -132,32 +227,54 @@ class McpServerTest(BaseModel):
 
     ok: bool
     error: str | None = None
+    blocked: bool = False
+    """The URL leads to a private address, so nothing was sent (ADR-036 §3); the page says so on its own."""
     server_name: str | None = None
     server_version: str | None = None
     instructions: str | None = None
     tools: list[McpToolSummary] = []
 
 
-def plain_env(row: McpServerRow, box: SecretBox) -> dict[str, str]:
-    """The row's env values decrypted, or a 500 that says why they can't be."""
+def decrypted[T](row: McpServerRow, read: Callable[[], T]) -> T:
+    """`read()`, which decrypts some of the row's values, or a 500 that says why they can't be."""
     try:
-        return box.decrypt_dict(row.user_id, row.env)
+        return read()
     except SecretError as exc:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"MCP server '{row.name}': {exc}") from exc
 
 
+def plain_env(row: McpServerRow, box: SecretBox) -> dict[str, str]:
+    """The row's env values decrypted."""
+    return decrypted(row, lambda: box.decrypt_dict(row.user_id, row.env))
+
+
+def plain_url(row: McpServerRow, box: SecretBox) -> str | None:
+    """A remote server's URL decrypted; None for a stdio server."""
+    url = row.url
+    return None if url is None else decrypted(row, lambda: box.decrypt(row.user_id, url))
+
+
 def public(row: McpServerRow, box: SecretBox) -> McpServerPublic:
-    """The server as the API returns it, to its owner only, with its env readable for the edit form."""
-    # TS: `a | b` on dicts is `{ ...a, ...b }`: the row's fields with `env` swapped for the readable one.
-    return McpServerPublic.model_validate(row.model_dump() | {"env": plain_env(row, box)})
+    """The server as the API returns it, to its owner only: env and URL readable for the edit form, no header values."""
+    # TS: `a | b` on dicts is `{ ...a, ...b }`: the row's fields with the secret ones swapped for what may be shown.
+    shown = {
+        "transport": "stdio" if row.url is None else "http",
+        "env": plain_env(row, box),
+        "url": plain_url(row, box),
+        "header_names": sorted(row.headers),
+    }
+    return McpServerPublic.model_validate(row.model_dump(exclude={"headers"}) | shown)
 
 
 def server_config(row: McpServerRow, box: SecretBox) -> ServerConfig:
-    """The row as what the manager needs to start it."""
-    return ServerConfig(
+    """The row as what the manager needs to reach it, secrets decrypted (they stay on this server)."""
+    if (url := plain_url(row, box)) is not None:
+        headers = decrypted(row, lambda: box.decrypt_dict(row.user_id, row.headers))
+        return HttpServer(id=row.id, name=row.name, url=url, headers=tuple(sorted(headers.items())))
+    return StdioServer(
         id=row.id,
         name=row.name,
-        command=row.command,
+        command=row.command or "",
         args=tuple(row.args),
         env=tuple(sorted(plain_env(row, box).items())),
     )
@@ -225,6 +342,8 @@ async def create_server(body: McpServerCreate, db: DBDep, user: UserDep, box: Se
         command=body.command,
         args=body.args,
         env=box.encrypt_dict(user.id, body.env),
+        url=None if body.url is None else box.encrypt(user.id, body.url),
+        headers=box.encrypt_dict(user.id, body.headers),
         enabled=body.enabled,
     )
     db.add(row)
@@ -236,18 +355,44 @@ async def create_server(body: McpServerCreate, db: DBDep, user: UserDep, box: Se
 async def update_server(
     body: McpServerUpdate, row: ServerRowDep, db: DBDep, user: UserDep, box: SecretBoxDep, mcp: McpDep
 ) -> McpServerPublic:
-    """Change a server; its running processes stop now and start again with the new settings when next needed."""
+    """Change a server; its running connections stop now and start again with the new settings when next needed."""
     if body.name is not None:
         await check_name_free(db, user, body.name, except_id=row.id)
     # exclude_unset: only the fields the client sent, so a missing field never resets one.
-    for key, value in body.model_dump(exclude_unset=True).items():
-        if value is not None:
-            setattr(row, key, box.encrypt_dict(user.id, value) if key == "env" else value)  # TS: row[key] = value
+    changes = {key: value for key, value in body.model_dump(exclude_unset=True).items() if value is not None}
+    other_kind = {"command", "args", "env"} if row.url is not None else {"url", "headers"}
+    if wrong := sorted(other_kind & changes.keys()):
+        kind = "connects to a URL" if row.url is not None else "runs a command"
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"This server {kind}, so it has no {', '.join(wrong)}. Delete it and add it again to change its kind.",
+        )
+    for key, value in changes.items():
+        if key == "env":
+            value = box.encrypt_dict(user.id, value)
+        elif key == "url":
+            value = box.encrypt(user.id, value)
+        elif key == "headers":
+            value = merged_headers(row, value, box)
+        setattr(row, key, value)  # TS: row[key] = value
     row.updated_at = utcnow()
     db.add(row)
     await db.commit()
     await mcp.close_server(row.id)
     return public(row, box)
+
+
+def merged_headers(row: McpServerRow, wanted: dict[str, str | None], box: SecretBox) -> dict[str, str]:
+    """The new encrypted headers: a value given is encrypted, `None` keeps the saved one, a name left out goes."""
+    headers: dict[str, str] = {}
+    for name, value in wanted.items():
+        if value is not None:
+            headers[name] = box.encrypt(row.user_id, value)
+        elif name in row.headers:
+            headers[name] = row.headers[name]
+        else:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"The header '{name}' has no saved value.")
+    return headers
 
 
 @router.delete("/{server_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=AdminOnly)
@@ -286,18 +431,47 @@ def workspace_for_test(settings: Settings, sandboxes: Sandboxes | None, user_id:
     )
 
 
+def test_result(client: McpClient, tools: list) -> McpServerTest:
+    """A successful test: who the server says it is, and its tools."""
+    return McpServerTest(
+        ok=True,
+        server_name=client.server_info.get("name"),
+        server_version=client.server_info.get("version"),
+        instructions=client.instructions,
+        tools=[McpToolSummary(name=tool.name, description=tool.description) for tool in tools],
+    )
+
+
+async def test_remote(config: HttpServer, mcp: McpManager) -> McpServerTest:
+    """Connect to a remote server from this server (never a sandbox), list its tools and disconnect."""
+    client = HttpClient(config.url, dict(config.headers), config.name, mcp.make_http_transport())
+    try:
+        async with asyncio.timeout(REMOTE_TEST_TIMEOUT_S):
+            await client.start()
+            tools = await client.list_tools()
+    except BlockedAddressError as exc:
+        return McpServerTest(ok=False, blocked=True, error=str(exc))
+    except (McpError, TimeoutError) as exc:
+        return McpServerTest(ok=False, error=str(exc) or f"No answer within {REMOTE_TEST_TIMEOUT_S} s.")
+    finally:
+        await client.close()
+    return test_result(client, tools)
+
+
 @router.post("/{server_id}/test", dependencies=AdminOnly)
 async def test_server(
-    row: ServerRowDep, settings: SettingsDep, box: SecretBoxDep, user: UserDep, sandboxes: SandboxesDep
+    row: ServerRowDep, settings: SettingsDep, box: SecretBoxDep, user: UserDep, sandboxes: SandboxesDep, mcp: McpDep
 ) -> McpServerTest:
-    """Start the server once, list its tools and stop it. A failure is a result with `ok: false`, not an HTTP error.
+    """Connect to the server once, list its tools and stop. A failure is a result with `ok: false`, not an HTTP error.
 
-    With a sandbox backend it starts in the caller's test sandbox, created or woken first (which can take a
-    minute). 403 while MCP is off on this server, since this would run the server's command on the host.
+    A stdio server starts in the caller's test sandbox with a sandbox backend, created or woken first (which can
+    take a minute); a remote one is called from this server. 403 while MCP is off on this server.
     """
     if not settings.mcp_on:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "MCP is off. Set AGENTSPACE_ENABLE_MCP=true to start servers.")
     config = server_config(row, box)
+    if isinstance(config, HttpServer):
+        return await test_remote(config, mcp)
     workspace = workspace_for_test(settings, sandboxes, user.id)
     try:
         # Not inside the test's time limit: in a sandbox this includes creating or waking it.
@@ -316,10 +490,4 @@ async def test_server(
         return McpServerTest(ok=False, error=message)
     finally:
         await client.close()
-    return McpServerTest(
-        ok=True,
-        server_name=client.server_info.get("name"),
-        server_version=client.server_info.get("version"),
-        instructions=client.instructions,
-        tools=[McpToolSummary(name=tool.name, description=tool.description) for tool in tools],
-    )
+    return test_result(client, tools)
