@@ -128,6 +128,18 @@ class ProviderKeyRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class TodoRow(SQLModel, table=True):
+    """A todo from the test page (`/test`); each user sees only their own."""
+
+    __tablename__ = "todos"
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    title: str
+    done: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 # A run waits `queued` until a worker takes it (ADR-037), is `running` until it ends; `interrupted` means its
 # server stopped or went silent (ADR-029).
 type RunStatus = Literal["queued", "running", "done", "aborted", "error", "interrupted"]

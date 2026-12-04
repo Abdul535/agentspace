@@ -54,9 +54,10 @@ line-length = 120
 select = ["E", "F", "I", "UP", "B", "FAST"]
 
 [tool.ruff.lint.per-file-ignores]
-# `session_id` reaches these routes through the SessionRowDep / RunnableSessionDep dependencies.
+# The path id reaches these routes through a dependency (SessionRowDep, RunnableSessionDep, TodoDep).
 "src/agentspace/api/sessions.py" = ["FAST003"]
 "src/agentspace/api/mcp_servers.py" = ["FAST003"]
+"src/agentspace/api/quicktest.py" = ["FAST003"]
 
 [tool.ty.src]
 # A one-off spike that needs the Daytona SDK, which isn't a project dependency.

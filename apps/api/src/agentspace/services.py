@@ -71,6 +71,8 @@ class Services:
     sandboxes: Sandboxes | None
     """None with the local workspace backend (ADR-035)."""
     providers: ProviderSource
+    redis: Redis
+    """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
 
 
 @asynccontextmanager
@@ -149,6 +151,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             catalog=OpenRouterCatalog(settings.openrouter_base_url),
             sandboxes=sandboxes,
             providers=keyed_providers(settings, box),
+            redis=redis,
         )
     finally:
         # The drain (ADR-030 §3): runs finish for the grace period, then the rest end as interrupted.
