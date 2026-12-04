@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langfuse import Langfuse
@@ -16,7 +17,6 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from agentspace.agent.events import AgentEndEvent, MessageEndEvent, MessageStartEvent, ToolExecutionStartEvent
 from agentspace.ai.messages import AssistantMessage, Cost, TextContent, ToolCall, Usage, UserMessage
 from agentspace.ai.provider import AssistantEvent, Context, DoneEvent, StartEvent, TextDeltaEvent
-from agentspace.api.deps import provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.runs import RunManager
@@ -80,7 +80,7 @@ def test_a_run_traces_its_model_calls_and_tool_calls_under_one_root(
 ) -> None:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
     provider = ToolThenAnswer()
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: provider
+    use_fakes(app, provider=provider)
     with TestClient(app) as client:
         cast(RunManager, cast(FastAPI, client.app).state.runs).tracer = Tracer(langfuse)
         session_id = client.post("/sessions", json={}).json()["id"]
@@ -152,7 +152,7 @@ class BrokenClient:
 def test_a_broken_tracer_never_fails_the_run(tmp_path: Path) -> None:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
     provider = ToolThenAnswer()
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: provider
+    use_fakes(app, provider=provider)
     with TestClient(app) as client:
         cast(FastAPI, client.app).state.runs.tracer = Tracer(cast(Langfuse, BrokenClient()))
         session_id = client.post("/sessions", json={}).json()["id"]

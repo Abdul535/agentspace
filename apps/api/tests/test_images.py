@@ -4,10 +4,9 @@ import base64
 import io
 from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
 
 import pytest
-from fastapi import FastAPI
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -26,7 +25,6 @@ from agentspace.ai.messages import (
 )
 from agentspace.ai.providers.fake import FakeProvider, text_reply
 from agentspace.ai.providers.openai_compat import to_wire_messages
-from agentspace.api.deps import get_catalog, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.tools.read import ReadParams, ReadTool
@@ -167,7 +165,7 @@ def fake() -> FakeProvider:
 @pytest.fixture
 def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     with TestClient(app) as client:
         yield client
 
@@ -216,7 +214,7 @@ def test_bad_images_and_empty_prompts_are_refused_before_a_run(client: TestClien
 
 def test_a_model_that_cant_see_images_gets_a_note_instead(client: TestClient, fake: FakeProvider) -> None:
     # TS: cast() is `as FastAPI`: TestClient types `app` as any ASGI app, ours is a FastAPI one.
-    cast(FastAPI, client.app).dependency_overrides[get_catalog] = lambda: BlindCatalog("https://openrouter.test")
+    use_fakes(client, catalog=BlindCatalog("https://openrouter.test"))
     fake.replies = [text_reply("I can't see it.")]
     session_id = client.post("/sessions", json={"model": "blind/model"}).json()["id"]
 

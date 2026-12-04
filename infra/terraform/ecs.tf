@@ -92,6 +92,8 @@ resource "aws_ecs_task_definition" "api" {
         { name = "AGENTSPACE_SUPABASE_URL", value = var.supabase_url },
         { name = "AGENTSPACE_AUTO_MIGRATE", value = "false" },
         { name = "AGENTSPACE_SHUTDOWN_GRACE_SECONDS", value = "100" },
+        # The API's in-process worker logs the run queue's depth as CloudWatch metrics (ADR-037 §10).
+        { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
       ],
       # Each session's files and commands in its own Daytona sandbox, named apart from dev ones (ADR-035).
       var.sandboxes_enabled ? [

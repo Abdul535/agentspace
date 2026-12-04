@@ -140,6 +140,17 @@ export function Chat({ sessionId }: { sessionId: string }) {
               Connection lost. Reconnecting…
             </p>
           )}
+          {/* Faded in after a second, so a run a worker takes at once (always, in dev) never flashes it. */}
+          {run.waitingForWorker && (
+            <p
+              role="status"
+              className="mb-3 flex animate-in items-center gap-2 text-sm text-pretty text-muted-foreground fade-in fill-mode-backwards delay-1000"
+            >
+              <Loader2 className="size-4 shrink-0 animate-spin" />
+              Waiting for a free worker… Your message is saved, and the reply starts as soon as one is free. Stop
+              cancels it.
+            </p>
+          )}
           {run.workspaceStarting && (
             <p role="status" className="mb-3 flex items-center gap-2 text-sm text-pretty text-muted-foreground">
               <Loader2 className="size-4 shrink-0 animate-spin" />

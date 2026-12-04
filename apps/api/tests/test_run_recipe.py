@@ -1,6 +1,7 @@
 """The run recipe: what a prompt, continue or compact run does, driven without HTTP, Postgres or Redis."""
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,7 @@ from test_sandboxes import FakeSandboxes
 from test_skills import make_skill
 
 from agentspace.agent.events import AgentEndEvent, AgentEvent, WorkspaceStatusEvent
-from agentspace.agent.run_recipe import CompactRun, ContinueRun, PromptRun, Run, RunKind, run_recipe
+from agentspace.agent.run_recipe import Run, run_recipe
 from agentspace.agent.tool import ToolError
 from agentspace.ai.catalog import ModelInfo
 from agentspace.ai.messages import (
@@ -27,7 +28,7 @@ from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
 from agentspace.config import Settings
 from agentspace.mcp.manager import McpManager
 from agentspace.runs import ActiveRun, QueueKind
-from agentspace.session.models import SessionRow
+from agentspace.session.models import RunKind, SessionRow
 from agentspace.tools import TOOL_SETS
 from agentspace.tracing import RunTrace
 
@@ -62,6 +63,13 @@ class Lookup:
         return self.info
 
 
+@dataclass(frozen=True)
+class PromptRun:
+    """A run on a new user message, as a test asks for it; `Recipe.build` saves it first, as the API does."""
+
+    prompt: UserMessage
+
+
 class Recipe:
     """One session's runs through the recipe, each on a fresh in-memory active run over the transcript so far."""
 
@@ -86,9 +94,13 @@ class Recipe:
         self.messages: list = []
 
     def build(
-        self, kind: RunKind, queued: tuple[QueueKind, str] | None = None, trace: RunTrace | None = None
+        self, kind: RunKind | PromptRun, queued: tuple[QueueKind, str] | None = None, trace: RunTrace | None = None
     ) -> Callable[[], Awaitable[list[AgentEvent]]]:
         """Build one run's recipe now; the returned function runs it to its end and gives its events in order."""
+        if isinstance(kind, PromptRun):
+            # As the API queues a prompt (ADR-037): saved to the transcript, then a run that continues it.
+            self.messages = [*self.messages, kind.prompt]
+            kind = "continue"
         active = ActiveRun(session_id=self.session.id, messages=self.messages[:], history_size=len(self.messages))
         if queued:
             active.queue(queued[0], UserMessage(content=queued[1]))
@@ -97,7 +109,7 @@ class Recipe:
         self.active = active
         run = Run(session=self.session, provider=self.fake, workspace=self.workspace, active=active)
         # A compact run is built the way the compact route builds it: with no catalog and no MCP.
-        if isinstance(kind, CompactRun):
+        if kind == "compact":
             loop = run_recipe(run, kind, settings=self.settings)
         else:
             loop = run_recipe(
@@ -126,7 +138,7 @@ class Recipe:
         return go
 
     async def run(
-        self, kind: RunKind, queued: tuple[QueueKind, str] | None = None, trace: RunTrace | None = None
+        self, kind: RunKind | PromptRun, queued: tuple[QueueKind, str] | None = None, trace: RunTrace | None = None
     ) -> list[AgentEvent]:
         """Build and run one recipe to its end; its events in order."""
         return await self.build(kind, queued, trace)()
@@ -248,7 +260,7 @@ async def test_a_compact_run_is_framed_and_ends_done_when_a_summary_is_saved(
     await recipe.prompt()
 
     fake.replies = [text_reply("S")]
-    events = await recipe.run(CompactRun())
+    events = await recipe.run("compact")
 
     assert [e.type for e in events] == [
         "agent_start",
@@ -269,7 +281,7 @@ async def test_a_compact_run_that_saves_no_summary_ends_as_an_error(recipe: Reci
     await recipe.prompt()
 
     fake.replies = []  # the summarizer fails
-    events = await recipe.run(CompactRun())
+    events = await recipe.run("compact")
 
     assert events[0].type == "agent_start"
     end = events[-1]
@@ -285,7 +297,7 @@ async def test_a_continue_run_answers_the_transcript_without_adding_a_message(
 ) -> None:
     recipe.messages = [UserMessage(content="still there?")]
     fake.replies = [text_reply("yes")]
-    await recipe.run(ContinueRun())
+    await recipe.run("continue")
     assert recipe.roles() == ["user", "assistant"]
 
 

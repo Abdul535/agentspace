@@ -1,23 +1,22 @@
-"""FastAPI dependencies shared by the routes: settings, database, user, store, provider, catalog, runs and run slot."""
+"""FastAPI dependencies shared by the routes: settings, database, user, store, provider, catalog, runs and queueing."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.agent.run_recipe import Run
 from agentspace.ai.catalog import OpenRouterCatalog
-from agentspace.ai.provider import Provider
-from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError, get_provider
+from agentspace.ai.messages import UserMessage
+from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
 from agentspace.auth import AuthUser, require_user
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
-from agentspace.runs import RunManager, SessionBusyError, TooManyRunsError
+from agentspace.runs import QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
+from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
-from agentspace.session.keys import list_keys
-from agentspace.session.models import LOCAL_USER_ID, SessionRow, UserRow
+from agentspace.session.models import LOCAL_USER_ID, RunKind, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.workspace.sandboxes import Sandboxes
 
@@ -76,17 +75,25 @@ def get_store(db: DBDep, user: UserDep) -> SessionStore:
 StoreDep = Annotated[SessionStore, Depends(get_store)]
 
 
-def get_catalog(request: Request) -> OpenRouterCatalog:
-    """The app-wide model catalog, so its cache is shared by every request. Tests override this."""
-    return request.app.state.model_catalog
+def get_services(request: Request) -> Services:
+    """The process's shared services (`services.py`); tests swap fakes into them, which the worker sees too."""
+    return request.app.state.services
+
+
+ServicesDep = Annotated[Services, Depends(get_services)]
+
+
+def get_catalog(services: ServicesDep) -> OpenRouterCatalog:
+    """The app-wide model catalog, so its cache is shared by every request."""
+    return services.catalog
 
 
 CatalogDep = Annotated[OpenRouterCatalog, Depends(get_catalog)]
 
 
-def get_sandboxes(request: Request) -> Sandboxes | None:
-    """The app-wide sandbox vendor (ADR-035); None with the local workspace backend. Tests override this."""
-    return request.app.state.sandboxes
+def get_sandboxes(services: ServicesDep) -> Sandboxes | None:
+    """The app-wide sandbox vendor (ADR-035); None with the local workspace backend."""
+    return services.sandboxes
 
 
 SandboxesDep = Annotated[Sandboxes | None, Depends(get_sandboxes)]
@@ -111,24 +118,15 @@ def get_secret_box(request: Request) -> SecretBox:
 SecretBoxDep = Annotated[SecretBox, Depends(get_secret_box)]
 
 
-async def provider_lookup(
-    settings: SettingsDep, db: DBDep, user: UserDep, box: SecretBoxDep
-) -> Callable[[str], Provider]:
-    """Builds a provider by name with the caller's own key for it (ADR-026). Tests override this to inject a fake.
+async def provider_lookup(services: ServicesDep, db: DBDep, user: UserDep) -> ProviderLookup:
+    """Builds a provider by name with the caller's own key for it (ADR-026), from the services' provider source.
 
     Raises `MissingApiKeyError` when no key is saved, `SecretError` when the saved one can't be decrypted.
     """
-    rows = {row.provider: row for row in await list_keys(db, user.id)}
-
-    def lookup(name: str) -> Provider:
-        """The provider, built with the user's key for it."""
-        row = rows.get(name)
-        return get_provider(name, settings, box.decrypt(user.id, row.api_key) if row else None)
-
-    return lookup
+    return await services.providers(db, user.id)
 
 
-ProviderLookupDep = Annotated[Callable[[str], Provider], Depends(provider_lookup)]
+ProviderLookupDep = Annotated[ProviderLookup, Depends(provider_lookup)]
 
 
 def refusal(code: str, message: str) -> dict[str, str]:
@@ -144,16 +142,14 @@ def get_runs(request: Request) -> RunManager:
 RunsDep = Annotated[RunManager, Depends(get_runs)]
 
 
-async def claim_run(
-    session: SessionRowDep, settings: SettingsDep, lookup: ProviderLookupDep, store: StoreDep, runs: RunsDep
-) -> AsyncIterator[Run]:
-    """Claim the session's run slot, with its history loaded, before the stream starts.
+def runnable_session(session: SessionRowDep, lookup: ProviderLookupDep) -> SessionRow:
+    """The caller's session, if a run of it can get its provider; 422/409 otherwise, before anything is queued.
 
-    Checks run here so they can still answer with an HTTP error. The route starts
-    the run; if it never does (e.g. it failed first), the slot is given back.
+    The worker builds the provider again when it takes the run (ADR-037); this check gives the error while the
+    request can still answer with it.
     """
     try:
-        provider = lookup(session.provider)
+        lookup(session.provider)
     except UnknownProviderError as exc:
         # TS: `raise ... from exc` is `throw new Error(msg, { cause: exc })`.
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
@@ -167,8 +163,24 @@ async def claim_run(
             "no_api_key", f"Your saved {label} key can't be read any more. Add it again in Settings → API keys."
         )
         raise HTTPException(status.HTTP_409_CONFLICT, detail) from exc
+    return session
+
+
+RunnableSessionDep = Annotated[SessionRow, Depends(runnable_session)]
+
+
+async def queue_run(
+    runs: RunManager,
+    session: SessionRow,
+    store: SessionStore,
+    kind: RunKind,
+    *,
+    prompt: UserMessage | None = None,
+    refuse: Refuse | None = None,
+) -> QueuedRun:
+    """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy, 429 at the cap, 422 no work."""
     try:
-        active = await runs.claim(session.id, lambda: store.messages(session.id), session.user_id)
+        return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse)
     except SessionBusyError as exc:
         # TS: raising HTTPException ends the request with that status, like `throw new HTTPException(409)` in Hono.
         raise HTTPException(status.HTTP_409_CONFLICT, "This session is already running a prompt.") from exc
@@ -179,10 +191,5 @@ async def claim_run(
             "Wait for one to finish or stop one, then send again.",
         )
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail) from exc
-    try:
-        yield Run(session=session, provider=provider, workspace=settings.workspaces_dir / session.id, active=active)
-    finally:
-        await runs.release(active)  # no-op once the run has started: from then on the run frees its own slot
-
-
-RunDep = Annotated[Run, Depends(claim_run)]
+    except RunRefusedError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc

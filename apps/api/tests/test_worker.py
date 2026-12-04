@@ -1,0 +1,385 @@
+"""Workers (ADR-037): the API queues runs, workers take them, at most once, and the user sees what happens meanwhile.
+
+Each test has an API server with no worker inside (`embedded_worker=False`) and, when a worker is needed, a
+second app with one: the same code as the `agentspace-worker` process, on the same database and Redis.
+"""
+
+import asyncio
+import os
+import signal
+import subprocess
+import sys
+import threading
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import asyncpg
+import pg
+import pytest
+from fakes import use_fakes
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlmodel.ext.asyncio.session import AsyncSession
+from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
+
+import agentspace.run_log
+from agentspace.ai.provider import AssistantEvent, Context
+from agentspace.ai.providers import MissingApiKeyError
+from agentspace.config import Settings
+from agentspace.main import create_app
+from agentspace.runs import QueueStats, RunManager, RunSnapshot
+from agentspace.services import ProviderLookup
+from agentspace.session.store import SessionStore
+from agentspace.worker import metric_record
+
+
+class RecordingProvider(GatedProvider):
+    """A gated provider that also keeps what each model call was sent."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contexts: list[Context] = []
+
+    async def stream(self, model: str, context: Context) -> AsyncIterator[AssistantEvent]:
+        """Record the context, then reply like the gated provider."""
+        self.contexts.append(context)
+        async for event in super().stream(model, context):
+            yield event
+
+
+@pytest.fixture
+def provider() -> RecordingProvider:
+    return RecordingProvider()
+
+
+@pytest.fixture
+def api(tmp_path: Path, provider: RecordingProvider) -> Iterator[TestClient]:
+    """An API server that only queues runs, as production's is once workers run apart (ADR-037 §11)."""
+    with make_client(tmp_path, provider, embedded_worker=False) as client:
+        yield client
+
+
+def worker(tmp_path: Path, provider: GatedProvider, **settings: object) -> TestClient:
+    """A process with a worker in it, on the API's database and Redis; it starts taking runs when entered."""
+    return make_client(tmp_path, provider, **settings)
+
+
+def prompt(client: TestClient, session_id: str, content: str = "hi") -> dict:
+    """Send a prompt in the background; its stream is in `["result"]` once the run ends."""
+    return in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": content}))
+
+
+def snapshot(client: TestClient, session_id: str) -> RunSnapshot:
+    """The session's run as a client attaching now would see it first."""
+    runs = runs_of(client)
+
+    async def build() -> RunSnapshot:
+        async with runs.db_factory() as db:
+            row = await runs.active(db, session_id)
+            assert row is not None
+            built = await runs.snapshot(session_id, row.id, lambda: SessionStore(db, row.user_id).messages(session_id))
+        assert built is not None
+        return built[0]
+
+    return portal(client).call(build)
+
+
+def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reads give up quickly, so the open stream asks whether its run is still alive while it waits in the queue.
+    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+    asyncio.run(asyncio.sleep(0.3))
+
+    # Before any worker: the session counts as running, the prompt is saved, and a watcher sees it waiting.
+    assert api.get(f"/sessions/{session_id}").json()["running"] is True
+    waiting = snapshot(api, session_id)
+    assert waiting.queued is True and waiting.running is True
+    assert [m.role for m in waiting.messages] == ["user"]
+
+    with worker(tmp_path, provider) as w:
+        assert provider.waiting.wait(5)
+        assert run_statuses(session_id) == ["running"]
+        assert snapshot(api, session_id).queued is False
+        portal(w).call(provider.gate.set)
+        post["thread"].join(5)
+
+    types = [e["type"] for e in sse_events(post["result"].text)]
+    assert types[:4] == ["message_start", "message_end", "run_queued", "agent_start"]
+    assert types[-1] == "agent_end"
+    detail = api.get(f"/sessions/{session_id}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
+    assert run_statuses(session_id) == ["done"]
+
+
+def queue_directly(session_id: str, queued_at: str) -> str:
+    """A queued `runs` row for the session, put straight into the table; returns its id."""
+    run_id = f"run-{session_id[:8]}"
+    pg.db_rows(
+        "INSERT INTO runs (id, session_id, user_id, status, heartbeat_at, queued_at) "
+        "SELECT $1, id, user_id, 'queued', now(), ($2::text)::timestamptz FROM sessions WHERE id = $3",
+        run_id,
+        queued_at,
+        session_id,
+    )
+    return run_id
+
+
+def test_a_take_skips_a_run_another_worker_is_taking(api: TestClient) -> None:
+    older = queue_directly(api.post("/sessions", json={}).json()["id"], "2026-01-01T00:00:00Z")
+    newer = queue_directly(api.post("/sessions", json={}).json()["id"], "2026-01-02T00:00:00Z")
+    runs = runs_of(api)
+
+    async def take_while_the_older_is_locked() -> str | None:
+        """Lock the oldest run as another worker's take would, mid-statement, then take from this process."""
+        url = os.environ["AGENTSPACE_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+        other = await asyncpg.connect(url)
+        try:
+            async with other.transaction():
+                await other.execute("SELECT id FROM runs WHERE id = $1 FOR UPDATE", older)
+                # Bounded: a take that waited for the lock instead of skipping it would hang here.
+                async with asyncio.timeout(5):
+                    run = await runs.take()
+                return run.run_id if run else None
+        finally:
+            await other.close()
+
+    # Never the locked one (the other worker gets it), and never nothing while a run is free.
+    assert portal(api).call(take_while_the_older_is_locked) == newer
+    assert pg.db_rows("SELECT id, status FROM runs ORDER BY queued_at") == [(older, "queued"), (newer, "running")]
+
+
+def test_runs_are_taken_oldest_first(api: TestClient) -> None:
+    # Queued out of order on purpose: the queue time decides, not the order rows were written.
+    days = [3, 1, 2]
+    ids = {
+        day: queue_directly(api.post("/sessions", json={}).json()["id"], f"2026-01-0{day}T00:00:00Z") for day in days
+    }
+    runs = runs_of(api)
+
+    async def take_all() -> list[str]:
+        """Every queued run, in the order this process takes them."""
+        taken = []
+        while (run := await runs.take()) is not None:
+            taken.append(run.run_id)
+        return taken
+
+    assert portal(api).call(take_all) == [ids[1], ids[2], ids[3]]
+
+
+def test_two_workers_taking_at_once_share_the_queue_without_overlap(
+    api: TestClient, tmp_path: Path, provider: GatedProvider
+) -> None:
+    for day in range(1, 31):
+        queue_directly(api.post("/sessions", json={}).json()["id"], f"2026-01-{day:02d}T00:00:00Z")
+    with (
+        make_client(tmp_path, provider, embedded_worker=False) as a,
+        make_client(tmp_path, provider, embedded_worker=False) as b,
+    ):
+
+        def take_all(client: TestClient) -> list[str]:
+            """Take until the queue is empty, from this process's event loop."""
+
+            async def go() -> list[str]:
+                taken = []
+                while (run := await runs_of(client).take()) is not None:
+                    taken.append(run.run_id)
+                return taken
+
+            return portal(client).call(go)
+
+        # TS: two threads, so the two processes' takes run at the same time against Postgres.
+        first, second = in_background(lambda: take_all(a)), in_background(lambda: take_all(b))
+        first["thread"].join(10)
+        second["thread"].join(10)
+        mine, theirs = first["result"], second["result"]
+        assert not set(mine) & set(theirs)
+        assert len(mine) + len(theirs) == 30
+
+
+def test_a_worker_that_dies_mid_run_leaves_it_interrupted_never_run_again(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    with worker(tmp_path, provider) as a:
+        assert provider.waiting.wait(5)
+        owner = runs_of(a).owner
+        # A stops checking in, as a crashed or frozen worker would; its run stays parked at the gate.
+        portal(a).call(lambda: runs_of(a).background[0].cancel())
+
+        # Another worker, checking often, notices the silence: the run ends, and nobody runs it again.
+        with worker(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3):
+            post["thread"].join(5)
+            assert sse_events(post["result"].text)[-1]["reason"] == "interrupted"
+            assert pg.db_rows("SELECT status, owner FROM runs WHERE session_id = $1", session_id) == [
+                ("interrupted", owner)
+            ]
+        assert len(provider.contexts) == 1
+        portal(a).call(provider.gate.set)  # let A's parked loop end so its app can shut down
+    assert api.get(f"/sessions/{session_id}").json()["running"] is False
+
+
+def test_stopping_a_queued_run_ends_it_and_keeps_the_prompt(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    assert api.post(f"/sessions/{session_id}/abort").status_code == 204
+    post["thread"].join(5)
+    end = sse_events(post["result"].text)[-1]
+    assert end["type"] == "agent_end" and end["reason"] == "aborted"
+    assert run_statuses(session_id) == ["aborted"]
+
+    # A worker that comes along later finds nothing to take; the saved prompt can be continued.
+    with worker(tmp_path, provider, worker_poll_seconds=0.05):
+        asyncio.run(asyncio.sleep(0.3))
+        assert run_statuses(session_id) == ["aborted"] and provider.contexts == []
+    detail = api.get(f"/sessions/{session_id}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user"] and detail["can_continue"] is True
+
+
+def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    assert api.post(f"/sessions/{session_id}/steer", json={"content": "in French"}).status_code == 202
+    with worker(tmp_path, provider) as w:
+        assert provider.waiting.wait(5)
+        portal(w).call(provider.gate.set)
+        post["thread"].join(5)
+
+    first_call = provider.contexts[0].messages
+    assert [(m.role, m.text()) for m in first_call if m.role == "user"] == [("user", "hi"), ("user", "in French")]
+    # Its `message_end` reached the open stream too, so the web app takes it off its queued list.
+    users = [e["message"]["content"] for e in sse_events(post["result"].text) if e["type"] == "message_end"]
+    assert users[:2] == ["hi", "in French"]
+    detail = api.get(f"/sessions/{session_id}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "user", "assistant"]
+
+
+def test_a_full_worker_leaves_the_next_run_queued_and_a_closing_one_drains(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    first, second = (api.post("/sessions", json={}).json()["id"] for _ in range(2))
+    first_post = prompt(api, first)
+    with worker(tmp_path, provider, worker_concurrency=1, shutdown_grace_seconds=5) as w:
+        assert provider.waiting.wait(5)
+        second_post = prompt(api, second)
+        wait_for(lambda: run_statuses(second) == ["queued"])
+        # One slot, taken: the second run waits for another worker rather than squeezing in.
+        asyncio.run(asyncio.sleep(0.3))
+        assert run_statuses(second) == ["queued"]
+        # The deploy's SIGTERM: leaving the block closes the app. Its run finishes within the grace period.
+        threading.Timer(0.3, lambda: portal(w).call(provider.gate.set)).start()
+    first_post["thread"].join(5)
+    assert sse_events(first_post["result"].text)[-1]["reason"] == "done"
+    assert run_statuses(first) == ["done"]
+    # A closing worker takes nothing new: the second run is still there for the next worker.
+    assert run_statuses(second) == ["queued"]
+
+    provider.waiting.clear()
+    provider.gate = asyncio.Event()
+    with worker(tmp_path, provider) as w2:
+        assert provider.waiting.wait(5)
+        portal(w2).call(provider.gate.set)
+        second_post["thread"].join(5)
+    assert run_statuses(second) == ["done"]
+
+
+def test_a_run_whose_key_went_missing_after_queueing_ends_with_a_message_saying_so(
+    api: TestClient, tmp_path: Path
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    async def no_keys(db: AsyncSession, user_id: str) -> ProviderLookup:
+        """As if the user deleted their key between sending and the run starting."""
+
+        def lookup(name: str) -> GatedProvider:
+            raise MissingApiKeyError(name)
+
+        return lookup
+
+    app: FastAPI = create_app(Settings(_env_file=None, data_dir=tmp_path))
+    use_fakes(app, providers=no_keys)
+    with TestClient(app):
+        post["thread"].join(5)
+
+    events = sse_events(post["result"].text)
+    assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "error"
+    reply = events[-2]["message"]
+    assert reply["role"] == "assistant" and "Add your OpenRouter API key" in reply["error_message"]
+    detail = api.get(f"/sessions/{session_id}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert run_statuses(session_id) == ["error"]
+
+
+def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> None:
+    runs: RunManager = runs_of(api)
+    assert portal(api).call(runs.queue_stats) == QueueStats(queued=0, oldest_seconds=0)
+    for _ in range(2):
+        session_id = api.post("/sessions", json={}).json()["id"]
+        prompt(api, session_id)
+        wait_for(lambda session_id=session_id: run_statuses(session_id) == ["queued"])
+    pg.db_rows("UPDATE runs SET queued_at = now() - interval '90 seconds' WHERE session_id = $1", session_id)
+
+    stats = portal(api).call(runs.queue_stats)
+    assert stats.queued == 2 and 89 < stats.oldest_seconds < 120
+    record = metric_record(stats, in_flight=3, slots=8)
+    assert {k: record[k] for k in ("QueuedRuns", "RunsInFlight", "WorkerSlots")} == {
+        "QueuedRuns": 2,
+        "RunsInFlight": 3,
+        "WorkerSlots": 8,
+    }
+    # The `_aws` block is what makes CloudWatch read the other fields as metrics.
+    declared = cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Metrics"]
+    assert {m["Name"] for m in declared} == {"QueuedRuns", "OldestQueuedSeconds", "RunsInFlight", "WorkerSlots"}
+
+
+def test_the_worker_process_takes_runs_and_drains_on_sigterm(api: TestClient, tmp_path: Path) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    # No saved key, even if this shell exports OPENROUTER_API_KEY and the API saved it: no model may be called.
+    pg.db_rows("DELETE FROM provider_keys")
+    # The real command, as ECS runs it; in an empty folder with no keys, so it reads no `.env` and calls no model.
+    env = {
+        **os.environ,
+        "AGENTSPACE_DATA_DIR": str(tmp_path),
+        "OPENROUTER_API_KEY": "",
+        "LANGFUSE_PUBLIC_KEY": "",
+        "LANGFUSE_SECRET_KEY": "",
+        "AGENTSPACE_SUPABASE_URL": "",
+    }
+    worker = subprocess.Popen(
+        [sys.executable, "-m", "agentspace.worker"],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        # It took the run: the local user has no key, so the run ends saying so (and the API's stream with it).
+        post["thread"].join(15)
+        reply = sse_events(post["result"].text)[-2]["message"]
+        assert "Add your OpenRouter API key" in reply["error_message"]
+        worker.send_signal(signal.SIGTERM)
+        output, _ = worker.communicate(timeout=15)
+    finally:
+        worker.kill()
+    assert worker.returncode == 0, output
+    assert "taking runs" in output and "Stopping: no new runs" in output
+    assert run_statuses(session_id) == ["error"]

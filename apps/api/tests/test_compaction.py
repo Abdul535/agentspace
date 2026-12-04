@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pg
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 
 from agentspace.agent.compaction import (
@@ -22,7 +23,6 @@ from agentspace.agent.messages import AgentMessage, CompactionSummaryMessage, No
 from agentspace.ai.catalog import CatalogError, ModelInfo
 from agentspace.ai.messages import AssistantMessage, ToolCall, ToolResultMessage, UserMessage
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import get_catalog, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 
@@ -264,8 +264,8 @@ def client(tmp_path: Path, fake: FakeProvider, catalog: FakeCatalog) -> Iterator
         compaction_keep_recent_tokens=150,
     )
     app = create_app(settings)
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
-    app.dependency_overrides[get_catalog] = lambda: catalog
+    use_fakes(app, provider=fake)
+    use_fakes(app, catalog=catalog)
     with TestClient(app) as client:
         yield client
 
@@ -311,6 +311,7 @@ def test_manual_compaction_saves_one_summary(client: TestClient, fake: FakeProvi
     events = sse_types(client.post(f"/sessions/{session_id}/compact").text)
 
     assert events == [
+        "run_queued",
         "agent_start",
         "compaction_start",
         "message_start",

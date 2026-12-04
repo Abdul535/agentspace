@@ -3,7 +3,8 @@
 Each session has one Stream for its run. Only the server driving the run writes to
 it, and every SSE stream reads from it, so a client can watch from any server and
 resume from the last entry id it saw. Each server also has a control Stream, where
-other servers leave stop, steer and follow-up requests for the runs it drives.
+other servers leave stop, steer and follow-up requests for the runs it drives. A
+doorbell list wakes an idle worker when a run is queued (ADR-037).
 """
 
 import json
@@ -29,6 +30,8 @@ CONTROL_BLOCK_MS = 30_000
 Redis bills each read (ADR-030). A request still arrives at once: a blocked read returns as soon as one is written."""
 SOCKET_TIMEOUT_SECONDS = max(BLOCK_MS, CONTROL_BLOCK_MS) / 1000 + 10
 """How long the client waits on Redis for a reply; well over the longest block, or a quiet read fails as a timeout."""
+DOORBELL_SIZE = 100
+"""Rings kept at most; more would wake no more workers than there are, so the rest are dropped."""
 PAGE = 200
 """Entries read per round when looking back for a checkpoint."""
 
@@ -211,6 +214,24 @@ class RunLog:
             Control(id=entry_id, run=fields["run"], kind=cast(ControlKind, fields["kind"]), content=fields["content"])
             for entry_id, fields in entries(reply)
         ]
+
+    def doorbell_key(self) -> str:
+        """The list a queued run rings, so an idle worker takes it now instead of at its next look (ADR-037 §6)."""
+        return f"{self.prefix}runs:doorbell"
+
+    async def ring(self) -> None:
+        """Wake one idle worker; a ring nobody hears only costs latency, as idle workers look anyway."""
+        key = self.doorbell_key()
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.lpush(key, "1")
+            pipe.ltrim(key, 0, DOORBELL_SIZE - 1)
+            pipe.expire(key, KEEP_SECONDS)
+            await pipe.execute()
+
+    async def wait_for_ring(self, timeout_seconds: float) -> bool:
+        """Wait up to `timeout_seconds` for a ring, taking it; True if there was one."""
+        # Returns the popped [key, value], or None when the wait timed out.
+        return await self.redis.blpop([self.doorbell_key()], timeout=timeout_seconds) is not None
 
     async def keep(self, owner: str) -> None:
         """Push back the expiry of `owner`'s control Stream; the server calls it while it is alive."""

@@ -4,11 +4,11 @@ from pathlib import Path
 
 import pg
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 
 from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 
@@ -22,7 +22,7 @@ def fake() -> FakeProvider:
 def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
     # _env_file=None: tests must not pick up the developer's apps/api/.env (e.g. AGENTSPACE_ENABLE_BASH).
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     with TestClient(app) as client:
         yield client
 
@@ -83,7 +83,9 @@ def test_send_message_streams_events_and_persists_the_transcript(
     # Without no-transform, the Next.js proxy gzips the stream and the browser gets every event at the end.
     assert "no-transform" in response.headers["cache-control"]
     events = sse_events(response.text)
-    assert events[0]["type"] == "agent_start"
+    # The prompt is saved and streamed as the run is queued (ADR-037); a worker's `agent_start` ends the wait.
+    assert [e["type"] for e in events[:4]] == ["message_start", "message_end", "run_queued", "agent_start"]
+    assert events[1]["message"]["content"] == "Write notes"
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "done"
 
     assert (tmp_path / "workspaces" / session_id / "notes.md").read_text() == "# Notes"
@@ -153,7 +155,7 @@ def test_switching_model_is_refused_mid_run_and_validated(client: TestClient) ->
 
 def test_running_bash_streams_tool_execution_updates_over_sse(tmp_path: Path, fake: FakeProvider) -> None:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path, enable_bash=True))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     fake.replies = [
         tool_reply(ToolCall(id="c1", name="bash", arguments={"command": "echo one; sleep 0.25; echo two"})),
         text_reply("Done."),

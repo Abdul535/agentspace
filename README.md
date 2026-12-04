@@ -42,6 +42,10 @@ and checks the shared dev database (ADR-027; a branch that adds a migration runs
 Redis container (`agentspace_redis` on port 55379), which carries run events and stop/steer requests between API servers
 (ADR-029). The per-session workspaces live in `data/` (gitignored).
 
+Agent runs are queued by the API and driven by a worker (ADR-037). In dev the worker runs inside the API, so
+`pnpm dev:api` is still the one command. To try a separate worker, start the API with
+`AGENTSPACE_EMBEDDED_WORKER=false pnpm dev:api` and run `pnpm dev:worker` next to it.
+
 ## How it works
 
 ```

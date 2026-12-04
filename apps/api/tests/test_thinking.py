@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 
 from agentspace.agent.compaction import estimate_tokens
@@ -15,7 +16,6 @@ from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingConten
 from agentspace.ai.provider import Context, DoneEvent, ErrorEvent, TextDeltaEvent, ThinkingDeltaEvent
 from agentspace.ai.providers.fake import FakeProvider, text_reply
 from agentspace.ai.providers.openai_compat import OpenAICompatProvider
-from agentspace.api.deps import provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.runs import ActiveRun
@@ -177,7 +177,7 @@ def fake() -> FakeProvider:
 @pytest.fixture
 def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     with TestClient(app) as client:
         yield client
 
