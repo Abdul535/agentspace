@@ -85,6 +85,11 @@ export async function* watchRun(
 
 // Splits a fetch body into SSE events: EventSource can't POST, and fetch also lets us read error bodies.
 async function* readEvents(response: Response): AsyncGenerator<RunStreamItem> {
+  yield* readSse<RunStreamEvent>(response);
+}
+
+/** Yield each SSE event of a fetch response, its `data` parsed as JSON into `T`; throws `HttpError` on an error status. */
+export async function* readSse<T>(response: Response): AsyncGenerator<{ id: string | null; event: T }> {
   if (!response.ok || !response.body) {
     if (response.status === 401) onSessionEnded();
     const body = await response.json().catch(() => null);
@@ -99,7 +104,7 @@ async function* readEvents(response: Response): AsyncGenerator<RunStreamItem> {
     buffer += value.replaceAll("\r\n", "\n");
     let end: number;
     while ((end = buffer.indexOf("\n\n")) !== -1) {
-      const event = parseEvent(buffer.slice(0, end));
+      const event = parseEvent<T>(buffer.slice(0, end));
       buffer = buffer.slice(end + 2);
       if (event) yield event;
     }
@@ -107,11 +112,11 @@ async function* readEvents(response: Response): AsyncGenerator<RunStreamItem> {
 }
 
 // One SSE block's `data` lines, joined and parsed, with its `id`; null for a block with no data (a `: ping`).
-function parseEvent(block: string): RunStreamItem | null {
+function parseEvent<T>(block: string): { id: string | null; event: T } | null {
   const lines = block.split("\n");
   // The text after `field:`, minus the one optional space the SSE format allows.
   const values = (field: string) =>
     lines.filter((line) => line.startsWith(`${field}:`)).map((line) => line.slice(field.length + 1).replace(/^ /, ""));
   const data = values("data").join("\n");
-  return data ? { id: values("id").at(-1) ?? null, event: JSON.parse(data) as RunStreamEvent } : null;
+  return data ? { id: values("id").at(-1) ?? null, event: JSON.parse(data) as T } : null;
 }
