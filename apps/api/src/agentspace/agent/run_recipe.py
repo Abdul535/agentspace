@@ -1,10 +1,11 @@
-"""The run recipe: what a run of a given kind does, built from a claimed run; driven by the run manager.
+"""The run recipe: what a run of a given kind does, built from a taken run; driven by the run manager.
 
 Everything that decides what a run does lives here, not in the HTTP routes: the workspace folder,
 which tools it gets (built-in plus MCP, ADR-017), the skills rescan (ADR-016), the system prompt and
 its trace (ADR-018), the image rule (ADR-015), the steer and follow-up queues, pricing (ADR-019) and
 the compaction policy (ADR-009). It takes plain values and callables, not FastAPI dependencies, so a
-test or a later worker process (ADR-022) can build a run without a request.
+test or the worker (ADR-037) can build a run without a request. A prompt is not a kind of its own:
+the API saves it when it queues the run, so the run continues the transcript that ends with it.
 
 ADR-009 places the threshold and overflow checks in `stream_run` in the sessions routes; they moved here.
 """
@@ -24,13 +25,13 @@ from agentspace.agent.prompt import build_system_prompt
 from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import Tool, ToolContext
 from agentspace.ai.catalog import CatalogError, ModelInfo, OpenRouterCatalog
-from agentspace.ai.messages import AssistantMessage, Message, UserMessage, strip_images
+from agentspace.ai.messages import AssistantMessage, Message, strip_images
 from agentspace.ai.overflow import is_context_overflow
 from agentspace.ai.provider import Provider
 from agentspace.config import Settings
 from agentspace.mcp.manager import McpManager, ServerConfig
 from agentspace.runs import ActiveRun, LoopFn
-from agentspace.session.models import SessionRow
+from agentspace.session.models import RunKind, SessionRow
 from agentspace.tools import allows_mcp, build_tools
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -49,33 +50,13 @@ from agentspace.workspace.sandboxes import (
 # TS: `frozen=True` makes instances read-only, like `Readonly<{...}>` enforced at runtime.
 @dataclass(frozen=True)
 class Run:
-    """A claimed run: the session, its provider, its workspace and its claimed run slot."""
+    """A taken run: the session, its provider, its workspace and its run slot."""
 
     session: SessionRow
     provider: Provider
     workspace: Path
     active: ActiveRun
 
-
-@dataclass(frozen=True)
-class PromptRun:
-    """A run on a new user message."""
-
-    prompt: UserMessage
-
-
-@dataclass(frozen=True)
-class ContinueRun:
-    """A run on the transcript as it is: a retry after an error, a stop or a crash."""
-
-
-@dataclass(frozen=True)
-class CompactRun:
-    """A run that only summarizes the older part of the transcript; it needs no catalog and no MCP."""
-
-
-# TS: a union of classes, narrowed with `match`/`isinstance` like a discriminated union on `kind`.
-type RunKind = PromptRun | ContinueRun | CompactRun
 
 # Looks up the session model in the catalog when the run needs it; None when the catalog doesn't know it.
 type ModelLookup = Callable[[], Awaitable[ModelInfo | None]]
@@ -108,8 +89,9 @@ def run_recipe(
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
-    A prompt or continue run looks its model up with `lookup_model` (none: treated as unknown) and gets the
-    tools of `mcp_servers` from `mcp`; a compact run uses neither, so its route needn't provide them.
+    `continue` answers the transcript as it is (a new prompt is already its last message); `compact` only
+    summarizes its older part. A continue run looks its model up with `lookup_model` (none: treated as
+    unknown) and gets the tools of `mcp_servers` from `mcp`; a compact run uses neither.
     With the `daytona` backend its tools work in the session's sandbox from `sandboxes` (ADR-035).
     """
     session = run.session
@@ -137,9 +119,8 @@ def run_recipe(
         new = active.messages[-1:] if saved else []
         await emit(AgentEndEvent(reason="done" if saved else "error", new_messages=new))
 
-    if isinstance(kind, CompactRun):
+    if kind == "compact":
         return compact_only
-    prompt = kind.prompt if isinstance(kind, PromptRun) else None
 
     async def find_model() -> ModelInfo | None:
         """The model's catalog entry, or None when there's no catalog or it doesn't know the model."""
@@ -177,10 +158,8 @@ def run_recipe(
         )
         return workspace, [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
 
-    async def agent(
-        emit: Emit, message: UserMessage | None, tools: list[Tool], skills: list[Skill], workspace: Workspace
-    ) -> None:
-        """One pass of the agent loop over the transcript so far, with `message` added first if given."""
+    async def agent(emit: Emit, tools: list[Tool], skills: list[Skill], workspace: Workspace) -> None:
+        """One pass of the agent loop over the transcript so far."""
         info = await find_model()
         # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets.
         system_prompt = build_system_prompt(session.system_prompt, tools, skills)
@@ -200,7 +179,8 @@ def run_recipe(
             tools=tools,
             # A copy: the run appends to its own list as messages finish.
             history=build_context(active.messages),
-            prompt=message,
+            # None: the API saved any new prompt when it queued the run (ADR-037), so it is in `history`.
+            prompt=None,
             ctx=ToolContext(workspace=workspace),
             max_turns=settings.max_turns,
             max_tokens=settings.max_output_tokens,
@@ -250,14 +230,14 @@ def run_recipe(
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         if mcp and mcp_servers and allows_mcp(session.tools):
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
-        await agent(emit, prompt, tools, skills, workspace)
+        await agent(emit, tools, skills, workspace)
         if not settings.compaction_enabled:
             return
         last = active.messages[-1] if active.messages else None
         if isinstance(last, AssistantMessage) and is_context_overflow(last):
             # Once only: if the retry overflows too, compacting again won't make room, so the error stands.
             if await compact_now(emit, "overflow"):
-                await agent(emit, None, tools, skills, workspace)
+                await agent(emit, tools, skills, workspace)
             return
         if await over_threshold():
             await compact_now(emit, "threshold")

@@ -105,9 +105,10 @@ export interface paths {
         put?: never;
         /**
          * Send Message
-         * @description Start a run on a new user message and stream its events as SSE.
+         * @description Queue a run on a new user message for a worker (ADR-037), and stream its events as SSE.
          *
-         *     Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event.
+         *     Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event. The prompt's own
+         *     `message_end` comes first, then `run_queued` until a worker takes the run and sends `agent_start`.
          *     Its `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one
          *     as `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.
          *     The server owns the run (ADR-007): closing this stream only stops listening.
@@ -131,7 +132,7 @@ export interface paths {
         put?: never;
         /**
          * Continue Run
-         * @description Start a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.
+         * @description Queue a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.
          *
          *     Streams like `POST .../messages`. 409 if a run is going, 422 if the transcript
          *     is empty or ends with the agent's reply (pi's `agentLoopContinue`).
@@ -468,7 +469,7 @@ export interface components {
             /** New Messages */
             new_messages: components["schemas"]["AgentMessage"][];
         };
-        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"];
+        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["RunQueuedEvent"];
         AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"];
         /**
          * AgentStartEvent
@@ -929,6 +930,17 @@ export interface components {
             checked: boolean;
         };
         /**
+         * RunQueuedEvent
+         * @description The run waits for a free worker (ADR-037); its `agent_start` comes when one takes it.
+         */
+        RunQueuedEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "run_queued";
+        };
+        /**
          * RunSnapshot
          * @description First event of `GET /sessions/{id}/events`: where the run is, so a late client can catch up.
          */
@@ -949,6 +961,11 @@ export interface components {
              * @default []
              */
             pending_tools: string[];
+            /**
+             * Queued
+             * @default false
+             */
+            queued: boolean;
         };
         /**
          * SessionCreate

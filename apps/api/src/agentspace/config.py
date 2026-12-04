@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     shutdown_grace_seconds: float = Field(default=0, ge=0)
     """On shutdown (a deploy's SIGTERM), how long running runs may go on to finish before the rest are interrupted.
     0 locally, so a reload is instant; production sets it below ECS's `stopTimeout` (ADR-030)."""
+    embedded_worker: bool = True
+    """Run a worker inside the API process, so one command runs everything (ADR-037). Off on an API service
+    whose runs are taken by separate `agentspace-worker` processes."""
+    worker_concurrency: int = Field(default=8, ge=1)
+    """Runs one worker drives at once; a run mostly waits on the model, so one process holds several."""
+    worker_poll_seconds: float = Field(default=2, gt=0)
+    """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
+    worker_metrics: Literal["off", "cloudwatch"] = "off"
+    """`cloudwatch`: every worker logs the queue depth for autoscaling as CloudWatch Embedded Metric Format lines
+    (ADR-037 §10). Off by default, so a dev terminal isn't filled with them."""
+    worker_metrics_seconds: float = Field(default=60, gt=0)
+    """How often a worker reports the queue depth, when `worker_metrics` is on."""
 
     default_provider: str = "openrouter"
     default_model: str = "anthropic/claude-sonnet-5.5"

@@ -40,6 +40,8 @@ type RunState = {
   compacting: boolean;
   /** The session's sandbox is being created or woken, so the first tool call waits (ADR-035). */
   workspaceStarting: boolean;
+  /** The run waits in the queue for a free worker; its `agent_start` ends the wait (ADR-037). */
+  waitingForWorker: boolean;
   /** The stream dropped mid-run and is being reopened after the last event seen (ADR-028). */
   reconnecting: boolean;
   error: string | null;
@@ -55,6 +57,7 @@ const idle: RunState = {
   toolOutput: new Map(),
   compacting: false,
   workspaceStarting: false,
+  waitingForWorker: false,
   reconnecting: false,
   error: null,
 };
@@ -95,6 +98,7 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         draft,
         draftThinking: thinking || null,
         pendingTools: new Set(event.pending_tools),
+        waitingForWorker: event.queued ?? false,
       };
     }
     case "message_start":
@@ -127,6 +131,10 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       return { ...s, compacting: false };
     case "workspace_status":
       return { ...s, workspaceStarting: event.status === "starting" };
+    case "run_queued":
+      return { ...s, waitingForWorker: true };
+    case "agent_start":
+      return { ...s, waitingForWorker: false };
     default:
       return s;
   }

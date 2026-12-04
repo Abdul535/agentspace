@@ -15,8 +15,6 @@ from agentspace.agent.compaction import build_context, can_compact
 from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, NoticeMessage
-from agentspace.agent.run_recipe import CompactRun, ContinueRun, PromptRun, Run, RunKind, model_lookup, run_recipe
-from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.images import MAX_INPUT_BYTES, ImageError, base64_size, process_image
 from agentspace.ai.messages import (
     TextContent,
@@ -26,24 +24,18 @@ from agentspace.ai.messages import (
 )
 from agentspace.ai.providers import PROVIDERS
 from agentspace.api.deps import (
-    CatalogDep,
-    DBDep,
-    RunDep,
+    RunnableSessionDep,
     RunsDep,
-    SandboxesDep,
     SessionRowDep,
     SettingsDep,
     StoreDep,
+    queue_run,
 )
-from agentspace.api.mcp_servers import McpDep, McpServerConfigsDep
-from agentspace.config import Settings
-from agentspace.mcp.manager import McpManager, ServerConfig
-from agentspace.runs import LoopFn, QueueKind, RunManager, RunSnapshot
+from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.tools import TOOL_SETS, ToolSetName
-from agentspace.workspace.sandboxes import Sandboxes
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])  # TS: a sub-router, like `new Hono().basePath("/sessions")`
 
@@ -102,7 +94,7 @@ def public(session: SessionRow, running: bool) -> SessionPublic:
 
 
 async def is_running(runs: RunManager, store: SessionStore, session_id: str) -> bool:
-    """Whether the session has a run going, on whichever server drives it (ADR-029)."""
+    """Whether the session has a run queued or going, on whichever worker drives it (ADR-029, ADR-037)."""
     return await runs.active(store.db, session_id) is not None
 
 
@@ -232,6 +224,48 @@ def no_transform(response: Response) -> None:
     response.headers["Cache-Control"] = "no-cache, no-transform"
 
 
+# The queueing happens in dependencies: a route's body only runs once the SSE headers are sent, too late for a 4xx.
+async def queue_prompt(
+    # Listed first, so a bad image is refused before anything else is checked.
+    prompt: Annotated[UserMessage, Depends(prompt_message)],
+    session: RunnableSessionDep,
+    store: StoreDep,
+    runs: RunsDep,
+) -> QueuedRun:
+    """Queue a run on the new prompt, which is saved with it; the session takes its title from a first prompt."""
+    queued = await queue_run(runs, session, store, "continue", prompt=prompt)
+    if session.title is None:
+        await store.set_title(session, prompt.text()[:80] or "Image")
+    return queued
+
+
+def nothing_to_continue(messages: list[AgentMessage]) -> str | None:
+    """Why a continue run of this transcript would do nothing, or None if it can go on."""
+    # Judged on what the model reads: a compacted transcript starts at its latest summary.
+    if can_continue(build_context(messages)):
+        return None
+    return "Nothing to continue: the transcript is empty or already ends with the agent's reply."
+
+
+async def queue_continue(session: RunnableSessionDep, store: StoreDep, runs: RunsDep) -> QueuedRun:
+    """Queue a run on the transcript as it is; 422 if there is nothing to continue."""
+    return await queue_run(runs, session, store, "continue", refuse=nothing_to_continue)
+
+
+async def queue_compact(
+    session: RunnableSessionDep, store: StoreDep, runs: RunsDep, settings: SettingsDep
+) -> QueuedRun:
+    """Queue a compaction run; 422 if the conversation is too short to compact."""
+
+    def nothing_to_compact(messages: list[AgentMessage]) -> str | None:
+        """Why compacting this transcript would do nothing, or None if it has an older part to summarize."""
+        if can_compact(messages, settings.compaction_keep_recent_tokens):
+            return None
+        return "Nothing to compact: the conversation still fits in what compaction keeps as it is."
+
+    return await queue_run(runs, session, store, "compact", refuse=nothing_to_compact)
+
+
 @router.post(
     "/{session_id}/messages",
     response_class=EventSourceResponse,
@@ -239,45 +273,22 @@ def no_transform(response: Response) -> None:
     dependencies=[Depends(no_transform)],
 )
 async def send_message(
-    # Listed before `run`, so a bad image is refused before the run's slot is claimed.
-    prompt: Annotated[UserMessage, Depends(prompt_message)],
-    run: RunDep,
-    store: StoreDep,
-    settings: SettingsDep,
-    runs: RunsDep,
-    catalog: CatalogDep,
-    mcp: McpDep,
-    mcp_servers: McpServerConfigsDep,
-    sandboxes: SandboxesDep,
+    queued: Annotated[QueuedRun, Depends(queue_prompt)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
-    """Start a run on a new user message and stream its events as SSE.
+    """Queue a run on a new user message for a worker (ADR-037), and stream its events as SSE.
 
-    Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event.
+    Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event. The prompt's own
+    `message_end` comes first, then `run_queued` until a worker takes the run and sends `agent_start`.
     Its `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one
     as `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.
     The server owns the run (ADR-007): closing this stream only stops listening.
     Reattach with `GET .../events`; stop the run with `POST .../abort`.
     """
-    # Untitled sessions take their title from the first prompt.
-    if run.session.title is None:
-        await store.set_title(run.session, prompt.text()[:80] or "Image")
     # The stream lasts the whole run; its connection serves other requests meanwhile (ADR-027).
     await release(store.db)
-    loop = agent_recipe(run, PromptRun(prompt), settings, catalog, mcp, mcp_servers, sandboxes)
     # TS: each `yield` sends one SSE event to the client the moment it happens.
-    async for event in start_and_stream(runs, run, loop):
+    async for event in stream(runs, session.id, queued.run_id, queued.start_id):
         yield event
-
-
-def continuable(run: RunDep) -> Run:
-    """The claimed run, if its transcript can be continued; 422 otherwise (the slot is then given back)."""
-    # Judged on what the model reads: a compacted transcript starts at its latest summary.
-    if not can_continue(build_context(run.active.messages)):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Nothing to continue: the transcript is empty or already ends with the agent's reply.",
-        )
-    return run
 
 
 @router.post(
@@ -287,34 +298,16 @@ def continuable(run: RunDep) -> Run:
     dependencies=[Depends(no_transform)],
 )
 async def continue_run(
-    run: Annotated[Run, Depends(continuable)],
-    db: DBDep,
-    settings: SettingsDep,
-    runs: RunsDep,
-    catalog: CatalogDep,
-    mcp: McpDep,
-    mcp_servers: McpServerConfigsDep,
-    sandboxes: SandboxesDep,
+    queued: Annotated[QueuedRun, Depends(queue_continue)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
-    """Start a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.
+    """Queue a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.
 
     Streams like `POST .../messages`. 409 if a run is going, 422 if the transcript
     is empty or ends with the agent's reply (pi's `agentLoopContinue`).
     """
-    await release(db)
-    loop = agent_recipe(run, ContinueRun(), settings, catalog, mcp, mcp_servers, sandboxes)
-    async for event in start_and_stream(runs, run, loop):
+    await release(store.db)
+    async for event in stream(runs, session.id, queued.run_id, queued.start_id):
         yield event
-
-
-def compactable(run: RunDep, settings: SettingsDep) -> Run:
-    """The claimed run, if its transcript has an older part to summarize; 422 otherwise."""
-    if not can_compact(run.active.messages, settings.compaction_keep_recent_tokens):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "Nothing to compact: the conversation still fits in what compaction keeps as it is.",
-        )
-    return run
 
 
 @router.post(
@@ -324,19 +317,14 @@ def compactable(run: RunDep, settings: SettingsDep) -> Run:
     dependencies=[Depends(no_transform)],
 )
 async def compact_session(
-    run: Annotated[Run, Depends(compactable)],
-    db: DBDep,
-    settings: SettingsDep,
-    runs: RunsDep,
+    queued: Annotated[QueuedRun, Depends(queue_compact)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
     """Summarize the older part of the transcript now (ADR-009); streams the run's events like `.../continue`.
 
     409 if a run is going, 422 if the conversation is too short to compact.
     """
-    await release(db)
-    # No catalog or MCP: a compact run reads no model entry and calls no tools, so they could only make it fail.
-    loop = run_recipe(run, CompactRun(), settings=settings)
-    async for event in start_and_stream(runs, run, loop):
+    await release(store.db)
+    async for event in stream(runs, session.id, queued.run_id, queued.start_id):
         yield event
 
 
@@ -344,28 +332,6 @@ async def stream(runs: RunManager, session_id: str, run_id: str, after: str) -> 
     """The run's events after Stream entry `after` as SSE, each with its id so the client can resume after it."""
     async for entry in runs.follow(session_id, run_id, after):
         yield ServerSentEvent(data=entry.event, id=entry.id)
-
-
-def agent_recipe(
-    run: Run,
-    kind: RunKind,
-    settings: Settings,
-    catalog: OpenRouterCatalog,
-    mcp: McpManager,
-    mcp_servers: list[ServerConfig],
-    sandboxes: Sandboxes | None,
-) -> LoopFn:
-    """The loop of a prompt or continue run: the recipe with the catalog entry, MCP tools and sandbox vendor."""
-    lookup = model_lookup(run.session.model, catalog)
-    return run_recipe(
-        run, kind, settings=settings, lookup_model=lookup, mcp=mcp, mcp_servers=mcp_servers, sandboxes=sandboxes
-    )
-
-
-def start_and_stream(runs: RunManager, run: Run, loop: LoopFn) -> AsyncIterator[ServerSentEvent]:
-    """Start the claimed run in the background with its recipe's loop, and stream its events to this client."""
-    runs.start(run.active, loop)
-    return stream(runs, run.active.session_id, run.active.run_id, run.active.start_id)
 
 
 @router.get(
@@ -410,27 +376,29 @@ async def watch_session(
     yield ServerSentEvent(data=RunSnapshot(running=False, messages=await store.messages(session.id)))
 
 
-async def queue_message(session: SessionRow, runs: RunManager, kind: QueueKind, content: str) -> None:
+async def queue_message(
+    session: SessionRow, store: SessionStore, runs: RunManager, kind: QueueKind, content: str
+) -> None:
     """Queue a user message on the session's run, wherever it runs, or 409 if nothing is running."""
-    if not await runs.send(session.id, kind, content):
+    if not await runs.send(session, store, kind, content):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This session has no run that can take it; send it as a new prompt."
         )
 
 
 @router.post("/{session_id}/steer", status_code=status.HTTP_202_ACCEPTED)
-async def steer_run(body: PromptCreate, session: SessionRowDep, runs: RunsDep) -> None:
+async def steer_run(body: PromptCreate, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> None:
     """Queue a message for the model to see after the current turn; it shows up as a `message_end` when it does.
 
     A run that is already ending drops it: the client gets back what the run never picked up.
     """
-    await queue_message(session, runs, "steer", body.content)
+    await queue_message(session, store, runs, "steer", body.content)
 
 
 @router.post("/{session_id}/follow-up", status_code=status.HTTP_202_ACCEPTED)
-async def follow_up_run(body: PromptCreate, session: SessionRowDep, runs: RunsDep) -> None:
+async def follow_up_run(body: PromptCreate, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> None:
     """Queue a message for when the run would otherwise stop; the run then goes on with it."""
-    await queue_message(session, runs, "follow_up", body.content)
+    await queue_message(session, store, runs, "follow_up", body.content)
 
 
 @router.post(

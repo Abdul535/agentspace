@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 from host_box import HostBox
 from test_sandboxes import FakeSandboxes
@@ -14,7 +15,6 @@ from test_sandboxes import FakeSandboxes
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import ImageContent, TextContent, ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import get_sandboxes, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.mcp.client import CallToolResult, McpError
@@ -312,7 +312,7 @@ def fake() -> FakeProvider:
 @pytest.fixture
 def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
     app = create_app(Settings(_env_file=None, data_dir=tmp_path, enable_mcp=True, mcp_admin_token=ADMIN_TOKEN))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     # The settings page sends the admin token on every change; these tests act as that page.
     with TestClient(app, headers={"X-MCP-Admin-Token": ADMIN_TOKEN}) as client:
         yield client
@@ -416,7 +416,7 @@ def test_in_a_sandbox_mcp_is_on_needs_no_admin_token_and_tests_in_the_users_test
         _env_file=None, data_dir=tmp_path, workspace_backend="daytona", daytona_api_key="test"
     )
     app = create_app(settings)
-    app.dependency_overrides[get_sandboxes] = lambda: vendor
+    use_fakes(app, sandboxes=vendor)
     # No admin token header, and AGENTSPACE_ENABLE_MCP unset: a server reaches only the user's own sandbox.
     with TestClient(app) as client:
         listed = client.get("/mcp-servers").json()

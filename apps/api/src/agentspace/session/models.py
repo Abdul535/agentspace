@@ -11,9 +11,10 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import CheckConstraint, Column, Index, String, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, Column, Index, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
+from sqlmodel.sql.sqltypes import UTCDateTime
 
 from agentspace.ai.messages import ThinkingLevel
 
@@ -127,28 +128,43 @@ class ProviderKeyRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
-# A run is `running` until it ends; `interrupted` means its server stopped or went silent (ADR-029).
-type RunStatus = Literal["running", "done", "aborted", "error", "interrupted"]
+# A run waits `queued` until a worker takes it (ADR-037), is `running` until it ends; `interrupted` means its
+# server stopped or went silent (ADR-029).
+type RunStatus = Literal["queued", "running", "done", "aborted", "error", "interrupted"]
+
+# What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), or a compaction.
+type RunKind = Literal["continue", "compact"]
+
+# A run that holds its session's slot: waiting for a worker or driven by one.
+ACTIVE_STATUSES = "status IN ('queued', 'running')"
 
 
 class RunRow(SQLModel, table=True):
-    """One run of a session: who drives it and when they last checked in (ADR-029). Kept after it ends."""
+    """One run of a session: queued, then driven by a worker that checks in (ADR-029, ADR-037). Kept after it ends."""
 
     __tablename__ = "runs"
     __table_args__ = (
-        # One active run per session: Postgres refuses a second `running` row, even from another server.
-        Index("runs_one_active", "session_id", unique=True, postgresql_where=text("status = 'running'")),
-        # The user's running runs, counted against their cap (ADR-026).
-        Index("runs_active_by_user", "user_id", postgresql_where=text("status = 'running'")),
+        # One active run per session: Postgres refuses a second queued or running row, even from another server.
+        Index("runs_one_active", "session_id", unique=True, postgresql_where=text(ACTIVE_STATUSES)),
+        # The user's active runs, counted against their cap (ADR-026).
+        Index("runs_active_by_user", "user_id", postgresql_where=text(ACTIVE_STATUSES)),
+        # The queue, oldest first: what a worker's take scans (ADR-037).
+        Index("runs_queued", "queued_at", "id", postgresql_where=text("status = 'queued'")),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
     session_id: str = Field(foreign_key="sessions.id", ondelete="CASCADE")
     user_id: str = Field(foreign_key="users.id", ondelete="CASCADE")
-    status: RunStatus = Field(default="running", sa_column=Column(String, nullable=False))
-    owner: str
-    """The server process driving it: `<hostname>:<pid>:<boot id>`, new on every start."""
+    status: RunStatus = Field(default="queued", sa_column=Column(String, nullable=False))
+    kind: RunKind = Field(default="continue", sa_column=Column(String, nullable=False, server_default="continue"))
+    owner: str | None = None
+    """The worker driving it: `<hostname>:<pid>:<boot id>`, new on every start; None while queued."""
     heartbeat_at: datetime = Field(default_factory=utcnow)
     """The owner's last check-in; set from the database's clock, so servers with skewed clocks agree."""
-    started_at: datetime = Field(default_factory=utcnow)
+    # A server default too: during a deploy the old code still inserts rows, without this column (ADR-037).
+    queued_at: datetime = Field(
+        default_factory=utcnow, sa_column=Column(UTCDateTime, nullable=False, server_default=func.now())
+    )
+    started_at: datetime | None = None
+    """When a worker took it; None while queued."""
     ended_at: datetime | None = None

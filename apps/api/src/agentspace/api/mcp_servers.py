@@ -21,6 +21,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ColumnElement
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.tool import ToolError
 from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, UserDep
@@ -286,18 +287,17 @@ def owned_by(user: UserRow) -> ColumnElement[bool]:
 
 
 async def enabled_server_configs(
-    db: DBDep, settings: SettingsDep, user: UserDep, box: SecretBoxDep
+    db: AsyncSession, settings: Settings, box: SecretBox, user_id: str
 ) -> list[ServerConfig]:
-    """The servers the caller's runs connect to: their enabled ones, or none while MCP is off."""
+    """The servers a user's runs connect to: their enabled ones, or none while MCP is off. The worker calls it."""
     if not settings.mcp_on:
         return []
     rows = await db.exec(
-        select(McpServerRow).where(owned_by(user), col(McpServerRow.enabled)).order_by(col(McpServerRow.name))
+        select(McpServerRow)
+        .where(col(McpServerRow.user_id) == user_id, col(McpServerRow.enabled))
+        .order_by(col(McpServerRow.name))
     )
     return [server_config(row, box) for row in rows]
-
-
-McpServerConfigsDep = Annotated[list[ServerConfig], Depends(enabled_server_configs)]
 
 
 async def get_server_row(server_id: str, db: DBDep, user: UserDep) -> McpServerRow:

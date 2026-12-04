@@ -7,6 +7,7 @@ from typing import cast
 import httpx
 import pg
 import pytest
+from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pg import db_rows
@@ -16,7 +17,6 @@ from agentspace.ai.key_check import KeyVerdict, check_openrouter_key
 from agentspace.ai.providers import MissingApiKeyError, get_provider
 from agentspace.ai.providers.fake import FakeProvider, text_reply
 from agentspace.ai.providers.openai_compat import OpenAICompatProvider
-from agentspace.api.deps import provider_lookup
 from agentspace.api.provider_keys import key_checker
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
@@ -137,7 +137,7 @@ async def test_runs_are_built_with_the_owners_key(client: TestClient) -> None:
     async with session_factory(engine)() as db:
         alice = await db.get(UserRow, "alice")
         assert alice is not None
-        lookup = await provider_lookup(app.state.settings, db, alice, app.state.secret_box)
+        lookup = await app.state.services.providers(db, alice.id)
     await engine.dispose()
     provider = lookup("openrouter")
     assert isinstance(provider, OpenAICompatProvider) and provider.api_key == KEY
@@ -170,7 +170,7 @@ def test_one_run_too_many_is_a_429(tmp_path: Path, verdicts: Verdicts) -> None:
     fake = FakeProvider([text_reply("hi")])
     settings = Settings(_env_file=None, data_dir=tmp_path, max_runs_per_user=1)
     with make_client(settings, verdicts) as client:
-        cast(FastAPI, client.app).dependency_overrides[provider_lookup] = lambda: lambda name: fake
+        use_fakes(client, provider=fake)
         busy, other = (client.post("/sessions", json={}).json()["id"] for _ in range(2))
         run_id = pg.mark_running(busy)
         response = client.post(f"/sessions/{other}/messages", json={"content": "hi"})

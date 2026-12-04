@@ -258,7 +258,7 @@
           "sessions"
         ],
         "summary": "Send Message",
-        "description": "Start a run on a new user message and stream its events as SSE.\n\nEach SSE `data` field is one `AgentEvent` as JSON; its `type` names the event.\nIts `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one\nas `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.\nThe server owns the run (ADR-007): closing this stream only stops listening.\nReattach with `GET .../events`; stop the run with `POST .../abort`.",
+        "description": "Queue a run on a new user message for a worker (ADR-037), and stream its events as SSE.\n\nEach SSE `data` field is one `AgentEvent` as JSON; its `type` names the event. The prompt's own\n`message_end` comes first, then `run_queued` until a worker takes the run and sends `agent_start`.\nIts `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one\nas `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.\nThe server owns the run (ADR-007): closing this stream only stops listening.\nReattach with `GET .../events`; stop the run with `POST .../abort`.",
         "operationId": "send_message_sessions__session_id__messages_post",
         "security": [
           {
@@ -334,7 +334,7 @@
           "sessions"
         ],
         "summary": "Continue Run",
-        "description": "Start a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.\n\nStreams like `POST .../messages`. 409 if a run is going, 422 if the transcript\nis empty or ends with the agent's reply (pi's `agentLoopContinue`).",
+        "description": "Queue a run on the transcript as it is, with no new message: a retry after an error, a stop or a crash.\n\nStreams like `POST .../messages`. 409 if a run is going, 422 if the transcript\nis empty or ends with the agent's reply (pi's `agentLoopContinue`).",
         "operationId": "continue_run_sessions__session_id__continue_post",
         "security": [
           {
@@ -1292,6 +1292,9 @@
           },
           {
             "$ref": "#/components/schemas/WorkspaceStatusEvent"
+          },
+          {
+            "$ref": "#/components/schemas/RunQueuedEvent"
           }
         ],
         "discriminator": {
@@ -1304,6 +1307,7 @@
             "message_end": "#/components/schemas/MessageEndEvent",
             "message_start": "#/components/schemas/MessageStartEvent",
             "message_update": "#/components/schemas/MessageUpdateEvent",
+            "run_queued": "#/components/schemas/RunQueuedEvent",
             "tool_execution_end": "#/components/schemas/ToolExecutionEndEvent",
             "tool_execution_start": "#/components/schemas/ToolExecutionStartEvent",
             "tool_execution_update": "#/components/schemas/ToolExecutionUpdateEvent",
@@ -2359,6 +2363,19 @@
         "title": "ProviderKeySaved",
         "description": "The saved key, and whether the provider confirmed it works."
       },
+      "RunQueuedEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "run_queued",
+            "title": "Type",
+            "default": "run_queued"
+          }
+        },
+        "type": "object",
+        "title": "RunQueuedEvent",
+        "description": "The run waits for a free worker (ADR-037); its `agent_start` comes when one takes it."
+      },
       "RunSnapshot": {
         "properties": {
           "type": {
@@ -2395,6 +2412,11 @@
             "type": "array",
             "title": "Pending Tools",
             "default": []
+          },
+          "queued": {
+            "type": "boolean",
+            "title": "Queued",
+            "default": false
           }
         },
         "type": "object",

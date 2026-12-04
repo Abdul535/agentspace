@@ -25,6 +25,10 @@ dependencies = [
     "sqlmodel>=0.0.50",
 ]
 
+# The worker service's command (ADR-037): the same image as the API, taking queued runs instead of requests.
+[project.scripts]
+agentspace-worker = "agentspace.worker:main"
+
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]
 build-backend = "uv_build"
@@ -50,7 +54,7 @@ line-length = 120
 select = ["E", "F", "I", "UP", "B", "FAST"]
 
 [tool.ruff.lint.per-file-ignores]
-# `session_id` reaches these routes through the SessionRowDep / RunDep dependencies.
+# `session_id` reaches these routes through the SessionRowDep / RunnableSessionDep dependencies.
 "src/agentspace/api/sessions.py" = ["FAST003"]
 "src/agentspace/api/mcp_servers.py" = ["FAST003"]
 

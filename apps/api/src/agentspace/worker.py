@@ -1,0 +1,270 @@
+"""Workers: take queued runs and drive them, apart from the API's requests (ADR-037).
+
+A worker takes the oldest queued run while it has a free slot, builds the run's loop
+from the database (session, the user's key, their MCP servers) and hands it to the
+run manager, which drives it exactly as ADR-029 describes. An idle worker waits on
+the queue's doorbell, and looks at the queue anyway every few seconds in case a ring
+was lost. It runs inside the API in dev (`AGENTSPACE_EMBEDDED_WORKER`), or alone as
+`agentspace-worker` (`main` below), the same image with another command.
+"""
+
+import asyncio
+import json
+import logging
+import signal
+import sys
+import time
+from collections.abc import Awaitable, Callable
+
+from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
+from agentspace.agent.loop import Emit
+from agentspace.agent.run_recipe import Run, model_lookup, run_recipe
+from agentspace.ai.messages import AssistantMessage
+from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
+from agentspace.api.mcp_servers import enabled_server_configs
+from agentspace.config import get_settings
+from agentspace.encryption import SecretError
+from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
+from agentspace.services import Services, open_services
+from agentspace.session.db import release
+from agentspace.session.models import SessionRow
+
+log = logging.getLogger(__name__)
+
+# Builds the loop of a run a worker took; tests pass one that drives a fake.
+type BuildLoop = Callable[[ActiveRun], LoopFn]
+
+# Where a worker's metrics go: one JSON object per report; stdout in production, a list in tests.
+type MetricSink = Callable[[dict[str, object]], None]
+
+METRICS_NAMESPACE = "agentspace"
+
+
+def recipe_builder(services: Services) -> BuildLoop:
+    """The production `BuildLoop`: the run recipe with what the session's owner has (ADR-037 §4)."""
+
+    def build(run: ActiveRun) -> LoopFn:
+        """The run's loop; it reads the session and the user's key when it starts, not when it was queued."""
+
+        async def loop(emit: Emit) -> None:
+            """Look up what the run needs, then run its recipe; a missing piece ends it with a message saying so."""
+            settings = services.settings
+            async with services.db_factory() as db:
+                # By id alone: the API checked who owns the session when it queued the run.
+                session = await db.get(SessionRow, run.session_id)
+                if session is None:
+                    raise LookupError(f"Session {run.session_id} was deleted before its run started.")
+                try:
+                    provider = (await services.providers(db, session.user_id))(session.provider)
+                except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
+                    # The API checked the key when it queued the run; it changed since. Say so in the chat.
+                    await fail_visibly(emit, session, refusal(session.provider, exc))
+                    return
+                compact = run.kind == "compact"
+                # A compact run reads no model entry and calls no tools, so it needs neither.
+                servers = (
+                    [] if compact else await enabled_server_configs(db, settings, services.secret_box, session.user_id)
+                )
+                # Not held while the model works.
+                await release(db)
+            recipe = Run(session=session, provider=provider, workspace=settings.workspaces_dir / session.id, active=run)
+            if compact:
+                await run_recipe(recipe, "compact", settings=settings)(emit)
+                return
+            await run_recipe(
+                recipe,
+                "continue",
+                settings=settings,
+                lookup_model=model_lookup(session.model, services.catalog),
+                mcp=services.mcp,
+                mcp_servers=servers,
+                sandboxes=services.sandboxes,
+            )(emit)
+
+        return loop
+
+    return build
+
+
+def refusal(provider: str, exc: Exception) -> str:
+    """What to tell the user when their run can't get a provider."""
+    label = PROVIDER_LABELS.get(provider, provider)
+    # TS: `match` on classes is a switch over `instanceof` checks.
+    match exc:
+        case MissingApiKeyError():
+            return f"Add your {label} API key in Settings → API keys, then press Continue."
+        case SecretError():
+            return f"Your saved {label} key can't be read any more. Add it again in Settings → API keys."
+        case _:
+            return str(exc)
+
+
+async def fail_visibly(emit: Emit, session: SessionRow, text: str) -> None:
+    """End the run with an assistant error message, saved like any reply, so the chat says why it stopped."""
+    message = AssistantMessage(provider=session.provider, model=session.model, stop_reason="error", error_message=text)
+    await emit(AgentStartEvent())
+    await emit(MessageStartEvent(message=message))
+    await emit(MessageEndEvent(message=message))
+    await emit(AgentEndEvent(reason="error", new_messages=[message]))
+
+
+def cloudwatch(record: dict[str, object]) -> None:
+    """Write one metric record to stdout, where the container's log driver sends it to CloudWatch Logs."""
+    sys.stdout.write(json.dumps(record) + "\n")
+    sys.stdout.flush()
+
+
+def metric_record(stats: QueueStats, in_flight: int, slots: int) -> dict[str, object]:
+    """One CloudWatch Embedded Metric Format record: CloudWatch turns its fields into metrics (ADR-037 §10)."""
+    return {
+        "_aws": {
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [
+                {
+                    "Namespace": METRICS_NAMESPACE,
+                    "Dimensions": [["Service"]],
+                    "Metrics": [
+                        {"Name": "QueuedRuns", "Unit": "Count"},
+                        {"Name": "OldestQueuedSeconds", "Unit": "Seconds"},
+                        {"Name": "RunsInFlight", "Unit": "Count"},
+                        {"Name": "WorkerSlots", "Unit": "Count"},
+                    ],
+                }
+            ],
+        },
+        "Service": "worker",
+        "QueuedRuns": stats.queued,
+        "OldestQueuedSeconds": round(stats.oldest_seconds, 1),
+        "RunsInFlight": in_flight,
+        "WorkerSlots": slots,
+    }
+
+
+class Worker:
+    """Takes queued runs while it has a free slot and starts them; the run manager drives and drains them."""
+
+    def __init__(
+        self,
+        runs: RunManager,
+        build: BuildLoop,
+        *,
+        concurrency: int = 8,
+        poll_seconds: float = 2.0,
+        metrics_seconds: float = 60.0,
+        metrics: MetricSink | None = None,
+    ) -> None:
+        self.runs = runs
+        self.build = build
+        self.concurrency = concurrency
+        self.poll_seconds = poll_seconds
+        self.metrics_seconds = metrics_seconds
+        self.metrics = metrics
+        self.stopping = asyncio.Event()
+        self.tasks: list[asyncio.Task[None]] = []
+
+    @classmethod
+    def from_services(cls, services: Services) -> "Worker":
+        """A worker with the production recipe and the settings' slots, timings and metrics."""
+        settings = services.settings
+        return cls(
+            services.runs,
+            recipe_builder(services),
+            concurrency=settings.worker_concurrency,
+            poll_seconds=settings.worker_poll_seconds,
+            metrics_seconds=settings.worker_metrics_seconds,
+            metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
+        )
+
+    def open(self) -> None:
+        """Start taking runs, and reporting the queue if it has somewhere to report to."""
+        self.tasks = [asyncio.create_task(self.serve(), name="worker:take")]
+        if self.metrics is not None:
+            self.tasks.append(asyncio.create_task(self.report(self.metrics), name="worker:metrics"))
+
+    async def close(self) -> None:
+        """Stop taking runs; the ones it drives go on, for the run manager's shutdown to drain (ADR-030 §3)."""
+        self.stopping.set()
+        serve, *reporting = self.tasks
+        for task in reporting:
+            task.cancel()
+        # Not cancelled: a take in progress finishes and starts its run, so no taken run is left undriven.
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        if not serve.cancelled() and (failed := serve.exception()):
+            log.error("The worker's take loop failed", exc_info=failed)
+
+    async def serve(self) -> None:
+        """Take and start runs until closed: at most `concurrency` at once, oldest queued first."""
+        while not self.stopping.is_set():
+            try:
+                if len(self.runs.runs) >= self.concurrency:
+                    await self.until(self.slot_freed())
+                    continue
+                run = await self.runs.take()
+                if run is None:
+                    await self.until(self.runs.log.wait_for_ring(self.poll_seconds))
+                    continue
+                log.info("Took run %s of session %s", run.run_id, run.session_id)
+                self.runs.start(run, self.build(run))
+            except Exception:
+                # The database or Redis blinked: try again shortly rather than stop taking runs for good.
+                log.exception("Taking a queued run failed")
+                await self.until(asyncio.sleep(1))
+
+    async def until(self, waiting: Awaitable[object]) -> None:
+        """Wait for `waiting`, or until the worker is closed, whichever comes first."""
+        wait = asyncio.ensure_future(waiting)
+        stop = asyncio.ensure_future(self.stopping.wait())
+        try:
+            await asyncio.wait({wait, stop}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (wait, stop):
+                task.cancel()
+            # Errors of the wait (a Redis blip) are logged by the caller's next round, not raised here.
+            await asyncio.gather(wait, stop, return_exceptions=True)
+
+    async def slot_freed(self) -> None:
+        """Wait until one of this worker's runs ends, or `poll_seconds`, whichever comes first."""
+        running = [asyncio.ensure_future(run.done.wait()) for run in self.runs.runs.values()]
+        try:
+            await asyncio.wait(running, timeout=self.poll_seconds, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in running:
+                wait.cancel()
+
+    async def report(self, sink: MetricSink) -> None:
+        """Every `metrics_seconds`, report the queue and this worker's load for autoscaling."""
+        while True:
+            try:
+                stats = await self.runs.queue_stats()
+                sink(metric_record(stats, len(self.runs.runs), self.concurrency))
+            except Exception:
+                log.exception("Reporting the queue depth failed")
+            await asyncio.sleep(self.metrics_seconds)
+
+
+async def run_worker() -> None:
+    """The worker process: take runs until `SIGTERM`/`SIGINT`, then drain like the API (ADR-030 §3)."""
+    settings = get_settings()
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop.set)
+    # TS: `async with` here is like `await using`: leaving it lets runs finish for the grace period, then closes all.
+    async with open_services(settings) as services:
+        worker = Worker.from_services(services)
+        worker.open()
+        log.info("Worker %s taking runs, %d at a time", services.runs.owner, worker.concurrency)
+        await stop.wait()
+        log.info("Stopping: no new runs; letting %d run(s) finish", len(services.runs.runs))
+        await worker.close()
+
+
+def main() -> None:
+    """`agentspace-worker`: the worker service's command."""
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    asyncio.run(run_worker())
+
+
+# TS: like `if (import.meta.main)`: runs only when started as `python -m agentspace.worker`.
+if __name__ == "__main__":
+    main()

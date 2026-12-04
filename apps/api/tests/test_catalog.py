@@ -1,17 +1,15 @@
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 
 from agentspace.ai.catalog import CACHE_SECONDS, CatalogError, OpenRouterCatalog
 from agentspace.ai.provider import Price
 from agentspace.ai.providers.fake import FakeProvider, text_reply
-from agentspace.api.deps import get_catalog, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 
@@ -89,7 +87,7 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     settings = Settings(_env_file=None, data_dir=tmp_path, default_model="zeta/tools", favorite_models=["zeta/tools"])
     app = create_app(settings)
     catalog = catalog_with(lambda request: httpx.Response(200, json=OPENROUTER_MODELS))
-    app.dependency_overrides[get_catalog] = lambda: catalog
+    use_fakes(app, catalog=catalog)
     with TestClient(app) as client:
         yield client
 
@@ -102,10 +100,7 @@ def test_models_route_returns_catalog_default_and_favorites(client: TestClient) 
 
 
 def test_models_route_is_502_when_openrouter_is_down(client: TestClient) -> None:
-    # TS: cast() is `as FastAPI`: TestClient types `app` as any ASGI app, ours is a FastAPI one.
-    cast(FastAPI, client.app).dependency_overrides[get_catalog] = lambda: catalog_with(
-        lambda request: httpx.Response(503)
-    )
+    use_fakes(client, catalog=catalog_with(lambda request: httpx.Response(503)))
     assert client.get("/models").status_code == 502
 
 
@@ -119,7 +114,7 @@ async def test_price_is_set_only_when_both_sides_are_known() -> None:
 
 def test_a_run_sends_its_models_catalog_price_with_the_request(client: TestClient) -> None:
     fake = FakeProvider([text_reply("hi")])
-    cast(FastAPI, client.app).dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(client, provider=fake)
     session_id = client.post("/sessions", json={"model": "zeta/tools"}).json()["id"]
     assert client.post(f"/sessions/{session_id}/messages", json={"content": "hello"}).status_code == 200
     assert fake.contexts[0].price == Price(input=3, output=15)

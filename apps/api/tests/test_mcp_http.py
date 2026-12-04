@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 from pg import db_rows
 from test_egress import FakeDns
@@ -16,7 +17,6 @@ from test_sandboxes import FakeSandboxes
 
 from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import get_sandboxes, provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.mcp.client import McpError
@@ -250,7 +250,7 @@ def remote() -> FakeRemoteServer:
 def client(tmp_path: Path, fake: FakeProvider, remote: FakeRemoteServer) -> Iterator[TestClient]:
     """The API with MCP on, its remote servers reached through the fake network and fake DNS."""
     app = create_app(Settings(_env_file=None, data_dir=tmp_path, enable_mcp=True, mcp_admin_token=ADMIN_TOKEN))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     with TestClient(app, headers={"X-MCP-Admin-Token": ADMIN_TOKEN}) as client:
         dns = FakeDns({**public_dns().answers, "internal.example.com": [["169.254.169.254"]]})
         app.state.mcp.make_http_transport = lambda: GuardedTransport(httpx.MockTransport(remote), resolve=dns)
@@ -351,7 +351,7 @@ def test_with_sandboxes_a_remote_server_is_tested_from_our_server_and_no_sandbox
         _env_file=None, data_dir=tmp_path, workspace_backend="daytona", daytona_api_key="test"
     )
     app = create_app(settings)
-    app.dependency_overrides[get_sandboxes] = lambda: vendor
+    use_fakes(app, sandboxes=vendor)
     with TestClient(app) as client:
         app.state.mcp.make_http_transport = lambda: GuardedTransport(httpx.MockTransport(remote), public_dns())
         server = client.post("/mcp-servers", json=remote_body()).json()

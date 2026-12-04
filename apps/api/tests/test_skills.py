@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from fakes import use_fakes
 from fastapi.testclient import TestClient
 
 from agentspace.agent.prompt import build_system_prompt
@@ -8,7 +9,6 @@ from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import ToolCall, joined_text
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
-from agentspace.api.deps import provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.tools import TOOL_SETS, build_tools
@@ -134,7 +134,7 @@ def test_a_run_lists_skills_and_the_model_reads_one(tmp_path: Path) -> None:
     location = make_skill(tmp_path / "skills" / "pdf-tools", "description: Read PDFs.", body="Use pdftotext.\n")
     fake = FakeProvider([])
     app = create_app(Settings(_env_file=None, data_dir=tmp_path))
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: fake
+    use_fakes(app, provider=fake)
     with TestClient(app) as client:
         session_id = client.post("/sessions", json={}).json()["id"]
         fake.replies = [

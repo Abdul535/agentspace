@@ -67,7 +67,7 @@ After A the app can be public, on one Fargate task, with `bash` and stdio MCP
     (`session/models.py`) as `JSONB`, timezones on `UTCDateTime`, string lengths,
     and the SQLite-only PRAGMAs in `session/db.py` staying behind their dialect
     check.
-27. [ ] **Login and API auth (ADR).** A hosted provider (Clerk, Cognito or
+27. [x] **Login and API auth (ADR-024; built, PR #25).** A hosted provider (Clerk, Cognito or
     Supabase Auth, chosen in the ADR) handles sign-up and sign-in. The web app
     sends its token, and a FastAPI dependency checks the JWT on every route
     except health. Add a Host/Origin allowlist and CORS. Designed sign-in,
@@ -81,7 +81,7 @@ After A the app can be public, on one Fargate task, with `bash` and stdio MCP
     spend cap from the cost we already store (ADR-019), and request rate limits.
     Decide: our OpenRouter key with caps, or users bring their own key, or both.
     The UI says when and why a limit was hit and when it resets.
-58. [ ] **First deploy (ADR).** One Dockerfile for the API (uv, Python 3.13).
+58. [x] **First deploy (ADR-030, ADR-031; built, PRs #34 and #38).** One Dockerfile for the API (uv, Python 3.13).
     Fargate service with **desired count 1**, RDS Postgres, ALB with a raised
     idle timeout for SSE, secrets from Secrets Manager. Migrations run as a
     one-off task before the service rolls, and `auto_migrate` is off in
@@ -93,10 +93,11 @@ After A the app can be public, on one Fargate task, with `bash` and stdio MCP
 ### Milestone B — Several API tasks
 After B the API service can run with desired count > 1 and autoscale.
 
-32. [ ] **Event replay without duplicates** (ADR-014). Number each run event;
+32. [x] **Event replay without duplicates** (ADR-014; built, ADR-028, ids now Redis Stream ids per ADR-029:
+    `Last-Event-ID` on `GET …/events`, FastAPI's 15 s `: ping`, tested in `test_runs.py`). Number each run event;
     a reconnect sends `Last-Event-ID` and gets only what it missed. Add a 15 s
     SSE heartbeat (opencode), so the ALB never closes a quiet stream.
-33. [ ] **Runs across several tasks (ADR)** (ADR-014). A `runs` table in
+33. [x] **Runs across several tasks (ADR-029; built, PR #31)** (ADR-014). A `runs` table in
     Postgres holds the "one run per session" claim (a unique constraint on the
     active run), its owner task and a heartbeat. Events go to a Redis Stream per
     session (ElastiCache), so any API task can serve any client's SSE stream,
@@ -124,7 +125,8 @@ per session, and workspace files survive deploys.
 ### Milestone D — Separate workers
 After D, slow agent runs and fast API requests scale separately.
 
-61. [ ] **Worker service (ADR).** The API only accepts requests and serves
+61. [x] **Worker service (ADR-037; change 1 built: queue, worker, `agentspace-worker`; change 2, the AWS
+    worker service and its scaling, to do).** The API only accepts requests and serves
     streams. It puts a run on a queue (Redis or a Postgres `SKIP LOCKED` table,
     chosen in the ADR). Worker tasks take runs, drive the agent loop, and publish
     events to Redis (step 33). Workers scale on queue depth, API tasks on

@@ -27,7 +27,7 @@ class OfflineCatalog(OpenRouterCatalog):
 @pytest.fixture(autouse=True)
 def offline_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every app a test creates gets the offline catalog; tests that need models override `get_catalog`."""
-    monkeypatch.setattr("agentspace.main.OpenRouterCatalog", OfflineCatalog)
+    monkeypatch.setattr("agentspace.services.OpenRouterCatalog", OfflineCatalog)
 
 
 @pytest.fixture(scope="session")

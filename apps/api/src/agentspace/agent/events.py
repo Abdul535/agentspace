@@ -128,6 +128,12 @@ class CompactionEndEvent(BaseModel):
     """Why no summary was saved, if it failed."""
 
 
+class RunQueuedEvent(BaseModel):
+    """The run waits for a free worker (ADR-037); its `agent_start` comes when one takes it."""
+
+    type: Literal["run_queued"] = "run_queued"
+
+
 class WorkspaceStatusEvent(BaseModel):
     """The session's sandbox had to be created or woken (ADR-035): `starting`, then `ready` or `failed`.
 
@@ -155,6 +161,7 @@ type AgentEvent = Annotated[
     | AgentEndEvent
     | CompactionStartEvent
     | CompactionEndEvent
-    | WorkspaceStatusEvent,
+    | WorkspaceStatusEvent
+    | RunQueuedEvent,
     Field(discriminator="type"),
 ]

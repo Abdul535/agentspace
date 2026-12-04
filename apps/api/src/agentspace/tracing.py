@@ -71,6 +71,10 @@ class LangfuseRunTrace(RunTrace):
         self.compaction: Observation | None = None
         self.has_input = False
         self.system_prompt: str | None = None
+        # The API saves a run's prompt when it queues the run (ADR-037), so it is already the transcript's last message.
+        if transcript and isinstance(last := transcript[-1], UserMessage):
+            self.has_input = True
+            self.root.update(input=last.text())
 
     def observe(self, event: AgentEvent) -> None:
         """Record one event; a tracing failure is logged, never raised into the run."""

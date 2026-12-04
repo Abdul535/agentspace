@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "dev:api": "[ -f .worktree.env ] && . ./.worktree.env; bash scripts/db.sh && cd apps/api && uv run fastapi dev --port ${API_PORT:-8000}",
+    "dev:worker": "[ -f .worktree.env ] && . ./.worktree.env; bash scripts/db.sh && cd apps/api && uv run agentspace-worker",
     "dev:web": "[ -f .worktree.env ] && . ./.worktree.env; pnpm --filter web dev",
     "dev:landing": "[ -f .worktree.env ] && . ./.worktree.env; port=${LANDING_PORT:-$(( ${PORT:-3000} + 1 ))}; APP_URL=${APP_URL:-http://localhost:${PORT:-3000}} SITE_URL=${SITE_URL:-http://localhost:$port} pnpm --filter landing dev --port $port",
     "setup:worktree": "bash scripts/worktree-setup.sh",

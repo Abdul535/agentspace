@@ -1,13 +1,14 @@
-"""Runs the server owns (ADR-007), shared by every API server (ADR-029).
+"""Runs the server owns (ADR-007), queued by the API and driven by workers (ADR-029, ADR-037).
 
-The HTTP request that starts a run is only its first watcher: closing it stops the
-listening, not the run. A `runs` row in Postgres says which server drives each
-session's run, and that server checks in every few seconds; a run whose server goes
-silent is marked interrupted by whichever server notices. The driving server writes
-the run's events to the session's Redis Stream (`run_log.py`), so any server can
-stream them, resume a dropped stream from its last id (ADR-028), or rebuild the run
-so far as a `RunSnapshot`. Stop, steer and follow-up requests that land on another
-server reach the driving one through its control Stream.
+The HTTP request that starts a run only queues it and is its first watcher: closing
+it stops the listening, not the run. A `runs` row in Postgres is the run's job: the
+API inserts it `queued`, and a worker (`worker.py`) takes it, turning it `running`
+under its own name. The driving worker checks in every few seconds; a run whose
+worker goes silent is marked interrupted by whichever process notices, never run
+again. The worker writes the run's events to the session's Redis Stream
+(`run_log.py`), so any server can stream them, resume a dropped stream from its last
+id (ADR-028), or rebuild the run so far as a `RunSnapshot`. Stop, steer and follow-up
+requests reach the driving worker through its control Stream, or the queued row.
 
 While a run is going, the user can queue messages (ADR-003 step 14): steering goes
 in after the current turn, follow-ups once the run would otherwise stop.
@@ -29,16 +30,18 @@ from redis.asyncio import Redis
 from sqlalchemy import ColumnElement, func, insert, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
-from sqlmodel import col, delete, select
+from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.events import (
     AgentEndEvent,
     AgentEvent,
+    AgentStartEvent,
     EndReason,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
+    RunQueuedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
@@ -48,7 +51,7 @@ from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingConten
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
 from agentspace.run_log import Control, Entry, RunLog
 from agentspace.session.db import release
-from agentspace.session.models import LOCAL_USER_ID, RunRow, RunStatus, SessionRow, UserRow
+from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.tracing import RunTrace, Tracer
 
@@ -80,6 +83,8 @@ class RunSnapshot(BaseModel):
     """The assistant reply being written right now, as far as it got."""
     pending_tools: list[str] = []
     """Ids of tool calls still executing."""
+    queued: bool = False
+    """The run waits for a free worker (ADR-037); its `agent_start` ends the wait."""
 
 
 # The loop with everything bound except `emit`, which the manager supplies.
@@ -114,6 +119,31 @@ class SessionBusyError(Exception):
     """The session already has a run."""
 
 
+class RunRefusedError(Exception):
+    """The run can't do anything with the transcript as it is (nothing to continue or compact); safe to show."""
+
+
+# Says why a run of this transcript would be pointless, or None to queue it.
+type Refuse = Callable[[list[AgentMessage]], str | None]
+
+
+@dataclass(frozen=True)
+class QueuedRun:
+    """A run the API queued: its id, and the Stream entry its watchers read from."""
+
+    run_id: str
+    start_id: str
+
+
+@dataclass(frozen=True)
+class QueueStats:
+    """How far behind the workers are (ADR-037 §10)."""
+
+    queued: int
+    oldest_seconds: float
+    """How long the oldest queued run has waited; 0 with none."""
+
+
 class TooManyRunsError(Exception):
     """The user already has as many runs going as they may (ADR-026)."""
 
@@ -135,8 +165,10 @@ class ActiveRun:
     """Who owns the session; their runs at once are capped (ADR-026)."""
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     """The run's `runs` row; every entry it writes to the session's Stream carries it."""
-    start_id: str = "0-0"
-    """The Stream entry the run began with; the stream of the request that started it reads from here."""
+    kind: RunKind = "continue"
+    """What the worker runs (ADR-037)."""
+    queued: bool = False
+    """Waiting for a worker: a snapshot folded from the Stream says so until the run's `agent_start`."""
     # TS: `field(default_factory=...)` gives each instance a fresh value; a plain `= []` would be shared.
     streaming: AssistantMessage | None = None
     pending_tools: list[str] = field(default_factory=list)
@@ -186,6 +218,7 @@ class ActiveRun:
             messages=list(self.messages),
             streaming=self.streaming.model_copy(deep=True) if self.streaming else None,
             pending_tools=list(self.pending_tools),
+            queued=self.queued,
         )
 
     def track(self, event: AgentEvent) -> None:
@@ -219,16 +252,22 @@ class ActiveRun:
             case ToolExecutionEndEvent(result=result):
                 with contextlib.suppress(ValueError):
                     self.pending_tools.remove(result.tool_call_id)
+            case RunQueuedEvent():
+                self.queued = True
+            case AgentStartEvent():
+                self.queued = False
             case AgentEndEvent(reason=reason):
                 self.reason = reason
 
 
-# The filter for runs still going.
+# The filter for runs a worker drives.
 RUNNING = col(RunRow.status) == "running"
+# The filter for runs that hold their session's slot: queued or running.
+ACTIVE = col(RunRow.status).in_(("queued", "running"))
 
 
 class RunManager:
-    """Claims, drives and watches runs; at most one per session and `max_per_user` per user, across every server."""
+    """Queues, takes, drives and watches runs; at most one per session and `max_per_user` per user, on every server."""
 
     def __init__(
         self,
@@ -249,7 +288,7 @@ class RunManager:
         self.heartbeat_seconds = heartbeat_seconds
         self.stale_seconds = stale_seconds
         self.owner = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
-        """This server, as its runs' rows name it; new on every start, so a restarted server never inherits runs."""
+        """This process, as the rows of runs it drives name it; new on every start, so a restart inherits no runs."""
         self.runs: dict[str, ActiveRun] = {}
         """The runs this server drives, by session."""
         self.background: list[asyncio.Task[None]] = []
@@ -267,12 +306,12 @@ class RunManager:
         return session_id in self.runs
 
     async def active(self, db: AsyncSession, session_id: str) -> RunRow | None:
-        """The session's running run, on whichever server drives it."""
-        return (await db.exec(select(RunRow).where(col(RunRow.session_id) == session_id, RUNNING))).first()
+        """The session's queued or running run, on whichever worker drives it."""
+        return (await db.exec(select(RunRow).where(col(RunRow.session_id) == session_id, ACTIVE))).first()
 
     async def running_sessions(self, db: AsyncSession, user_id: str) -> set[str]:
-        """Ids of the user's sessions that have a run going."""
-        result = await db.exec(select(RunRow.session_id).where(col(RunRow.user_id) == user_id, RUNNING))
+        """Ids of the user's sessions that have a run queued or going."""
+        result = await db.exec(select(RunRow.session_id).where(col(RunRow.user_id) == user_id, ACTIVE))
         return set(result.all())
 
     async def sweep(self, db: AsyncSession, *where: ColumnElement[bool], status: RunStatus = "interrupted") -> bool:
@@ -297,70 +336,115 @@ class RunManager:
             await self.log.end(session_id, run_id, AgentEndEvent(reason=reason, new_messages=[]))
         return bool(swept)
 
-    async def claim(self, session_id: str, load_history: LoadMessages, user_id: str = LOCAL_USER_ID) -> ActiveRun:
-        """Take the session's run slot and load its history.
+    async def enqueue(
+        self,
+        session: SessionRow,
+        store: SessionStore,
+        kind: RunKind,
+        *,
+        prompt: UserMessage | None = None,
+        refuse: Refuse | None = None,
+    ) -> QueuedRun:
+        """Queue a run of the session for a worker, saving `prompt` first; one transaction (ADR-037 §3).
 
-        Raises `SessionBusyError` if the slot is taken, `TooManyRunsError` if the user is at their cap.
+        Raises `SessionBusyError` if the session has a run, `TooManyRunsError` if the user is at their cap,
+        and `RunRefusedError` if `refuse` finds nothing for the run to do. Nothing is queued or saved then.
         """
         run_id = uuid.uuid4().hex
+        user_id = session.user_id
         # TS: `async with` opens the DB session and closes it when the block ends, like `await using`.
         async with self.db_factory() as db:
-            # A dead server's run must not block this prompt, or count against the cap, any longer than it has to.
-            await self.sweep(db, or_(col(RunRow.session_id) == session_id, col(RunRow.user_id) == user_id))
+            # A dead worker's run must not block this prompt, or count against the cap, any longer than it has to.
+            await self.sweep(db, or_(col(RunRow.session_id) == session.id, col(RunRow.user_id) == user_id))
             # Lines up this user's claims on every server, so two prompts can't both take the last slot.
             await db.exec(select(UserRow).where(col(UserRow.id) == user_id).with_for_update())
-            if await self.active(db, session_id) is not None:
-                raise SessionBusyError(session_id)
+            if await self.active(db, session.id) is not None:
+                raise SessionBusyError(session.id)
             if self.max_per_user is not None:
                 mine = (
                     await db.exec(
-                        select(func.count()).select_from(RunRow).where(col(RunRow.user_id) == user_id, RUNNING)
+                        select(func.count()).select_from(RunRow).where(col(RunRow.user_id) == user_id, ACTIVE)
                     )
                 ).one()
                 if mine >= self.max_per_user:
                     raise TooManyRunsError(self.max_per_user)
             try:
+                # Not committed yet, so no worker can take it, but its index entry already holds the session's slot.
                 await db.exec(
                     insert(RunRow).values(
                         id=run_id,
-                        session_id=session_id,
+                        session_id=session.id,
                         user_id=user_id,
-                        status="running",
-                        owner=self.owner,
+                        status="queued",
+                        kind=kind,
                         heartbeat_at=func.now(),
-                        started_at=func.now(),
+                        queued_at=func.now(),
                     )
                 )
-                await db.commit()
             except IntegrityError as exc:
-                # The unique index on running rows: a claim we couldn't see yet got there first.
-                raise SessionBusyError(session_id) from exc
-        try:
-            # No other run can append now, so this is the full transcript.
-            history = await load_history()
-            run = ActiveRun(
-                session_id=session_id, messages=list(history), history_size=len(history), user_id=user_id, run_id=run_id
+                # The unique index on active rows: a claim we couldn't see yet got there first.
+                raise SessionBusyError(session.id) from exc
+            # No other run can append now, so this is the full transcript, and it stays so until we commit.
+            history = await store.messages(session.id)
+            if refuse is not None and (reason := refuse(history)):
+                raise RunRefusedError(reason)
+            # Written before the commit: once committed, a worker may append, and `begin` clears the Stream.
+            start_id = await self.log.begin(session.id, run_id, len(history))
+            if prompt is not None:
+                await store.append(session, prompt)
+                await self.log.append(session.id, run_id, MessageStartEvent(message=prompt))
+                await self.log.append(session.id, run_id, MessageEndEvent(message=prompt), saved=len(history) + 1)
+            await self.log.append(session.id, run_id, RunQueuedEvent())
+            await db.commit()
+        await self.log.ring()
+        return QueuedRun(run_id=run_id, start_id=start_id)
+
+    async def take(self) -> ActiveRun | None:
+        """Take the oldest queued run for this process to drive, with its transcript; None if the queue is empty.
+
+        `SKIP LOCKED` hands each queued row to one taker only, so two workers never drive the same run.
+        """
+        oldest = (
+            select(RunRow.id)
+            .where(col(RunRow.status) == "queued")
+            .order_by(col(RunRow.queued_at), col(RunRow.id))
+            .limit(1)
+            .with_for_update(skip_locked=True)
+            .scalar_subquery()
+        )
+        async with self.db_factory() as db:
+            result = await db.exec(
+                update(RunRow)
+                # The status again, so even a row the subquery saw a moment too early can't be taken twice.
+                .where(col(RunRow.id) == oldest, col(RunRow.status) == "queued")
+                .values(status="running", owner=self.owner, heartbeat_at=func.now(), started_at=func.now())
+                .returning(col(RunRow.id), col(RunRow.session_id), col(RunRow.user_id), col(RunRow.kind))
             )
-            run.start_id = await self.log.begin(session_id, run_id, len(history))
-        except BaseException:
-            await self.forget(run_id)
-            raise
-        self.runs[session_id] = run
+            taken = result.first()
+            await db.commit()
+            if taken is None:
+                return None
+            run_id, session_id, user_id, kind = taken
+            run = ActiveRun(
+                session_id=session_id, messages=[], history_size=0, user_id=user_id, run_id=run_id, kind=kind
+            )
+            # Registered before anything can fail, so a failure below ends it like any run of ours.
+            self.runs[session_id] = run
+            try:
+                history = await SessionStore(db, user_id).messages(session_id)
+            except BaseException:
+                await self.fail(run)
+                raise
+        run.messages = list(history)
+        run.history_size = len(history)
         return run
 
-    async def forget(self, run_id: str) -> None:
-        """Delete the row of a run that never started."""
-        async with self.db_factory() as db:
-            await db.exec(delete(RunRow).where(col(RunRow.id) == run_id))
-            await db.commit()
-
-    async def release(self, run: ActiveRun) -> None:
-        """Give back a claimed slot whose run never started."""
-        if run.task is None and self.runs.get(run.session_id) is run:
-            del self.runs[run.session_id]
-            await self.forget(run.run_id)
-            # Someone may already be watching it; end their stream.
-            await self.log.end(run.session_id, run.run_id)
+    async def fail(self, run: ActiveRun) -> None:
+        """End a taken run that never started (its transcript or its loop couldn't be built) as an error."""
+        task: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        task.set_exception(RuntimeError(f"Run {run.run_id} couldn't start."))
+        # TS: like handing `finish` a promise that already rejected; it records the run as failed.
+        await self.finish(run, task)
 
     def start(self, run: ActiveRun, loop: LoopFn) -> None:
         """Start the claimed run in the background; its events go to the session's Stream from `run.start_id` on."""
@@ -400,14 +484,14 @@ class RunManager:
 
             await loop(emit)
 
-    def finished(self, run: ActiveRun, task: asyncio.Task[None]) -> None:
+    def finished(self, run: ActiveRun, task: asyncio.Future[None]) -> None:
         """The run's task is done: record that in the background (a done-callback can't await)."""
         closing = asyncio.create_task(self.finish(run, task), name=f"run-end:{run.session_id}")
         # Kept until done: the event loop only holds weak references to tasks.
         self.finishing.add(closing)
         closing.add_done_callback(self.finishing.discard)
 
-    async def finish(self, run: ActiveRun, task: asyncio.Task[None]) -> None:
+    async def finish(self, run: ActiveRun, task: asyncio.Future[None]) -> None:
         """End the run's row, then its Stream (with a closing `agent_end` if the loop didn't send one)."""
         # A run that ended early (max_turns, error, abort) leaves queued messages unsent; the client still has them.
         run.accepting = False
@@ -477,24 +561,49 @@ class RunManager:
         async def alive() -> bool:
             """Whether the run's row still says it is going."""
             async with self.db_factory() as db:
-                return (await db.exec(select(RunRow.id).where(col(RunRow.id) == run_id, RUNNING))).first() is not None
+                return (await db.exec(select(RunRow.id).where(col(RunRow.id) == run_id, ACTIVE))).first() is not None
 
         return self.log.follow(session_id, run_id, after, alive)
 
-    async def send(self, session_id: str, kind: QueueKind, content: str) -> bool:
-        """Queue a message on the session's run, on whichever server drives it; False if nothing is running.
+    async def send(self, session: SessionRow, store: SessionStore, kind: QueueKind, content: str) -> bool:
+        """Queue a message on the session's run, on whichever worker drives it; False if nothing is running.
 
         A run that has already made its last poll drops it; the client gets it back when the run ends.
+        A run still waiting for a worker gets it in its transcript: its first turn reads it either way.
         """
         # TS: `:=` assigns inside the condition, like `if ((run = this.runs.get(id)) != null)`.
-        if (run := self.runs.get(session_id)) is not None:
+        if (run := self.runs.get(session.id)) is not None:
             run.queue(kind, UserMessage(content=content))
             return True
         async with self.db_factory() as db:
-            row = await self.active(db, session_id)
-            if row is None or await self.sweep(db, col(RunRow.id) == row.id):
+            row = await self.active(db, session.id)
+            if row is None:
+                return False
+            if row.status == "queued" and await self.add_to_queued(db, row.id, session, store, content):
+                return True
+            # Taken since we looked (or long running): the owner reads its control Stream.
+            row = await self.active(db, session.id)
+            if row is None or row.owner is None or await self.sweep(db, col(RunRow.id) == row.id):
                 return False
         await self.log.send(row.owner, row.id, kind, content)
+        return True
+
+    async def add_to_queued(
+        self, db: AsyncSession, run_id: str, session: SessionRow, store: SessionStore, content: str
+    ) -> bool:
+        """Save a user message for a queued run to read in its first turn; False if a worker has taken it."""
+        # The row lock keeps workers off it (their take skips locked rows) until the message is saved and streamed.
+        locked = await db.exec(
+            select(RunRow.id).where(col(RunRow.id) == run_id, col(RunRow.status) == "queued").with_for_update()
+        )
+        if locked.first() is None:
+            await db.rollback()
+            return False
+        message = UserMessage(content=content)
+        saved = await store.append(session, message)
+        await self.log.append(session.id, run_id, MessageStartEvent(message=message))
+        await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved.seq + 1)
+        await db.commit()
         return True
 
     async def abort(self, session_id: str) -> Literal["stopped", "stopping"] | None:
@@ -515,6 +624,12 @@ class RunManager:
             row = await self.active(db, session_id)
             if row is None:
                 return None
+            if row.status == "queued" and await self.abort_queued(db, row):
+                return "stopped"
+            # Taken since we looked: stop it where it runs.
+            row = await self.active(db, session_id)
+            if row is None or row.owner is None:
+                return None
             # Its server is gone: nobody would read the request, so end the run here, as the user asked.
             if await self.sweep(db, col(RunRow.id) == row.id, status="aborted"):
                 return "stopped"
@@ -527,6 +642,34 @@ class RunManager:
         except TimeoutError:
             return "stopping"
         return "stopped"
+
+    async def abort_queued(self, db: AsyncSession, row: RunRow) -> bool:
+        """End a run no worker has taken yet, as the user asked; False if one took it meanwhile."""
+        # A worker taking it at this moment holds its row lock: this waits, then matches nothing.
+        result = await db.exec(
+            update(RunRow)
+            .where(col(RunRow.id) == row.id, col(RunRow.status) == "queued")
+            .values(status="aborted", ended_at=func.now())
+            .returning(col(RunRow.id))
+        )
+        stopped = result.first() is not None
+        await db.commit()
+        if stopped:
+            await self.log.end(row.session_id, row.id, AgentEndEvent(reason="aborted", new_messages=[]))
+        return stopped
+
+    async def queue_stats(self) -> QueueStats:
+        """How many runs wait for a worker, and how long the oldest has waited (ADR-037 §10)."""
+        async with self.db_factory() as db:
+            count, oldest = (
+                await db.exec(
+                    select(
+                        func.count(),
+                        func.coalesce(func.extract("epoch", func.now() - func.min(col(RunRow.queued_at))), 0),
+                    ).where(col(RunRow.status) == "queued")
+                )
+            ).one()
+        return QueueStats(queued=count, oldest_seconds=float(oldest))
 
     async def keep_alive(self) -> None:
         """Every `heartbeat_seconds`: check in for this server's runs, and end runs whose server went silent."""

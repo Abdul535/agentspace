@@ -16,20 +16,22 @@ import pg
 import pytest
 import redis
 from anyio.from_thread import BlockingPortal
+from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import agentspace.run_log
-from agentspace.agent.events import AgentEndEvent, MessageEndEvent, MessageStartEvent, TurnStartEvent
+from agentspace.agent.events import AgentEndEvent, MessageEndEvent, MessageStartEvent, RunQueuedEvent, TurnStartEvent
 from agentspace.agent.loop import Emit
 from agentspace.agent.messages import AgentMessage
 from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage
 from agentspace.ai.provider import AssistantEvent, Context, DoneEvent, StartEvent, TextDeltaEvent
-from agentspace.api.deps import provider_lookup
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.run_log import ENTRY_ID, Entry, RunLog
 from agentspace.runs import ActiveRun, MessageQueue, RunManager
+from agentspace.session.models import SessionRow
+from agentspace.session.store import SessionStore
 
 
 class GatedProvider:
@@ -60,7 +62,7 @@ def provider() -> GatedProvider:
 def make_client(tmp_path: Path, provider: GatedProvider, **settings: object) -> TestClient:
     """An API server on this test's database and Redis; two of them share every run."""
     app = create_app(Settings(_env_file=None, data_dir=tmp_path, **settings))  # ty: ignore[invalid-argument-type]
-    app.dependency_overrides[provider_lookup] = lambda: lambda name: provider
+    use_fakes(app, provider=provider)
     return TestClient(app)
 
 
@@ -68,6 +70,24 @@ def make_client(tmp_path: Path, provider: GatedProvider, **settings: object) -> 
 def client(tmp_path: Path, provider: GatedProvider) -> Iterator[TestClient]:
     with make_client(tmp_path, provider) as client:
         yield client
+
+
+@pytest.fixture
+def bare(tmp_path: Path, provider: GatedProvider) -> Iterator[TestClient]:
+    """An API server with no worker inside: queued runs wait until the test takes them."""
+    with make_client(tmp_path, provider, embedded_worker=False) as client:
+        yield client
+
+
+async def queue_and_take(runs: RunManager, session_id: str) -> tuple[ActiveRun, str]:
+    """Queue a run of the session and take it as a worker would, minus the recipe; and where its stream starts."""
+    async with runs.db_factory() as db:
+        session = await db.get(SessionRow, session_id)
+        assert session is not None
+        queued = await runs.enqueue(session, SessionStore(db, session.user_id), "continue")
+    active = await runs.take()
+    assert active is not None and active.run_id == queued.run_id
+    return active, queued.start_id
 
 
 @pytest.fixture
@@ -179,7 +199,14 @@ def test_a_late_client_gets_a_snapshot_with_the_partial_reply_then_live_events(
 def test_watching_an_idle_session_returns_one_snapshot_of_the_transcript(client: TestClient) -> None:
     session_id = client.post("/sessions", json={}).json()["id"]
     events = sse_events(client.get(f"/sessions/{session_id}/events").text)
-    empty = {"type": "run_snapshot", "running": False, "messages": [], "streaming": None, "pending_tools": []}
+    empty = {
+        "type": "run_snapshot",
+        "running": False,
+        "messages": [],
+        "streaming": None,
+        "pending_tools": [],
+        "queued": False,
+    }
     assert events == [empty]
 
 
@@ -196,21 +223,20 @@ def test_abort_stops_the_run_keeps_finished_messages_and_frees_the_slot(
 
     end = sse_events(post["result"].text)[-1]
     assert end["type"] == "agent_end" and end["reason"] == "aborted"
-    assert [(m["role"], m["content"]) for m in end["new_messages"]] == [("user", "hi")]
+    # The prompt was saved when the run was queued (ADR-037), so the run itself added nothing.
+    assert end["new_messages"] == []
     detail = client.get(f"/sessions/{session_id}").json()
     assert [m["role"] for m in detail["messages"]] == ["user"] and detail["running"] is False
     assert run_statuses(session_id) == ["aborted"]
 
 
-def test_closing_a_stream_does_not_stop_the_run(client: TestClient) -> None:
+def test_closing_a_stream_does_not_stop_the_run(bare: TestClient) -> None:
+    client = bare
     session_id = client.post("/sessions", json={}).json()["id"]
     runs = runs_of(client)
 
     async def scenario() -> None:
-        async def no_history() -> list[AgentMessage]:
-            return []
-
-        active = await runs.claim(session_id, no_history)
+        active, start_id = await queue_and_take(runs, session_id)
         gate = asyncio.Event()
         prompt = UserMessage(content="hi")
         reply = AssistantMessage(provider="test", model="test", content=[TextContent(text="Hi.")])
@@ -224,7 +250,9 @@ def test_closing_a_stream_does_not_stop_the_run(client: TestClient) -> None:
             await emit(AgentEndEvent(reason="done", new_messages=[prompt, reply]))
 
         runs.start(active, loop)
-        events = runs.follow(session_id, active.run_id, active.start_id)
+        events = runs.follow(session_id, active.run_id, start_id)
+        # Queued first: the run's opening entry says so until the worker takes it.
+        assert (await anext(events)).event == RunQueuedEvent()
         first = await anext(events)
         assert first.event is not None and first.event.type == "message_start"
         await events.aclose()  # the client went away
@@ -237,27 +265,25 @@ def test_closing_a_stream_does_not_stop_the_run(client: TestClient) -> None:
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
 
 
-def test_a_crashed_loop_ends_its_streams_with_an_error_and_frees_the_slot(client: TestClient) -> None:
+def test_a_crashed_loop_ends_its_streams_with_an_error_and_frees_the_slot(bare: TestClient) -> None:
+    client = bare
     session_id = client.post("/sessions", json={}).json()["id"]
     runs = runs_of(client)
 
     async def scenario() -> list:
-        async def no_history() -> list[AgentMessage]:
-            return []
-
-        active = await runs.claim(session_id, no_history)
+        active, start_id = await queue_and_take(runs, session_id)
 
         async def loop(emit: Emit) -> None:
             await emit(TurnStartEvent(turn=1))
             raise RuntimeError("boom")
 
         runs.start(active, loop)
-        events = [entry.event async for entry in runs.follow(session_id, active.run_id, active.start_id)]
+        events = [entry.event async for entry in runs.follow(session_id, active.run_id, start_id)]
         await active.done.wait()
         return events
 
     events = portal(client).call(scenario)
-    assert [e.type for e in events] == ["turn_start", "agent_end"] and events[-1].reason == "error"
+    assert [e.type for e in events] == ["run_queued", "turn_start", "agent_end"] and events[-1].reason == "error"
     assert not runs.owns(session_id)
     assert run_statuses(session_id) == ["error"]
 
@@ -433,23 +459,21 @@ def test_an_id_resumes_only_while_its_entry_is_kept(client: TestClient) -> None:
 
 
 def test_a_stream_ends_when_its_run_ended_without_telling_redis(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    client = bare
     monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)  # reads give up quickly, so `alive` is asked soon
     session_id = client.post("/sessions", json={}).json()["id"]
     runs = runs_of(client)
 
-    async def no_history() -> list[AgentMessage]:
-        return []
-
-    active = portal(client).call(runs.claim, session_id, no_history)
+    active, start_id = portal(client).call(queue_and_take, runs, session_id)
     # Its row ended, but no end marker reached the Stream (as if Redis lost it in a failover).
     pg.db_rows("UPDATE runs SET status = 'done' WHERE id = $1", active.run_id)
 
     async def watch() -> list[Entry]:
-        return [entry async for entry in runs.follow(session_id, active.run_id, active.start_id)]
+        return [entry async for entry in runs.follow(session_id, active.run_id, start_id)]
 
-    assert portal(client).call(watch) == []
+    assert [entry.event for entry in portal(client).call(watch)] == [RunQueuedEvent()]
 
 
 def test_redis_waits_longer_than_a_blocking_read(client: TestClient) -> None:
