@@ -125,8 +125,8 @@ per session, and workspace files survive deploys.
 ### Milestone D — Separate workers
 After D, slow agent runs and fast API requests scale separately.
 
-61. [x] **Worker service (ADR-037; change 1 built: queue, worker, `agentspace-worker`; change 2, the AWS
-    worker service and its scaling, to do).** The API only accepts requests and serves
+61. [x] **Worker service (ADR-037; change 1 built: queue, worker, `agentspace-worker`; change 2 built: the AWS
+    worker service, its scaling, and scale-in protection for busy workers, ADR-038).** The API only accepts requests and serves
     streams. It puts a run on a queue (Redis or a Postgres `SKIP LOCKED` table,
     chosen in the ADR). Worker tasks take runs, drive the agent loop, and publish
     events to Redis (step 33). Workers scale on queue depth, API tasks on

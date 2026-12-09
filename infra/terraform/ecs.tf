@@ -63,6 +63,27 @@ resource "aws_ecs_cluster" "this" {
   name = "agentspace"
 }
 
+locals {
+  # SIGKILL comes 120 s after SIGTERM (Fargate's most): 100 s of grace for runs, then 15 s for the last saves
+  # (ADR-030 §3). The API and the worker drain the same way.
+  stop_timeout = 120
+
+  # The settings the API and the worker share: they are the same code with another command (ADR-037).
+  app_environment = concat(
+    [
+      { name = "AGENTSPACE_SUPABASE_URL", value = var.supabase_url },
+      { name = "AGENTSPACE_AUTO_MIGRATE", value = "false" },
+      { name = "AGENTSPACE_SHUTDOWN_GRACE_SECONDS", value = "100" },
+    ],
+    # Each session's files and commands in its own Daytona sandbox, named apart from dev ones (ADR-035).
+    var.sandboxes_enabled ? [
+      { name = "AGENTSPACE_WORKSPACE_BACKEND", value = "daytona" },
+      { name = "AGENTSPACE_SANDBOX_PREFIX", value = "agentspace-prod" },
+    ] : [],
+  )
+  app_secrets = [for name, arn in local.secret_arns : { name = name, valueFrom = arn }]
+}
+
 # The settings recipe. `deploy.sh` registers a copy with the new image on every deploy, so a change here goes live
 # on the next deploy. Until the first deploy it points at a tag that doesn't exist, which is why the service starts
 # with 0 tasks.
@@ -85,23 +106,12 @@ resource "aws_ecs_task_definition" "api" {
     image        = "${aws_ecr_repository.api.repository_url}:not-deployed-yet"
     essential    = true
     portMappings = [{ containerPort = 8000, protocol = "tcp" }]
-    # SIGKILL comes 120 s after SIGTERM: 100 s of grace for runs, then 15 s for the last saves (ADR-030 §3).
-    stopTimeout = 120
-    environment = concat(
-      [
-        { name = "AGENTSPACE_SUPABASE_URL", value = var.supabase_url },
-        { name = "AGENTSPACE_AUTO_MIGRATE", value = "false" },
-        { name = "AGENTSPACE_SHUTDOWN_GRACE_SECONDS", value = "100" },
-        # The API's in-process worker logs the run queue's depth as CloudWatch metrics (ADR-037 §10).
-        { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
-      ],
-      # Each session's files and commands in its own Daytona sandbox, named apart from dev ones (ADR-035).
-      var.sandboxes_enabled ? [
-        { name = "AGENTSPACE_WORKSPACE_BACKEND", value = "daytona" },
-        { name = "AGENTSPACE_SANDBOX_PREFIX", value = "agentspace-prod" },
-      ] : [],
-    )
-    secrets = [for name, arn in local.secret_arns : { name = name, valueFrom = arn }]
+    stopTimeout  = local.stop_timeout
+    environment = concat(local.app_environment, [
+      # Runs are taken by the worker service (workers.tf), so the API only queues them and serves streams.
+      { name = "AGENTSPACE_EMBEDDED_WORKER", value = "false" },
+    ])
+    secrets = local.app_secrets
     logConfiguration = {
       logDriver = "awslogs"
       options = {

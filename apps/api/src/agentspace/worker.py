@@ -25,6 +25,7 @@ from agentspace.api.mcp_servers import enabled_server_configs
 from agentspace.config import get_settings
 from agentspace.encryption import SecretError
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
+from agentspace.scale_in import ScaleInGuard, from_environment
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
@@ -38,6 +39,9 @@ type BuildLoop = Callable[[ActiveRun], LoopFn]
 type MetricSink = Callable[[dict[str, object]], None]
 
 METRICS_NAMESPACE = "agentspace"
+
+# How often an idle worker lifts its scale-in protection, and a busy one checks it is due for renewal.
+GUARD_SECONDS = 15.0
 
 
 def recipe_builder(services: Services) -> BuildLoop:
@@ -152,6 +156,7 @@ class Worker:
         poll_seconds: float = 2.0,
         metrics_seconds: float = 60.0,
         metrics: MetricSink | None = None,
+        guard: ScaleInGuard | None = None,
     ) -> None:
         self.runs = runs
         self.build = build
@@ -159,6 +164,7 @@ class Worker:
         self.poll_seconds = poll_seconds
         self.metrics_seconds = metrics_seconds
         self.metrics = metrics
+        self.guard = guard
         self.stopping = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
 
@@ -166,13 +172,15 @@ class Worker:
     def from_services(cls, services: Services) -> "Worker":
         """A worker with the production recipe and the settings' slots, timings and metrics."""
         settings = services.settings
+        runs = services.runs
         return cls(
-            services.runs,
+            runs,
             recipe_builder(services),
             concurrency=settings.worker_concurrency,
             poll_seconds=settings.worker_poll_seconds,
             metrics_seconds=settings.worker_metrics_seconds,
             metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
+            guard=from_environment(settings.worker_scale_in_protection, lambda: bool(runs.runs)),
         )
 
     def open(self) -> None:
@@ -180,17 +188,21 @@ class Worker:
         self.tasks = [asyncio.create_task(self.serve(), name="worker:take")]
         if self.metrics is not None:
             self.tasks.append(asyncio.create_task(self.report(self.metrics), name="worker:metrics"))
+        if self.guard is not None:
+            self.tasks.append(asyncio.create_task(self.keep_guard(self.guard), name="worker:scale-in"))
 
     async def close(self) -> None:
         """Stop taking runs; the ones it drives go on, for the run manager's shutdown to drain (ADR-030 §3)."""
         self.stopping.set()
-        serve, *reporting = self.tasks
-        for task in reporting:
+        serve, *background = self.tasks
+        for task in background:
             task.cancel()
         # Not cancelled: a take in progress finishes and starts its run, so no taken run is left undriven.
         await asyncio.gather(*self.tasks, return_exceptions=True)
         if not serve.cancelled() and (failed := serve.exception()):
             log.error("The worker's take loop failed", exc_info=failed)
+        if self.guard is not None:
+            await self.guard.aclose()
 
     async def serve(self) -> None:
         """Take and start runs until closed: at most `concurrency` at once, oldest queued first."""
@@ -205,6 +217,9 @@ class Worker:
                     continue
                 log.info("Took run %s of session %s", run.run_id, run.session_id)
                 self.runs.start(run, self.build(run))
+                # Right after the start, not before: the run shouldn't wait on ECS, and its slot already counts.
+                if self.guard is not None:
+                    await self.guard.sync()
             except Exception:
                 # The database or Redis blinked: try again shortly rather than stop taking runs for good.
                 log.exception("Taking a queued run failed")
@@ -240,6 +255,12 @@ class Worker:
             except Exception:
                 log.exception("Reporting the queue depth failed")
             await asyncio.sleep(self.metrics_seconds)
+
+    async def keep_guard(self, guard: ScaleInGuard) -> None:
+        """Every `GUARD_SECONDS`: lift the protection once idle, renew it while busy (ADR-038)."""
+        while True:
+            await guard.sync()
+            await asyncio.sleep(GUARD_SECONDS)
 
 
 async def run_worker() -> None:
