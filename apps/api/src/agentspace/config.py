@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     (ADR-037 §10). Off by default, so a dev terminal isn't filled with them."""
     worker_metrics_seconds: float = Field(default=60, gt=0)
     """How often a worker reports the queue depth, when `worker_metrics` is on."""
+    worker_scale_in_protection: bool = False
+    """Protect this ECS task from scale-in while its worker drives runs (ADR-038). Only in an ECS task: it needs
+    the `ECS_AGENT_URI` ECS sets, and a task role allowed `ecs:UpdateTaskProtection`."""
 
     default_provider: str = "openrouter"
     default_model: str = "anthropic/claude-sonnet-5.5"

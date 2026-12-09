@@ -24,6 +24,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
 
 import agentspace.run_log
+import agentspace.scale_in
+import agentspace.worker
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
@@ -345,6 +347,44 @@ def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> 
     # The `_aws` block is what makes CloudWatch read the other fields as metrics.
     declared = cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Metrics"]
     assert {m["Name"] for m in declared} == {"QueuedRuns", "OldestQueuedSeconds", "RunsInFlight", "WorkerSlots"}
+
+
+class RecordingAgent:
+    """Stands in for the ECS agent: records each protection change the worker asks for."""
+
+    calls: list[bool] = []
+
+    def __init__(self, agent_uri: str) -> None:
+        self.agent_uri = agent_uri
+
+    async def set_protection(self, enabled: bool, minutes: int) -> None:
+        """Record it."""
+        RecordingAgent.calls.append(enabled)
+
+    async def aclose(self) -> None:
+        """Nothing to close."""
+
+
+def test_a_worker_is_protected_from_scale_in_while_it_drives_a_run_and_not_once_idle(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ECS_AGENT_URI", "http://169.254.170.2/api/task")
+    monkeypatch.setattr(agentspace.scale_in, "EcsAgent", RecordingAgent)
+    monkeypatch.setattr(agentspace.worker, "GUARD_SECONDS", 0.05)
+    monkeypatch.setattr(RecordingAgent, "calls", [])
+    session_id = api.post("/sessions", json={}).json()["id"]
+
+    with worker(tmp_path, provider, worker_scale_in_protection=True) as w:
+        # Idle at start: not protected, so scale-in may pick this worker.
+        wait_for(lambda: RecordingAgent.calls == [False])
+        post = prompt(api, session_id)
+        assert provider.waiting.wait(5)
+        # Driving a run: protected, so scale-in leaves it alone until the run ends.
+        wait_for(lambda: RecordingAgent.calls == [False, True])
+        portal(w).call(provider.gate.set)
+        post["thread"].join(5)
+        wait_for(lambda: RecordingAgent.calls == [False, True, False])
+    assert run_statuses(session_id) == ["done"]
 
 
 def test_the_worker_process_takes_runs_and_drains_on_sigterm(api: TestClient, tmp_path: Path) -> None:

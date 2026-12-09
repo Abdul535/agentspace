@@ -35,3 +35,31 @@ variable "langfuse_enabled" {
   type        = bool
   default     = false
 }
+
+variable "workers_min" {
+  description = "Fewest worker tasks. At least 1: workers report the queue the scaling policy reads (workers.tf)."
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.workers_min >= 1
+    error_message = "workers_min must be at least 1, or nothing would report the queue to scale back up on."
+  }
+}
+
+variable "workers_max" {
+  description = "Most worker tasks the scaling policy may run; caps the bill and the load on Postgres and Redis."
+  type        = number
+  default     = 4
+}
+
+variable "worker_slots" {
+  description = "Runs one worker task drives at once (AGENTSPACE_WORKER_CONCURRENCY)."
+  type        = number
+  default     = 8
+}
+
+variable "alert_email" {
+  description = "Email for alarms (runs waiting too long, no worker reporting). Empty: alarms show in the console only."
+  type        = string
+  default     = ""
+}

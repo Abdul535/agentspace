@@ -1,6 +1,6 @@
 # ADR-037 — Worker service: runs queued in the `runs` table, taken with `SKIP LOCKED`, woken by a Redis doorbell
 
-- **Status:** Accepted (change 1 built; change 2, the AWS worker service, to do)
+- **Status:** Accepted (change 1 built; change 2, the AWS worker service, built with scale-in protection: ADR-038)
 - **Date:** 2026-12-04
 - **Deciders:** project owner (asked for sensible defaults without questions; the defaults are recorded here)
 
@@ -304,3 +304,7 @@ Change 1, built on `feat/worker-service`:
 - **Checked in the app** with the API's worker off: the prompt shows at once,
   then "Waiting for a free worker…" with Stop; `pnpm dev:worker` took the run and
   the reply streamed in. With the default embedded worker the line never shows.
+
+Change 2, built on `feat/worker-service-aws`: the `agentspace-worker` ECS service, its scaling policy and alarm
+(`infra/terraform/workers.tf`), the API's embedded worker off, and `deploy.sh` rolling the workers before the API.
+It adds one decision this ADR didn't have, scale-in protection for busy workers, recorded in ADR-038.

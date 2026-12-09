@@ -11,8 +11,10 @@ export AWS_PAGER=""
 API_DOMAIN="${API_DOMAIN:-api.hackerlab.network}"
 # These names are made by Terraform (`infra/terraform/`).
 APP=agentspace-api
+WORKER=agentspace-worker
 CLUSTER=agentspace
 LOG_GROUP=/ecs/agentspace-api
+WORKER_LOG_GROUP=/ecs/agentspace-worker
 SECRET_PREFIX=agentspace/
 
 # Step out with a message on stderr.
