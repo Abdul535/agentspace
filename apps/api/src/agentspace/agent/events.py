@@ -147,6 +147,25 @@ class WorkspaceStatusEvent(BaseModel):
     """Why the sandbox couldn't start, when `failed`."""
 
 
+class ContextFileNote(BaseModel):
+    """What became of one context file this run (ADR-041), for the UI to say."""
+
+    path: str
+    status: Literal["loaded", "cut", "skipped"]
+    reason: str | None = None
+    """Why it was skipped, or how much of a `cut` file was used."""
+
+
+class ContextFilesEvent(BaseModel):
+    """The project's context files (AGENTS.md, CLAUDE.md) the run found, sent once after `agent_start` (ADR-041).
+
+    Not sent when the workspace has none.
+    """
+
+    type: Literal["context_files"] = "context_files"
+    files: list[ContextFileNote]
+
+
 class ToolApprovalRequestEvent(BaseModel):
     """A tool call waits for the user to allow or deny it (ADR-039); comes after its `tool_execution_start`."""
 
@@ -188,6 +207,7 @@ type AgentEvent = Annotated[
     | CompactionStartEvent
     | CompactionEndEvent
     | WorkspaceStatusEvent
+    | ContextFilesEvent
     | RunQueuedEvent
     | ToolApprovalRequestEvent
     | ToolApprovalEndEvent,
