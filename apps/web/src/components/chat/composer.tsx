@@ -1,14 +1,18 @@
 "use client";
 
-import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
+import { ArrowUp, CircleAlert, ImagePlus, Loader2, Square, X } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { COMMAND_MENU_ID, CommandMenu, commandOptionId } from "@/components/chat/command-menu";
 import { imageOutline } from "@/components/chat/image-thumbnails";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { CommandInfo } from "@/lib/api/client";
+import { useCommands, useExpandCommand } from "@/lib/api/queries";
 import type { QueuedMessage, QueueKind } from "@/lib/api/use-agent-run";
+import { filterCommands, looksLikeCommand, menuQuery } from "@/lib/commands";
 import { cn } from "@/lib/utils";
 
 // The server's limits (ADR-015), checked here too so the user hears about them before sending.
@@ -37,6 +41,7 @@ function attachHint(canAttach: boolean, running: boolean): string {
  * Enter steers it (read after the current turn) and Alt+Enter queues a follow-up
  * (read once it would stop); the button stops the run. Images can be pasted, dropped or
  * attached when the model can see them (ADR-015); they go with the next prompt, not with steering.
+ * A leading `/` opens the command menu, and a `/name args` is expanded on the server before it is sent (ADR-044).
  */
 export function Composer({
   value,
@@ -64,8 +69,32 @@ export function Composer({
   const [images, setImages] = useState<string[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const expand = useExpandCommand();
+  const [commandError, setCommandError] = useState<string | null>(null);
+  // The `/` menu is open while only a command name is typed, until Escape closes it for that exact text.
+  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
+  const [active, setActive] = useState(0);
+  const query = menuQuery(value);
+  const menuOpen = query !== null && dismissedAt !== value;
+  const commands = useCommands(menuOpen);
+  const matches = query !== null && commands.data ? filterCommands(commands.data, query) : [];
+  const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
   const attachable = canAttach && !running;
-  const canSend = !running && !blockedReason && (value.trim().length > 0 || images.length > 0);
+  const canSend = !running && !blockedReason && !expand.isPending && (value.trim().length > 0 || images.length > 0);
+
+  // Typing replaces the text; any refusal of the old text no longer applies.
+  function change(next: string) {
+    onChange(next);
+    setCommandError(null);
+    setActive(0);
+  }
+
+  // Fills in the picked command and a space, ready for its arguments.
+  function pick(command: CommandInfo) {
+    change(`/${command.name} `);
+    textarea.current?.focus();
+  }
 
   // Adds the image files among `files`, within the server's count and size limits.
   async function addFiles(files: File[]) {
@@ -79,9 +108,20 @@ export function Composer({
     );
   }
 
-  // Sends the text and images, or queues the text alone while a run is going.
-  function submit(kind: QueueKind) {
-    const content = value.trim();
+  // Sends the text and images, or queues the text alone while a run is going; a command is expanded first.
+  async function submit(kind: QueueKind) {
+    if (expand.isPending) return;
+    let content = value.trim();
+    if (!running && blockedReason) return;
+    // Checked on the untrimmed text: a leading space is how the user sends "/something" as plain text.
+    if (looksLikeCommand(value)) {
+      try {
+        content = (await expand.mutateAsync(value.trimEnd())).text;
+      } catch (error) {
+        setCommandError(error instanceof Error ? error.message : "Couldn't run this command.");
+        return;
+      }
+    }
     if (running) {
       if (!content) return;
       onQueue(kind, content);
@@ -127,11 +167,17 @@ export function Composer({
         </ul>
       )}
       {attachError && <p className="text-sm text-destructive">{attachError}</p>}
+      {commandError && (
+        <p id="command-error" role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" />
+          {commandError}
+        </p>
+      )}
       <form
         className="relative"
         onSubmit={(event) => {
           event.preventDefault();
-          submit("steer");
+          void submit("steer");
         }}
         onDragOver={(event) => {
           if (attachable) event.preventDefault();
@@ -153,9 +199,32 @@ export function Composer({
             event.target.value = ""; // so picking the same file again still fires
           }}
         />
+        {menuOpen && (
+          <CommandMenu
+            query={query}
+            items={matches}
+            total={commands.data?.length ?? 0}
+            active={activeIndex}
+            status={commands.status}
+            error={commands.error?.message ?? null}
+            onRetry={() => void commands.refetch()}
+            onHover={setActive}
+            onPick={pick}
+          />
+        )}
         <Textarea
+          ref={textarea}
           value={value}
-          onChange={(event) => onChange(event.target.value)}
+          // Read-only while a command expands, so nothing typed meanwhile is lost when the input clears.
+          readOnly={expand.isPending}
+          role={menuOpen ? "combobox" : undefined}
+          aria-expanded={menuOpen ? true : undefined}
+          aria-controls={menuOpen && matches.length > 0 ? COMMAND_MENU_ID : undefined}
+          aria-activedescendant={menuOpen && matches.length > 0 ? commandOptionId(activeIndex) : undefined}
+          aria-autocomplete={menuOpen ? "list" : undefined}
+          aria-invalid={commandError ? true : undefined}
+          aria-describedby={commandError ? "command-error" : undefined}
+          onChange={(event) => change(event.target.value)}
           onPaste={(event) => {
             const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
             // Only an image paste is taken over; pasting text works as usual.
@@ -164,15 +233,36 @@ export function Composer({
             void addFiles(files);
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.nativeEvent.isComposing) return;
+            if (menuOpen) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setDismissedAt(value);
+                return;
+              }
+              if (matches.length > 0) {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  setActive((activeIndex + step + matches.length) % matches.length);
+                  return;
+                }
+                if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                  event.preventDefault();
+                  pick(matches[activeIndex]);
+                  return;
+                }
+              }
+            }
+            if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              submit(event.altKey ? "follow_up" : "steer");
+              void submit(event.altKey ? "follow_up" : "steer");
             }
           }}
           placeholder={
             running
               ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done…"
-              : "Ask the agent to read or write files…"
+              : "Ask the agent to read or write files… Type / for your saved prompts."
           }
           aria-label="Message"
           rows={3}
@@ -219,15 +309,20 @@ export function Composer({
                   type="submit"
                   size="icon"
                   disabled={!canSend}
-                  aria-label="Send"
+                  aria-label={expand.isPending ? "Expanding command" : "Send"}
                   aria-describedby={blockedReason ? "send-blocked-reason" : undefined}
                 >
-                  <ArrowUp />
+                  {expand.isPending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
                 </Button>
               </span>
             </TooltipTrigger>
             <TooltipContent side="top" id={blockedReason ? "send-blocked-reason" : undefined}>
-              {blockedReason ?? (canSend ? "Send (Enter)" : "Type a message or attach an image to send")}
+              {blockedReason ??
+                (expand.isPending
+                  ? "Filling in your command…"
+                  : canSend
+                    ? "Send (Enter)"
+                    : "Type a message or attach an image to send")}
             </TooltipContent>
           </Tooltip>
         )}

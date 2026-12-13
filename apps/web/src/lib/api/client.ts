@@ -51,6 +51,11 @@ export type McpServerTest = Schemas["McpServerTest"];
 // The user's own model API keys, one entry per provider (ADR-026).
 export type ProviderKey = Schemas["ProviderKeyPublic"];
 export type ProviderKeySaved = Schemas["ProviderKeySaved"];
+// Saved prompts typed as `/name args`, and the composer's `/` menu (ADR-044).
+export type PromptTemplate = Schemas["PromptTemplatePublic"];
+export type PromptTemplateCreate = Schemas["PromptTemplateCreate"];
+export type PromptTemplateUpdate = Schemas["PromptTemplateUpdate"];
+export type CommandInfo = Schemas["CommandInfo"];
 
 /** Turn an openapi-fetch error body into a readable message. */
 export function errorMessage(error: unknown): string {
@@ -59,6 +64,8 @@ export function errorMessage(error: unknown): string {
     if (typeof detail === "string") return detail;
     // A refusal with a code (ADR-026) carries its text in `message`.
     if (detail && typeof detail === "object" && "message" in detail) return String(detail.message);
+    // FastAPI's validation errors: a list of `{ loc, msg }`; the messages are enough for the user.
+    if (Array.isArray(detail)) return detail.map((d) => String(d?.msg ?? d).replace(/^Value error, /, "")).join(" ");
     return JSON.stringify(detail);
   }
   return error instanceof Error ? error.message : "Request failed";

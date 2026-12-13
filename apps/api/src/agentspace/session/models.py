@@ -133,6 +133,24 @@ class ProviderKeyRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class PromptTemplateRow(SQLModel, table=True):
+    """A saved prompt the user types as `/name args` in the composer (ADR-044); each user's are their own."""
+
+    __tablename__ = "prompt_templates"
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    name: str
+    """Unique per user; the command is `/<name>`. Lowercase letters, digits and single hyphens."""
+    description: str = ""
+    """Shown in the menu; empty means the menu shows the body's first line."""
+    body: str
+    """The prompt, with `$1`, `$ARGUMENTS` and `${N:-default}` placeholders."""
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class TodoRow(SQLModel, table=True):
     """A todo from the test page (`/test`); each user sees only their own."""
 

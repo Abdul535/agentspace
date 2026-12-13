@@ -586,6 +586,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/prompt-templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Templates
+         * @description The caller's templates, sorted by name.
+         */
+        get: operations["list_templates_prompt_templates_get"];
+        put?: never;
+        /**
+         * Create Template
+         * @description Save a new template; 409 when the name is taken or the user is at the limit.
+         */
+        post: operations["create_template_prompt_templates_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/prompt-templates/{template_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Template
+         * @description Delete a template; its command stops working at once.
+         */
+        delete: operations["delete_template_prompt_templates__template_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Template
+         * @description Change a template; last write wins (one owner, ADR-044 §2). 409 when renamed onto another's name.
+         */
+        patch: operations["update_template_prompt_templates__template_id__patch"];
+        trace?: never;
+    };
+    "/commands": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Commands
+         * @description The composer's `/` menu: the caller's templates by name, then every skill as `skill:<name>`.
+         */
+        get: operations["list_commands_commands_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/commands/expand": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Expand Command
+         * @description The prompt a typed `/name args` stands for. 404 for an unknown command; 422 for missing arguments,
+         *     an expansion that's too long, or text that isn't a command.
+         */
+        post: operations["expand_command_commands_expand_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -668,6 +757,23 @@ export interface components {
             error_message?: string | null;
             /** Timestamp */
             timestamp?: number;
+        };
+        /**
+         * CommandInfo
+         * @description One entry of the composer's `/` menu.
+         */
+        CommandInfo: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "template" | "skill";
+            /** Argument Hint */
+            argument_hint: string;
         };
         /**
          * CompactionEndEvent
@@ -776,6 +882,24 @@ export interface components {
         Decision: "once" | "always" | "deny";
         /** @enum {string} */
         EndReason: "done" | "max_turns" | "error" | "aborted" | "terminated" | "finish_turn" | "interrupted";
+        /**
+         * ExpandRequest
+         * @description Text from the composer that starts with a command.
+         */
+        ExpandRequest: {
+            /** Text */
+            text: string;
+        };
+        /**
+         * Expanded
+         * @description The prompt to send in place of the typed command.
+         */
+        Expanded: {
+            /** Text */
+            text: string;
+            /** Command */
+            command: string;
+        };
         /** @enum {string} */
         ExportFormat: "markdown" | "html";
         /** HTTPValidationError */
@@ -1093,6 +1217,53 @@ export interface components {
         PromptCreate: {
             /** Content */
             content: string;
+        };
+        /**
+         * PromptTemplateCreate
+         * @description A new template.
+         */
+        PromptTemplateCreate: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Body */
+            body: string;
+        };
+        /**
+         * PromptTemplatePublic
+         * @description A template as the API returns it.
+         */
+        PromptTemplatePublic: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Body */
+            body: string;
+            /** Argument Hint */
+            argument_hint: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * PromptTemplateUpdate
+         * @description Fields to change; unset ones stay.
+         */
+        PromptTemplateUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Body */
+            body?: string | null;
         };
         /**
          * ProviderKeyPublic
@@ -2765,6 +2936,176 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["StreamedNumber"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_templates_prompt_templates_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptTemplatePublic"][];
+                };
+            };
+        };
+    };
+    create_template_prompt_templates_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptTemplateCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptTemplatePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_template_prompt_templates__template_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_template_prompt_templates__template_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromptTemplateUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromptTemplatePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_commands_commands_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandInfo"][];
+                };
+            };
+        };
+    };
+    expand_command_commands_expand_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExpandRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Expanded"];
                 };
             };
             /** @description Validation Error */
