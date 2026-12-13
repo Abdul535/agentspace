@@ -1,6 +1,8 @@
 """Session and transcript persistence on top of the SQLModel tables."""
 
 from pydantic import TypeAdapter
+from sqlalchemy import cast, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -82,6 +84,24 @@ class SessionStore:
     async def set_title(self, session: SessionRow, title: str) -> SessionRow:
         """Name the session."""
         session.title = title
+        self.db.add(session)
+        await self.db.commit()
+        return session
+
+    async def allow_tool(self, session_id: str, tool: str) -> None:
+        """Always allow `tool` on the session (ADR-039); one statement, so two runs or tabs can't drop each other's."""
+        # TS: `||` appends to a JSONB array; `@>` (contains) keeps the name from being added twice.
+        await self.db.exec(
+            update(SessionRow)
+            .where(col(SessionRow.id) == session_id, col(SessionRow.user_id) == self.user_id)
+            .where(~col(SessionRow.allowed_tools).contains([tool]))
+            .values(allowed_tools=col(SessionRow.allowed_tools).op("||")(cast([tool], JSONB)))
+        )
+        await self.db.commit()
+
+    async def set_allowed_tools(self, session: SessionRow, tools: list[str]) -> SessionRow:
+        """Replace the tools the session always allows; one left out asks again from the next run."""
+        session.allowed_tools = tools
         self.db.add(session)
         await self.db.commit()
         return session

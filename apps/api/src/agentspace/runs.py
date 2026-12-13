@@ -16,6 +16,7 @@ in after the current turn, follow-ups once the run would otherwise stop.
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import socket
@@ -33,6 +34,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from agentspace.agent.approval import Answer, ApprovalGate
 from agentspace.agent.events import (
     AgentEndEvent,
     AgentEvent,
@@ -42,6 +44,8 @@ from agentspace.agent.events import (
     MessageStartEvent,
     MessageUpdateEvent,
     RunQueuedEvent,
+    ToolApprovalEndEvent,
+    ToolApprovalRequestEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
 )
@@ -85,6 +89,8 @@ class RunSnapshot(BaseModel):
     """Ids of tool calls still executing."""
     queued: bool = False
     """The run waits for a free worker (ADR-037); its `agent_start` ends the wait."""
+    approval: ToolApprovalRequestEvent | None = None
+    """The tool call waiting for the user to allow or deny it (ADR-039), if any."""
 
 
 # The loop with everything bound except `emit`, which the manager supplies.
@@ -185,6 +191,10 @@ class ActiveRun:
     """Whether queued messages can still reach the model; False once the run has made its last poll."""
     trace: RunTrace = field(default_factory=RunTrace)
     """The run's Langfuse trace (ADR-018); a no-op until `RunManager.start` sets it, or when tracing is off."""
+    approvals: ApprovalGate | None = None
+    """Where the user's answers go (ADR-039); set by the run recipe once it knows the run's tools."""
+    approval: ToolApprovalRequestEvent | None = None
+    """The question open now, as a snapshot shows it."""
 
     @property
     def ended(self) -> bool:
@@ -219,6 +229,7 @@ class ActiveRun:
             streaming=self.streaming.model_copy(deep=True) if self.streaming else None,
             pending_tools=list(self.pending_tools),
             queued=self.queued,
+            approval=self.approval,
         )
 
     def track(self, event: AgentEvent) -> None:
@@ -252,6 +263,10 @@ class ActiveRun:
             case ToolExecutionEndEvent(result=result):
                 with contextlib.suppress(ValueError):
                     self.pending_tools.remove(result.tool_call_id)
+            case ToolApprovalRequestEvent() as request:
+                self.approval = request
+            case ToolApprovalEndEvent(tool_call_id=call_id) if self.approval and self.approval.tool_call_id == call_id:
+                self.approval = None
             case RunQueuedEvent():
                 self.queued = True
             case AgentStartEvent():
@@ -309,10 +324,19 @@ class RunManager:
         """The session's queued or running run, on whichever worker drives it."""
         return (await db.exec(select(RunRow).where(col(RunRow.session_id) == session_id, ACTIVE))).first()
 
-    async def running_sessions(self, db: AsyncSession, user_id: str) -> set[str]:
-        """Ids of the user's sessions that have a run queued or going."""
-        result = await db.exec(select(RunRow.session_id).where(col(RunRow.user_id) == user_id, ACTIVE))
-        return set(result.all())
+    async def running_sessions(self, db: AsyncSession, user_id: str) -> dict[str, bool]:
+        """The user's sessions that have a run queued or going, each with whether it waits for their approval."""
+        result = await db.exec(
+            select(RunRow.session_id, RunRow.awaiting_approval).where(col(RunRow.user_id) == user_id, ACTIVE)
+        )
+        # TS: a dict comprehension is `Object.fromEntries(rows.map(([id, waiting]) => [id, waiting]))`.
+        return {session_id: waiting for session_id, waiting in result.all()}
+
+    async def mark_awaiting(self, run_id: str, awaiting: bool) -> None:
+        """Say on the run's row whether it waits for the user's approval, for the sidebar (ADR-039)."""
+        async with self.db_factory() as db:
+            await db.exec(update(RunRow).where(col(RunRow.id) == run_id).values(awaiting_approval=awaiting))
+            await db.commit()
 
     async def sweep(self, db: AsyncSession, *where: ColumnElement[bool], status: RunStatus = "interrupted") -> bool:
         """End the running runs whose server has gone silent (among `where`); True if there were any.
@@ -471,6 +495,9 @@ class RunManager:
                 saved = isinstance(event, MessageEndEvent)
                 if saved:
                     await store.append(session, event.message)
+                # TS: isinstance with a tuple is `a instanceof X || a instanceof Y`.
+                if isinstance(event, (ToolApprovalRequestEvent, ToolApprovalEndEvent)):
+                    await self.mark_awaiting(run.run_id, isinstance(event, ToolApprovalRequestEvent))
                 run.track(event)
                 run.trace.observe(event)
                 # A finished message is a checkpoint: a snapshot starts from Postgres up to it, then replays the rest.
@@ -643,6 +670,37 @@ class RunManager:
             return "stopping"
         return "stopped"
 
+    async def answer(self, session_id: str, tool_call_id: str, answer: Answer) -> bool:
+        """Answer the run's open approval question, on whichever worker drives it; False if that call isn't waiting.
+
+        On another worker the answer goes through its control Stream, after checking the question is open there.
+        Two answers racing from two tabs both pass that check; the worker takes the first, and its
+        `tool_approval_end` tells every tab which one counted.
+        """
+        if (run := self.runs.get(session_id)) is not None:
+            return run.approvals is not None and run.approvals.answer(tool_call_id, answer)
+        async with self.db_factory() as db:
+            row = await self.active(db, session_id)
+            if row is None or row.owner is None or not row.awaiting_approval:
+                return False
+            # Its server is gone: nobody would read the answer, and the sweep ends the run.
+            if await self.sweep(db, col(RunRow.id) == row.id):
+                return False
+        if await self.open_approval(session_id, row.id) != tool_call_id:
+            return False
+        payload = json.dumps({"tool_call_id": tool_call_id, **answer.model_dump()})
+        await self.log.send(row.owner, row.id, "approve", payload)
+        return True
+
+    async def open_approval(self, session_id: str, run_id: str) -> str | None:
+        """The id of the tool call waiting for an answer, read from the run's Stream; None if none is."""
+        # A question opens after its reply's `message_end`, the latest checkpoint, and nothing saves until it closes.
+        state = ActiveRun(session_id=session_id, messages=[], history_size=0)
+        for entry in await self.log.since_checkpoint(session_id, run_id):
+            if entry.event is not None:
+                state.track(entry.event)
+        return state.approval.tool_call_id if state.approval else None
+
     async def abort_queued(self, db: AsyncSession, row: RunRow) -> bool:
         """End a run no worker has taken yet, as the user asked; False if one took it meanwhile."""
         # A worker taking it at this moment holds its row lock: this waits, then matches nothing.
@@ -726,6 +784,10 @@ class RunManager:
             if run.task is not None:
                 run.stop_reason = "aborted"
                 run.task.cancel()
+        elif request.kind == "approve":
+            fields = json.loads(request.content)
+            if run.approvals is not None:
+                run.approvals.answer(fields.pop("tool_call_id"), Answer.model_validate(fields))
         else:
             run.queue(request.kind, UserMessage(content=request.content))
 

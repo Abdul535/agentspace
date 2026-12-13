@@ -39,6 +39,8 @@ class BeforeToolCallResult:
     reason: str | None = None
     terminate: bool = False
     """With `block`, also ask the run to stop after this batch, as `ToolResult.terminate` does."""
+    details: dict[str, Any] | None = None
+    """With `block`, facts for the UI on the error result (e.g. who denied it); never sent to the model."""
 
 
 @dataclass(frozen=True)

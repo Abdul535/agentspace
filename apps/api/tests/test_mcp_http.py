@@ -333,6 +333,8 @@ def test_testing_with_a_wrong_token_says_to_check_the_headers(client: TestClient
 def test_a_run_offers_remote_tools_and_calls_them(client: TestClient, fake: FakeProvider) -> None:
     client.post("/mcp-servers", json=remote_body())
     session_id = client.post("/sessions", json={"tool_set": "coding"}).json()["id"]
+    # Allowed up front, as the user's "always": MCP tools ask first otherwise (ADR-039).
+    client.patch(f"/sessions/{session_id}", json={"allowed_tools": ["mcp__remote__echo"]})
     fake.replies = [
         tool_reply(ToolCall(id="c1", name="mcp__remote__echo", arguments={"text": "from afar"})),
         text_reply("Done."),

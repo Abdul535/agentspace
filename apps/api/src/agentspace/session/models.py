@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import CheckConstraint, Column, Index, String, UniqueConstraint, func, text
+from sqlalchemy import Boolean, CheckConstraint, Column, Index, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
@@ -61,6 +61,11 @@ class SessionRow(SQLModel, table=True):
     # A plain string column: SQLModel can't map a Literal type itself, so the column is spelled out.
     thinking_level: ThinkingLevel = Field(default="off", sa_column=Column(String, nullable=False))
     """How hard the model thinks on this session's runs (ADR-012)."""
+    # A server default too: during a deploy the old code still inserts sessions, without this column.
+    allowed_tools: list[str] = Field(
+        default_factory=list, sa_column=Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    )
+    """Tools the user said "always allow" for (ADR-039): their calls run without asking."""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     archived_at: datetime | None = None
@@ -180,3 +185,5 @@ class RunRow(SQLModel, table=True):
     started_at: datetime | None = None
     """When a worker took it; None while queued."""
     ended_at: datetime | None = None
+    awaiting_approval: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default="false"))
+    """A tool call of the run waits for the user's answer (ADR-039), so the sidebar can say so."""

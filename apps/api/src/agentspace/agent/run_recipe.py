@@ -16,6 +16,7 @@ from pathlib import Path
 
 from asyncer import asyncify
 
+from agentspace.agent.approval import AllowTool, ApprovalGate
 from agentspace.agent.compaction import build_context, can_compact, compact, context_tokens
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, CompactionReason, WorkspaceStatusEvent
 from agentspace.agent.hooks import LoopConfig
@@ -86,6 +87,7 @@ def run_recipe(
     mcp: McpManager | None = None,
     mcp_servers: Sequence[ServerConfig] = (),
     sandboxes: Sandboxes | None = None,
+    allow_tool: AllowTool | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -93,6 +95,8 @@ def run_recipe(
     summarizes its older part. A continue run looks its model up with `lookup_model` (none: treated as
     unknown) and gets the tools of `mcp_servers` from `mcp`; a compact run uses neither.
     With the `daytona` backend its tools work in the session's sandbox from `sandboxes` (ADR-035).
+    Risky tools ask the user first (ADR-039); `allow_tool` saves an "always allow" on the session
+    (none: it lasts for this run only).
     """
     session = run.session
     active = run.active
@@ -158,7 +162,9 @@ def run_recipe(
         )
         return workspace, [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
 
-    async def agent(emit: Emit, tools: list[Tool], skills: list[Skill], workspace: Workspace) -> None:
+    async def agent(
+        emit: Emit, tools: list[Tool], skills: list[Skill], workspace: Workspace, approvals: ApprovalGate
+    ) -> None:
         """One pass of the agent loop over the transcript so far."""
         info = await find_model()
         # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets.
@@ -189,12 +195,31 @@ def run_recipe(
             price=info.price() if info else None,
             # Messages the user queues during the run (`POST .../steer`, `.../follow-up`).
             config=LoopConfig(
+                before_tool_call=approvals.before_tool_call,
                 get_steering_messages=active.take_steering,
                 get_follow_up_messages=active.take_follow_ups,
                 convert_to_llm=to_llm,
             ),
             emit=emit,
         )
+
+    def approvals_for(emit: Emit, tools: list[Tool]) -> ApprovalGate:
+        """The run's approval gate, reachable from the run so the user's answers find it (ADR-039)."""
+
+        async def save(tool: str) -> None:
+            """Keep "always allow" for the session's next runs too, when the caller can save it."""
+            if allow_tool is not None:
+                await allow_tool(tool)
+
+        gate = ApprovalGate(
+            tools,
+            session.allowed_tools,
+            emit=emit,
+            allow_tool=save,
+            timeout_seconds=settings.approval_timeout_seconds,
+        )
+        active.approvals = gate
+        return gate
 
     async def over_threshold() -> bool:
         """Whether the context is within the reserve of the model's window, with an older part to summarize."""
@@ -230,14 +255,15 @@ def run_recipe(
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         if mcp and mcp_servers and allows_mcp(session.tools):
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
-        await agent(emit, tools, skills, workspace)
+        approvals = approvals_for(emit, tools)
+        await agent(emit, tools, skills, workspace, approvals)
         if not settings.compaction_enabled:
             return
         last = active.messages[-1] if active.messages else None
         if isinstance(last, AssistantMessage) and is_context_overflow(last):
             # Once only: if the retry overflows too, compacting again won't make room, so the error stands.
             if await compact_now(emit, "overflow"):
-                await agent(emit, tools, skills, workspace)
+                await agent(emit, tools, skills, workspace, approvals)
             return
         if await over_threshold():
             await compact_now(emit, "threshold")

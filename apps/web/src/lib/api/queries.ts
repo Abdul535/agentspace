@@ -86,9 +86,9 @@ export function useModels() {
 }
 
 /** Session settings a PATCH can change; fields left out stay as they are. */
-export type SessionChange = { model?: string; thinking_level?: ThinkingLevel };
+export type SessionChange = { model?: string; thinking_level?: ThinkingLevel; allowed_tools?: string[] };
 
-// Switches a session's model or thinking level; the cached session keeps its transcript and takes the change.
+// Switches a session's model, thinking level or always-allowed tools; the cached session keeps its transcript and takes the change.
 export function useUpdateSession(id: string) {
   const queryClient = useQueryClient();
   return useMutation({

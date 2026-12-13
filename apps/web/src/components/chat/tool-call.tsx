@@ -13,9 +13,10 @@ import {
   Wrench,
 } from "lucide-react";
 
+import { ApprovalCard, ApprovalOutcome, settledFrom } from "@/components/chat/approval-card";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import type { ToolCall, ToolResultMessage } from "@/lib/api/client";
+import type { ApprovalDecision, ApprovalEnd, ApprovalRequest, ToolCall, ToolResultMessage } from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
 import { cn } from "@/lib/utils";
 
@@ -35,22 +36,33 @@ export function ToolIcon({ name, className }: { name: string; className?: string
   return <Icon className={className} />;
 }
 
-/** One tool call: its live output while it runs, then its result (collapsed by default). */
+/** One tool call: the question if it waits for the user (ADR-039), its live output while it runs, then its result (collapsed by default). */
 export function ToolCallView({
   call,
   result,
   pending,
   liveOutput,
+  approval,
+  outcome,
+  onAnswer,
 }: {
   call: ToolCall;
   result: ToolResultMessage | undefined;
   pending: boolean;
   liveOutput?: string;
+  /** The open question, when it is this call's. */
+  approval?: ApprovalRequest;
+  /** How this call's question was settled in this run. */
+  outcome?: ApprovalEnd;
+  onAnswer?: (decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
   const path = typeof call.arguments.path === "string" ? call.arguments.path : null;
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
   const failed = result?.is_error ?? false;
+  // Live while the run streams; afterwards from the saved result, so a reload still says the user skipped it.
+  const settled = outcome ?? settledFrom(result?.details);
+  const skipped = settled?.outcome === "deny" || settled?.outcome === "timeout";
 
   return (
     <Collapsible className="rounded-lg border bg-card text-sm">
@@ -62,13 +74,19 @@ export function ToolCallView({
         <span className="font-medium">{call.name}</span>
         {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2">
-          {pending && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Running" />}
-          {failed && <span className="text-xs text-destructive">failed</span>}
+          {approval ? (
+            <span className="font-mono text-[10.5px] tracking-[0.06em] text-link uppercase">Waiting for you</span>
+          ) : (
+            pending && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Running" />
+          )}
+          {failed && <span className="text-xs text-destructive">{skipped ? "not run" : "failed"}</span>}
           {result && (
             <ChevronRight className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
           )}
         </span>
       </CollapsibleTrigger>
+      {approval && onAnswer && <ApprovalCard request={approval} onAnswer={onAnswer} />}
+      {settled && !approval && <ApprovalOutcome outcome={settled} />}
       {pending && liveOutput && (
         // column-reverse keeps the view pinned to the newest line as output grows, with no scroll code.
         <div className="flex max-h-60 flex-col-reverse overflow-auto border-t">

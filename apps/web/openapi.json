@@ -706,6 +706,74 @@
         }
       }
     },
+    "/sessions/{session_id}/approvals/{tool_call_id}": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Answer Approval",
+        "description": "Allow or deny the tool call the run waits on (ADR-039); the run's stream shows the answer that counted.",
+        "operationId": "answer_approval_sessions__session_id__approvals__tool_call_id__post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tool_call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Tool Call Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Answer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "409": {
+            "description": "That tool call isn't waiting for an answer (answered, timed out, or ended)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/models": {
       "get": {
         "tags": [
@@ -1643,6 +1711,12 @@
           },
           {
             "$ref": "#/components/schemas/RunQueuedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ToolApprovalRequestEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ToolApprovalEndEvent"
           }
         ],
         "discriminator": {
@@ -1656,6 +1730,8 @@
             "message_start": "#/components/schemas/MessageStartEvent",
             "message_update": "#/components/schemas/MessageUpdateEvent",
             "run_queued": "#/components/schemas/RunQueuedEvent",
+            "tool_approval_end": "#/components/schemas/ToolApprovalEndEvent",
+            "tool_approval_request": "#/components/schemas/ToolApprovalRequestEvent",
             "tool_execution_end": "#/components/schemas/ToolExecutionEndEvent",
             "tool_execution_start": "#/components/schemas/ToolExecutionStartEvent",
             "tool_execution_update": "#/components/schemas/ToolExecutionUpdateEvent",
@@ -1706,6 +1782,40 @@
         "type": "object",
         "title": "AgentStartEvent",
         "description": "A run started."
+      },
+      "Answer": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "title": "Answer",
+        "description": "The user's answer to one approval question."
+      },
+      "ApprovalOutcome": {
+        "type": "string",
+        "enum": [
+          "once",
+          "always",
+          "deny",
+          "timeout"
+        ]
       },
       "AssistantMessage": {
         "properties": {
@@ -1909,6 +2019,14 @@
         "type": "object",
         "title": "Cost",
         "description": "What one model reply cost, in US dollars (pi's `Usage.cost`)."
+      },
+      "Decision": {
+        "type": "string",
+        "enum": [
+          "once",
+          "always",
+          "deny"
+        ]
       },
       "EndReason": {
         "type": "string",
@@ -2809,6 +2927,16 @@
             "type": "boolean",
             "title": "Queued",
             "default": false
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ToolApprovalRequestEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -2939,9 +3067,22 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "default": []
+          },
           "running": {
             "type": "boolean",
             "title": "Running",
+            "default": false
+          },
+          "awaiting_approval": {
+            "type": "boolean",
+            "title": "Awaiting Approval",
             "default": false
           },
           "messages": {
@@ -3022,9 +3163,22 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "default": []
+          },
           "running": {
             "type": "boolean",
             "title": "Running",
+            "default": false
+          },
+          "awaiting_approval": {
+            "type": "boolean",
+            "title": "Awaiting Approval",
             "default": false
           }
         },
@@ -3066,6 +3220,21 @@
                 "type": "null"
               }
             ]
+          },
+          "allowed_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Tools"
           }
         },
         "type": "object",
@@ -3402,6 +3571,78 @@
         "type": "object",
         "title": "TodoUpdate",
         "description": "The fields to change; a missing field stays as it is."
+      },
+      "ToolApprovalEndEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tool_approval_end",
+            "title": "Type",
+            "default": "tool_approval_end"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "title": "Tool Call Id"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ApprovalOutcome"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tool_call_id",
+          "outcome"
+        ],
+        "title": "ToolApprovalEndEvent",
+        "description": "The approval question for a tool call is closed: answered, or timed out (ADR-039)."
+      },
+      "ToolApprovalRequestEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tool_approval_request",
+            "title": "Type",
+            "default": "tool_approval_request"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "title": "Tool Call Id"
+          },
+          "tool_name": {
+            "type": "string",
+            "title": "Tool Name"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Arguments"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tool_call_id",
+          "tool_name",
+          "arguments",
+          "expires_at"
+        ],
+        "title": "ToolApprovalRequestEvent",
+        "description": "A tool call waits for the user to allow or deny it (ADR-039); comes after its `tool_execution_start`."
       },
       "ToolCall": {
         "properties": {

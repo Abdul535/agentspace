@@ -41,7 +41,8 @@ ENTRY_ID = re.compile(r"\d+-\d+")
 # TS: a TypeAdapter validates a type that isn't a model class, like `AgentEvent.parse(...)` on a zod union.
 event_adapter: TypeAdapter[AgentEvent] = TypeAdapter(AgentEvent)
 
-type ControlKind = Literal["abort", "steer", "follow_up"]
+# "approve" carries an `Answer` as JSON, with the tool call it answers (ADR-039).
+type ControlKind = Literal["abort", "steer", "follow_up", "approve"]
 
 
 @dataclass(frozen=True)

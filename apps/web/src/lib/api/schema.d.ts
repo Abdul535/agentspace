@@ -256,6 +256,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/approvals/{tool_call_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answer Approval
+         * @description Allow or deny the tool call the run waits on (ADR-039); the run's stream shows the answer that counted.
+         */
+        post: operations["answer_approval_sessions__session_id__approvals__tool_call_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models": {
         parameters: {
             query?: never;
@@ -564,7 +584,7 @@ export interface components {
             /** New Messages */
             new_messages: components["schemas"]["AgentMessage"][];
         };
-        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["RunQueuedEvent"];
+        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"];
         AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"];
         /**
          * AgentStartEvent
@@ -577,6 +597,17 @@ export interface components {
              */
             type: "agent_start";
         };
+        /**
+         * Answer
+         * @description The user's answer to one approval question.
+         */
+        Answer: {
+            decision: components["schemas"]["Decision"];
+            /** Note */
+            note?: string | null;
+        };
+        /** @enum {string} */
+        ApprovalOutcome: "once" | "always" | "deny" | "timeout";
         /**
          * AssistantMessage
          * @description One model reply: thinking, text and tool calls, plus how and why it ended.
@@ -691,6 +722,8 @@ export interface components {
              */
             from_provider: boolean;
         };
+        /** @enum {string} */
+        Decision: "once" | "always" | "deny";
         /** @enum {string} */
         EndReason: "done" | "max_turns" | "error" | "aborted" | "terminated" | "finish_turn" | "interrupted";
         /** HTTPValidationError */
@@ -1084,6 +1117,7 @@ export interface components {
              * @default false
              */
             queued: boolean;
+            approval?: components["schemas"]["ToolApprovalRequestEvent"] | null;
         };
         /**
          * SessionCreate
@@ -1130,10 +1164,20 @@ export interface components {
              */
             updated_at: string;
             /**
+             * Allowed Tools
+             * @default []
+             */
+            allowed_tools: string[];
+            /**
              * Running
              * @default false
              */
             running: boolean;
+            /**
+             * Awaiting Approval
+             * @default false
+             */
+            awaiting_approval: boolean;
             /** Messages */
             messages: components["schemas"]["AgentMessage"][];
             /** Can Continue */
@@ -1168,10 +1212,20 @@ export interface components {
              */
             updated_at: string;
             /**
+             * Allowed Tools
+             * @default []
+             */
+            allowed_tools: string[];
+            /**
              * Running
              * @default false
              */
             running: boolean;
+            /**
+             * Awaiting Approval
+             * @default false
+             */
+            awaiting_approval: boolean;
         };
         /**
          * SessionUpdate
@@ -1181,6 +1235,8 @@ export interface components {
             /** Model */
             model?: string | null;
             thinking_level?: components["schemas"]["ThinkingLevel"] | null;
+            /** Allowed Tools */
+            allowed_tools?: string[] | null;
         };
         /**
          * SkillDetail
@@ -1340,6 +1396,46 @@ export interface components {
             title?: string | null;
             /** Done */
             done?: boolean | null;
+        };
+        /**
+         * ToolApprovalEndEvent
+         * @description The approval question for a tool call is closed: answered, or timed out (ADR-039).
+         */
+        ToolApprovalEndEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "tool_approval_end";
+            /** Tool Call Id */
+            tool_call_id: string;
+            outcome: components["schemas"]["ApprovalOutcome"];
+            /** Note */
+            note?: string | null;
+        };
+        /**
+         * ToolApprovalRequestEvent
+         * @description A tool call waits for the user to allow or deny it (ADR-039); comes after its `tool_execution_start`.
+         */
+        ToolApprovalRequestEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "tool_approval_request";
+            /** Tool Call Id */
+            tool_call_id: string;
+            /** Tool Name */
+            tool_name: string;
+            /** Arguments */
+            arguments: {
+                [key: string]: unknown;
+            };
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
         };
         /**
          * ToolCall
@@ -1988,6 +2084,49 @@ export interface operations {
             };
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_approval_sessions__session_id__approvals__tool_call_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tool_call_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Answer"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description That tool call isn't waiting for an answer (answered, timed out, or ended). */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

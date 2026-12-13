@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
+import { AllowedTools } from "@/components/chat/allowed-tools";
 import { Composer } from "@/components/chat/composer";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
@@ -40,6 +41,17 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const liveOutputSize = [...run.toolOutput.values()].reduce((total, text) => total + text.length, 0);
   const contentSize =
     messages.length + (run.draft?.length ?? 0) + (run.draftThinking?.length ?? 0) + run.pendingTools.size + liveOutputSize;
+  // A question waiting in a background tab says so in the tab's title (ADR-039).
+  const waiting = run.approval !== null;
+  useEffect(() => {
+    if (!waiting) return;
+    const title = document.title;
+    document.title = `Waiting for you · ${title}`;
+    return () => {
+      document.title = title;
+    };
+  }, [waiting]);
+
   useEffect(() => {
     const el = scroller.current;
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
@@ -72,6 +84,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 running={run.running}
               />
               <SessionCost messages={messages} />
+              <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
             </>
           ) : (
             <Skeleton className="mr-auto h-4 w-48" />
@@ -120,6 +133,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 draftThinking={run.draftThinking}
                 pendingTools={run.pendingTools}
                 toolOutput={run.toolOutput}
+                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
               />
             )}
           </div>

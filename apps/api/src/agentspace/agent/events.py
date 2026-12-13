@@ -17,6 +17,7 @@ Compaction runs inside the run, after `agent_end` (threshold), before a retry th
 adds a second `agent_start`…`agent_end` (overflow), or alone (manual).
 """
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
@@ -146,6 +147,31 @@ class WorkspaceStatusEvent(BaseModel):
     """Why the sandbox couldn't start, when `failed`."""
 
 
+class ToolApprovalRequestEvent(BaseModel):
+    """A tool call waits for the user to allow or deny it (ADR-039); comes after its `tool_execution_start`."""
+
+    type: Literal["tool_approval_request"] = "tool_approval_request"
+    tool_call_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    expires_at: datetime
+    """When the question times out and the call is denied, so the UI can count down."""
+
+
+# How an approval question ended: the user's decision, or no answer in time.
+type ApprovalOutcome = Literal["once", "always", "deny", "timeout"]
+
+
+class ToolApprovalEndEvent(BaseModel):
+    """The approval question for a tool call is closed: answered, or timed out (ADR-039)."""
+
+    type: Literal["tool_approval_end"] = "tool_approval_end"
+    tool_call_id: str
+    outcome: ApprovalOutcome
+    note: str | None = None
+    """The user's note with a denial."""
+
+
 # Any agent event; `type` tells them apart. This is what the API streams to clients.
 # TS: type AgentEvent = AgentStartEvent | TurnStartEvent | ..., a discriminated union on `type`.
 type AgentEvent = Annotated[
@@ -162,6 +188,8 @@ type AgentEvent = Annotated[
     | CompactionStartEvent
     | CompactionEndEvent
     | WorkspaceStatusEvent
-    | RunQueuedEvent,
+    | RunQueuedEvent
+    | ToolApprovalRequestEvent
+    | ToolApprovalEndEvent,
     Field(discriminator="type"),
 ]

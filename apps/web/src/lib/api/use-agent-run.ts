@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { api, errorMessage, type Message } from "./client";
+import { type ApprovalDecision, type ApprovalEnd, type ApprovalRequest, api, errorMessage, type Message } from "./client";
 import { textOf } from "./content";
 import { queryKeys } from "./queries";
 import {
@@ -42,6 +42,10 @@ type RunState = {
   workspaceStarting: boolean;
   /** The run waits in the queue for a free worker; its `agent_start` ends the wait (ADR-037). */
   waitingForWorker: boolean;
+  /** The tool call waiting for the user to allow or deny it (ADR-039); null when none is. */
+  approval: ApprovalRequest | null;
+  /** How each question this run asked was settled, by call id, so its tool call can say so. */
+  approvalOutcomes: Map<string, ApprovalEnd>;
   /** The stream dropped mid-run and is being reopened after the last event seen (ADR-028). */
   reconnecting: boolean;
   error: string | null;
@@ -58,6 +62,8 @@ const idle: RunState = {
   compacting: false,
   workspaceStarting: false,
   waitingForWorker: false,
+  approval: null,
+  approvalOutcomes: new Map(),
   reconnecting: false,
   error: null,
 };
@@ -99,6 +105,7 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         draftThinking: thinking || null,
         pendingTools: new Set(event.pending_tools),
         waitingForWorker: event.queued ?? false,
+        approval: event.approval ?? null,
       };
     }
     case "message_start":
@@ -133,6 +140,12 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       return { ...s, workspaceStarting: event.status === "starting" };
     case "run_queued":
       return { ...s, waitingForWorker: true };
+    case "tool_approval_request":
+      return { ...s, approval: event };
+    case "tool_approval_end": {
+      const approval = s.approval?.tool_call_id === event.tool_call_id ? null : s.approval;
+      return { ...s, approval, approvalOutcomes: new Map(s.approvalOutcomes).set(event.tool_call_id, event) };
+    }
     case "agent_start":
       return { ...s, waitingForWorker: false };
     default:
@@ -302,5 +315,17 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     await api.POST("/sessions/{session_id}/abort", { params: { path: { session_id: sessionId } } });
   }
 
-  return { ...state, queued, send, queue, stop, resume, compact };
+  // Allow or deny the tool call the run waits on (ADR-039). The stream's `tool_approval_end` closes the
+  // card; a 409 means it was already settled (another tab, the time limit), and the stream says how.
+  async function answer(toolCallId: string, decision: ApprovalDecision, note?: string) {
+    const { error, response } = await api.POST("/sessions/{session_id}/approvals/{tool_call_id}", {
+      params: { path: { session_id: sessionId, tool_call_id: toolCallId } },
+      body: { decision, note: note?.trim() || null },
+    });
+    if (!error) return;
+    if (response.status === 409) return;
+    throw new Error(errorMessage(error));
+  }
+
+  return { ...state, queued, send, queue, stop, resume, compact, answer };
 }

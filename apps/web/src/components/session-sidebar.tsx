@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, BookOpen, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
+import { Archive, BookOpen, Hand, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
@@ -73,7 +73,14 @@ export function SessionSidebar() {
               )}
             >
               <span className="min-w-0 flex-1 truncate">{session.title ?? "Untitled session"}</span>
-              {session.running && (
+              {session.awaiting_approval ? (
+                // The run waits on the user (ADR-039): a hand, not a spinner, since nothing moves until they answer.
+                <Hand
+                  aria-label="Waiting for your approval"
+                  className="size-3.5 shrink-0 text-link group-hover:hidden group-focus-within:hidden"
+                  strokeWidth={1.5}
+                />
+              ) : session.running && (
                 <LoaderCircle
                   aria-label="Running"
                   className="size-3.5 shrink-0 animate-spin group-hover:hidden group-focus-within:hidden"
