@@ -12,12 +12,13 @@ locals {
 
 resource "aws_secretsmanager_secret" "settings" {
   for_each = toset(local.secret_names)
-  name     = "agentspace/${each.key}"
+  name     = "${local.name}/${each.key}"
 }
 
-# Its own resource so it can't be destroyed: a new key makes every saved provider key unreadable.
+# Its own resource so it can't be destroyed: a new key makes every saved provider key unreadable. Each environment
+# has its own key, so a staging database copy can't decrypt production's saved keys.
 resource "aws_secretsmanager_secret" "secret_key" {
-  name        = "agentspace/AGENTSPACE_SECRET_KEY"
+  name        = "${local.name}/AGENTSPACE_SECRET_KEY"
   description = "Encrypts users' saved keys. Set once, never change or delete."
 
   lifecycle {

@@ -1,9 +1,9 @@
 # API on AWS: setup and deploy runbook
 
-How the API runs in production (ADR-030, ADR-031, ADR-038): one Docker image, two ECS Fargate services in
-Singapore (`ap-southeast-1`). The **API** (one task, behind a load balancer at `https://api.hackerlab.network`)
-answers requests and queues runs. The **workers** (1–4 tasks, scaled on the run queue) take the runs and drive the
-agent. Postgres is Supabase, Redis is Upstash, and the web app is on Vercel.
+How the API runs on AWS (ADR-030, ADR-031, ADR-038, ADR-040): one Docker image, two ECS Fargate services in
+Singapore (`ap-southeast-1`). The **API** (one task, behind a load balancer) answers requests and queues runs. The
+**workers** (scaled on the run queue) take the runs and drive the agent. Postgres is Supabase, Redis is Upstash, and
+the web app is on Vercel.
 
 ```
 browser → Vercel (web) → /api/* → Cloudflare DNS (grey cloud) → ALB :443 → API task :8000 → Supabase + Upstash
@@ -14,15 +14,55 @@ There are two tools, each with its own job:
 
 | Path | Job | When |
 |---|---|---|
-| `terraform/` | Builds the pieces that rarely change: network, load balancer, certificate, Cloudflare records, roles, secret boxes, cluster, services, worker scaling and alarm. | Once, then whenever you change a `.tf` file |
+| `terraform/` (run through `tf.sh`) | Builds the pieces that rarely change: network, load balancer, certificate, Cloudflare records, roles, secret boxes, cluster, services, worker scaling and alarm. | Once, then whenever you change a `.tf` file |
 | `scripts/set-secrets.sh` | Puts the secret values in their boxes, with hidden input. | Once, and when a secret changes |
-| `scripts/deploy.sh` | Ships the code: build → push → migrate → roll workers → roll API → check `/health`. | Every release |
+| `scripts/deploy.sh` | Ships the code: build (staging) or reuse staging's image (production) → migrate → roll workers → roll API → check `/health`. | Every release |
 
 Terraform owns the house, and `deploy.sh` swaps the furniture: Terraform never touches which image runs.
 
-Cost: about $55–65 a month at rest. That covers the load balancer (~$18), the API task and one worker task (0.5 vCPU
-/ 1 GiB ARM, ~$12 each), public IPv4 addresses (~$15), three secrets ($1.20) and the state bucket (cents). Each extra
-worker under load adds ~$12 a month for the time it runs (`workers_max` caps it at 4).
+Cost: about $55–65 a month at rest **per environment**, so $110–130 for both. Each covers the load balancer (~$18),
+the API task and one worker task (0.5 vCPU / 1 GiB ARM, ~$12 each), public IPv4 addresses (~$15) and the secrets
+(~$2); the state bucket and image repository cost cents. Each extra production worker under load adds ~$12 a month
+for the time it runs (`workers_max` caps it at 4; staging's at 1).
+
+## Two environments
+
+Think of **staging** as the dress rehearsal and **production** as the real show. Every change plays on staging
+first; only what went well there can go to production, and it goes as **the very same image**, not a rebuild.
+
+| | Staging | Production |
+|---|---|---|
+| Branch | `dev` | `main` |
+| API | `https://api-staging.hackerlab.network` | `https://api.hackerlab.network` |
+| Web (Vercel) | Preview deployment of `dev` | Production deployment (`main`) |
+| Supabase project | its own staging project | `pahaqzlwyfalonosbxxd` |
+| Upstash Redis | its own staging database (same region) | the production database |
+| Terraform values | `infra/terraform/env/staging.tfvars` | `infra/terraform/env/prod.tfvars` |
+| Terraform state | `s3://agentspace-tfstate-<account>/agentspace/staging.tfstate` | `.../agentspace/prod.tfstate` |
+| AWS names | `agentspace-staging`, `agentspace-staging-api`, `-worker`, secrets `agentspace-staging/…` | `agentspace-prod`, `agentspace-prod-api`, `-worker`, secrets `agentspace-prod/…` |
+| Workers | 1 | 1–4 |
+
+Every command below takes the environment: `ENV=staging` or `ENV=prod`. There is no default, so nothing touches
+production unless you say `prod`. Both share one AWS account, one state bucket and one image repository
+(`agentspace-api`).
+
+### The release flow
+
+```
+feature branch ──PR──▶ dev ──deploy──▶ staging ──check it──▶ release PR dev → main ──deploy──▶ production
+                               (builds the image)                                  (reuses that image)
+```
+
+1. Merge PRs into `dev` as today.
+2. Deploy `dev` to staging: `git switch dev && git pull && ENV=staging infra/scripts/deploy.sh`. It builds the
+   image, and once staging is healthy marks it "staged".
+3. Try it on staging (the Vercel preview of `dev`).
+4. Open a release PR from `dev` into `main` (`gh pr create --base main --head dev`) and merge it.
+5. Deploy `main` to production: `git switch main && git pull && ENV=prod infra/scripts/deploy.sh`. It doesn't
+   build: it finds the image staging ran for the same code and deploys it.
+
+A hotfix goes the same way: into `dev`, through staging, then a release PR. Production refuses code that never ran
+on staging.
 
 ## What you need first
 
@@ -40,42 +80,83 @@ worker under load adds ~$12 a month for the time it runs (`workers_max` caps it 
    - Keep it in your shell only: `export CLOUDFLARE_API_TOKEN=...`. Never commit it.
 3. **Tools:** `brew install hashicorp/tap/terraform`, Docker Desktop running, plus `jq` and `openssl` (already on
    macOS or Homebrew).
-4. **The two connection URLs** at hand. `set-secrets.sh` asks for them:
+4. **The two connection URLs of the environment you're setting up** at hand. `set-secrets.sh` asks for them:
    - `AGENTSPACE_DATABASE_URL`: in Supabase, go to Connect → **Session pooler** (port 5432, not the direct
      connection: Fargate has no IPv6), and change `postgresql://` to `postgresql+asyncpg://`.
    - `AGENTSPACE_REDIS_URL`: the Upstash `rediss://default:…@….upstash.io:6379` URL.
 
-## First-time setup
+## Things only the owner can do
+
+These need a person at a dashboard. Do them once, before the first-time setup of each environment.
+
+- [ ] **Staging Supabase project:** create a new project in Singapore (`ap-southeast-1`), named `agentspace-staging`.
+  - Put its Project URL (Project Settings → API) in `infra/terraform/env/staging.tfvars` as `supabase_url`, and
+    commit it. `plan` refuses to run until you do.
+  - Keep its **Session pooler** connection URL for `set-secrets.sh` (see "What you need first").
+  - Auth → URL Configuration: set the Site URL to the staging web URL, and add each web URL that signs in to staging
+    (the Vercel preview URL of `dev`, `https://*-<team>.vercel.app/**` for previews, `http://localhost:3000/**`).
+  - Recreate the sign-in providers production has (Auth → Providers).
+- [ ] **Staging Upstash Redis:** create a second database in the same region as production's (Singapore), named
+  `agentspace-staging`, and keep its `rediss://` URL for `set-secrets.sh`.
+- [ ] **Vercel `API_URL` per environment** (Project → Settings → Environment Variables):
+  - Production (`main`): `API_URL=https://api.hackerlab.network`.
+  - Preview (every other branch, `dev` included): `API_URL=https://api-staging.hackerlab.network`, so no preview
+    ever reaches production's data.
+  - Set Vercel's Production Branch to `main` (Settings → Git) once `main` exists.
+  - The same split for `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: production's project
+    for Production, the staging project's (Project Settings → API) for Preview.
+- [ ] **Create the `main` branch from `dev`** once this change is merged: `git push origin origin/dev:refs/heads/main`.
+  Then protect it in GitHub like `dev`.
+- [ ] **Run the setup below, per environment:** bootstrap, plan/apply, set-secrets, deploy. Staging first.
+
+## First-time setup (per environment)
+
+Staging first, then production. With `ENV=staging` (or `ENV=prod`) in front of each command:
 
 ```sh
 export AWS_PROFILE=agentspace CLOUDFLARE_API_TOKEN=...   # in this terminal only
-infra/terraform/bootstrap.sh            # makes the state bucket, runs `terraform init`
-cd infra/terraform
-terraform plan                          # read it: about 30 things to add, nothing to change or destroy
-terraform apply                         # type "yes"; the certificate takes a few minutes
-cd ../..
-infra/scripts/set-secrets.sh            # asks for the database and Redis URLs, generates the secret key
-infra/scripts/deploy.sh                 # the first deploy starts the first task
+export ENV=staging                                       # or prod
+infra/terraform/bootstrap.sh        # the state bucket and image repository (once per account), `terraform init` for $ENV
+infra/terraform/tf.sh plan          # read it: about 30 things to add, nothing to change or destroy
+infra/terraform/tf.sh apply         # type "yes"; the certificate takes a few minutes
+infra/scripts/set-secrets.sh        # asks for $ENV's database and Redis URLs, generates its secret key
+infra/scripts/deploy.sh             # the first deploy starts the first task
 ```
 
-**Never replace or delete `agentspace/AGENTSPACE_SECRET_KEY`.** It encrypts users' saved provider keys: a new one
-makes them all unreadable (ADR-030 §7). Terraform refuses to destroy its box, and `set-secrets.sh` refuses to
-replace it.
+- **Always run Terraform through `infra/terraform/tf.sh`**, never bare `terraform`. It uses the environment's own
+  folder (`.terraform-<env>/`, pointing at its own state file) and its `.tfvars`, so staging's values can never be
+  applied to production. `tf.sh output`, `tf.sh state list` and the rest work too.
+- Production's first deploy needs staging to have run the same code first, so deploy `dev` to staging, release it
+  to `main`, then deploy production.
+
+**Never replace or delete `agentspace-<env>/AGENTSPACE_SECRET_KEY`.** It encrypts users' saved provider keys: a new
+one makes them all unreadable (ADR-030 §7). Each environment has its own. Terraform refuses to destroy its box, and
+`set-secrets.sh` refuses to replace it.
 
 ## Every deploy
 
-Run it from a clean, committed checkout of the code you want to ship, normally `dev` after a merge:
+Run it from a clean checkout of the branch the environment runs, after `git pull`:
 
 ```sh
-infra/scripts/deploy.sh
+git switch dev && git pull && ENV=staging infra/scripts/deploy.sh   # staging
+git switch main && git pull && ENV=prod infra/scripts/deploy.sh     # production
 ```
 
-1. **Build** the image for ARM64, tagged with the commit (`abc1234`).
-2. **Push** it to ECR.
+1. **Check the commit.** The checkout must be clean, and the commit must be on `origin/dev` (staging) or
+   `origin/main` (production), or the script stops and says why.
+   - To try a branch on staging on purpose: `STAGING_ANY_COMMIT=1 ENV=staging infra/scripts/deploy.sh`. Use it
+     rarely: staging then runs code that isn't on `dev`, until the next deploy. Production has no such switch.
+2. **The image.** It is named after the API's code (`build-<tree>`: the git hash of the `apps/api` folder), not the
+   commit, so a merge commit with the same code still finds it.
+   - **Staging** builds it for ARM64 and pushes it to ECR, or reuses it if the same code was built before.
+   - **Production never builds.** It looks for `staged-<tree>`, which staging adds only after it ran that code
+     healthily. If it's missing, it stops: "deploy it to staging first". It then adds `prod-<tree>`, so ECR's
+     cleanup keeps it.
+   - Tasks run the image by its digest (`agentspace-api@sha256:…`): exactly the bytes staging ran.
 3. **Register** task definitions for the API and the workers: a copy of each latest one (Terraform's settings) with
-   the new image.
-4. **Migrate**: a one-off task runs `alembic upgrade head` and the script prints its log. **If it fails, the deploy
-   stops here** and the running service is untouched.
+   the image.
+4. **Migrate** this environment's database: a one-off task runs `alembic upgrade head` and the script prints its
+   log. **If it fails, the deploy stops here** and the running service is untouched.
 5. **Roll the workers** first, so runs the API queues always have a worker to take them:
    - ECS starts the new workers.
    - A busy worker protects itself from being stopped (ADR-038), which would hold the deploy for up to an hour.
@@ -86,6 +167,7 @@ infra/scripts/deploy.sh
    - ECS starts the new task. Once `/health` passes, the load balancer sends it new requests.
    - The old task gets up to 120 s for its open streams, then 100 s for running replies, before it stops (ADR-030 §3).
    - If the new task never gets healthy, ECS rolls back to the old one by itself, and the script says so.
+7. **Staging only: mark the code as staged**, so production may deploy it. Then both check `/health`.
 
 A deploy takes about 5–8 minutes, most of it waiting for the old task to drain.
 
@@ -99,43 +181,47 @@ table, a new nullable column, a new index. To remove or rename something, do it 
 
 ## Changing the setup
 
-Edit the `.tf` files and run `terraform plan`, then `terraform apply`, from `infra/terraform/`. Don't change things
-in the AWS console: the next `apply` puts them back.
+Edit the `.tf` files (or an environment's `env/<env>.tfvars`), then run `ENV=<env> infra/terraform/tf.sh plan` and
+`... tf.sh apply`. Apply to staging first, then production. Don't change things in the AWS console: the next
+`apply` puts them back.
 
 - **A new setting or secret** for the API and workers: edit `local.app_environment` in `ecs.tf` (and `secrets.tf`),
-  apply, run `set-secrets.sh` if you added a secret, then deploy. The new task definitions only go live on the next
+  apply, run `ENV=<env> set-secrets.sh` if you added a secret, then deploy. The new task definitions only go live on the next
   deploy.
-- **Turning the workers on** (once, ADR-038): `terraform apply`, then `deploy.sh` **right away**. Between the two,
-  the new worker tasks fail to start (no image yet) and the alarm fires; that's harmless, because the running API
-  still takes runs itself until the deploy.
-- **Alarm email:** `terraform apply -var alert_email=you@example.com`, then click the link AWS emails you.
-- **More or fewer workers:** `-var workers_max=8` (or `workers_min`, `worker_slots`).
-- **Tracing:** `terraform apply -var langfuse_enabled=true`, then run `set-secrets.sh` and deploy.
-- **A sandbox per session** (ADR-035): `terraform apply -var sandboxes_enabled=true`, then run `set-secrets.sh`
+- **Between the first apply and the first deploy** the worker tasks fail to start (no image yet) and the alarm
+  fires; that's harmless. Deploy right after the first apply.
+- **Alarm email, more or fewer workers, tracing, sandboxes:** set the variable in `env/<env>.tfvars` and commit it,
+  so the setting is written down: `alert_email = "you@example.com"` (then click the link AWS emails you),
+  `workers_max = 8` (or `workers_min`, `worker_slots`).
+- **Tracing:** `langfuse_enabled = true`, apply, then run `set-secrets.sh` and deploy.
+- **A sandbox per session** (ADR-035): `sandboxes_enabled = true`, apply, then run `set-secrets.sh`
   (it asks for the Daytona API key, from the Daytona dashboard's Keys page) and deploy. Files then live in each
   session's sandbox and survive deploys, and `bash` is on for every user.
 
 ## After the first deploy
 
-- **Vercel:** create the project from this repo with root directory `apps/web`, and set
-  `API_URL=https://api.hackerlab.network`.
-- **Supabase:** go to Auth → URL Configuration and add the Vercel URL to the redirect URLs.
-- Check that a long reply streams through Vercel's rewrite without being cut (ADR-030 §8).
+- **Vercel:** create the project from this repo with root directory `apps/web`, and set `API_URL` per environment
+  (see "Things only the owner can do").
+- **Supabase:** in each project, go to Auth → URL Configuration and add that environment's web URLs to the redirect
+  URLs.
+- Check that a long reply streams through Vercel's rewrite without being cut (ADR-030 §8), on both.
 
 ## When something goes wrong
 
-With `export AWS_PROFILE=agentspace AWS_REGION=ap-southeast-1` set:
+With `export AWS_PROFILE=agentspace AWS_REGION=ap-southeast-1 E=prod` set (or `E=staging`):
 
 | What | How |
 |---|---|
-| See live logs | `aws logs tail /ecs/agentspace-api --follow`, workers: `aws logs tail /ecs/agentspace-worker --follow` |
-| How many workers, how busy? | `aws ecs describe-services --cluster agentspace --services agentspace-worker --query 'services[0].[desiredCount,runningCount]'`; the queue: CloudWatch → Metrics → `agentspace` |
-| Alarm `agentspace-runs-waiting` | Runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
-| Is it up? | `curl https://api.hackerlab.network/health` |
-| Roll back the code | `aws ecs list-task-definitions --family-prefix agentspace-api --sort DESC --max-items 3`, then `aws ecs update-service --cluster agentspace --service agentspace-api --task-definition agentspace-api:<previous number>` |
-| Restart the task | `aws ecs update-service --cluster agentspace --service agentspace-api --force-new-deployment` (workers: `--service agentspace-worker`; protected busy ones wait until idle, up to an hour) |
-| Change a secret | `infra/scripts/set-secrets.sh AGENTSPACE_REDIS_URL` (asks for the new value), then restart the task |
-| Bad `terraform apply` | The state bucket is versioned: an older state can be restored from the S3 console |
+| See live logs | `aws logs tail /ecs/agentspace-$E-api --follow`, workers: `aws logs tail /ecs/agentspace-$E-worker --follow` |
+| How many workers, how busy? | `aws ecs describe-services --cluster agentspace-$E --services agentspace-$E-worker --query 'services[0].[desiredCount,runningCount]'`; the queue: CloudWatch → Metrics → `agentspace-$E` |
+| Alarm `agentspace-$E-runs-waiting` | Runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
+| Is it up? | `curl https://api.hackerlab.network/health` (staging: `https://api-staging.hackerlab.network/health`) |
+| Roll back the code | `aws ecs list-task-definitions --family-prefix agentspace-$E-api --sort DESC --max-items 3`, then `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --task-definition agentspace-$E-api:<previous number>` (same for `-worker`) |
+| Restart the task | `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --force-new-deployment` (workers: `--service agentspace-$E-worker`; protected busy ones wait until idle, up to an hour) |
+| Change a secret | `ENV=$E infra/scripts/set-secrets.sh AGENTSPACE_REDIS_URL` (asks for the new value), then restart the tasks |
+| "never ran on staging" | Production found no `staged-` image for this code. Deploy the same code to staging first (`dev`), or check that `main` has nothing `dev` lacks |
+| "isn't on origin/main" | You're deploying a commit that isn't merged into `main`. `git switch main && git pull` |
+| Bad `tf.sh apply` | The state bucket is versioned: an older state can be restored from the S3 console |
 
 A rollback only rolls back the code, not the database. That's one more reason a migration only adds: the old code
 still works on the new tables.
@@ -148,4 +234,7 @@ still works on the new tables.
   The workers scale (ADR-038).
 - **Deploys still cut long runs.** A worker's runs get 100 s on a deploy, then are marked interrupted. Durable runs
   (ADR-014 step 54) are the fix.
-- **No CI.** Terraform and deploys run from a laptop. `terraform fmt`/`validate` aren't in `pnpm check` yet.
+- **No CI deploys.** Terraform and deploys run from a laptop; GitHub Actions deploys are a later step.
+  `terraform fmt`/`validate` aren't in `pnpm check` yet.
+- **One AWS account for both environments.** Different names and state files keep them apart; separate accounts
+  are a stronger wall for later (ADR-040).

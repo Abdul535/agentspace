@@ -3,13 +3,13 @@
 # worker protects itself from scale-in so its runs aren't cut off. `deploy.sh` rolls them before the API.
 
 resource "aws_cloudwatch_log_group" "worker" {
-  name              = "/ecs/agentspace-worker"
+  name              = "/ecs/${local.name}-worker"
   retention_in_days = 30
 }
 
 # What the worker's own code may do in AWS: only change its own scale-in protection, through the ECS agent.
 resource "aws_iam_role" "worker_task" {
-  name = "agentspace-worker-task"
+  name = "${local.name}-worker-task"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -37,8 +37,8 @@ resource "aws_iam_role_policy" "worker_task_protection" {
 
 # Workers only call out (Postgres, Redis, model providers, sandboxes): nothing may reach them.
 resource "aws_security_group" "worker" {
-  name        = "agentspace-worker-task"
-  description = "agentspace worker task: outbound only"
+  name        = "${local.name}-worker-task"
+  description = "${local.name} worker task: outbound only"
   vpc_id      = data.aws_vpc.default.id
 }
 
@@ -50,7 +50,7 @@ resource "aws_vpc_security_group_egress_rule" "worker_out" {
 
 # Like the API's task definition, and `deploy.sh` swaps its image the same way.
 resource "aws_ecs_task_definition" "worker" {
-  family                   = "agentspace-worker"
+  family                   = "${local.name}-worker"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = "512"
@@ -65,7 +65,7 @@ resource "aws_ecs_task_definition" "worker" {
 
   container_definitions = jsonencode([{
     name        = "worker"
-    image       = "${aws_ecr_repository.api.repository_url}:not-deployed-yet"
+    image       = "${data.aws_ecr_repository.api.repository_url}:not-deployed-yet"
     command     = ["agentspace-worker"]
     essential   = true
     stopTimeout = local.stop_timeout
@@ -88,7 +88,7 @@ resource "aws_ecs_task_definition" "worker" {
 }
 
 resource "aws_ecs_service" "worker" {
-  name            = "agentspace-worker"
+  name            = "${local.name}-worker"
   cluster         = aws_ecs_cluster.this.id
   task_definition = aws_ecs_task_definition.worker.arn
   launch_type     = "FARGATE"
@@ -128,7 +128,7 @@ resource "aws_appautoscaling_target" "worker" {
 # "Backlog per worker": runs waiting plus runs being driven, as a share of all workers' slots (ADR-037 §10).
 # Every worker reports the same queue, so its maximum counts it once; in-flight runs and slots add up.
 resource "aws_appautoscaling_policy" "worker_backlog" {
-  name               = "agentspace-worker-backlog"
+  name               = "${local.name}-worker-backlog"
   policy_type        = "TargetTrackingScaling"
   service_namespace  = aws_appautoscaling_target.worker.service_namespace
   resource_id        = aws_appautoscaling_target.worker.resource_id
@@ -148,7 +148,7 @@ resource "aws_appautoscaling_policy" "worker_backlog" {
         metric_stat {
           stat = "Maximum"
           metric {
-            namespace   = "agentspace"
+            namespace   = local.name
             metric_name = "QueuedRuns"
             dimensions {
               name  = "Service"
@@ -163,7 +163,7 @@ resource "aws_appautoscaling_policy" "worker_backlog" {
         metric_stat {
           stat = "Sum"
           metric {
-            namespace   = "agentspace"
+            namespace   = local.name
             metric_name = "RunsInFlight"
             dimensions {
               name  = "Service"
@@ -178,7 +178,7 @@ resource "aws_appautoscaling_policy" "worker_backlog" {
         metric_stat {
           stat = "Sum"
           metric {
-            namespace   = "agentspace"
+            namespace   = local.name
             metric_name = "WorkerSlots"
             dimensions {
               name  = "Service"
@@ -199,7 +199,7 @@ resource "aws_appautoscaling_policy" "worker_backlog" {
 
 # Where alarms go. With `alert_email` set, AWS emails it once to confirm the subscription.
 resource "aws_sns_topic" "alerts" {
-  name = "agentspace-alerts"
+  name = "${local.name}-alerts"
 }
 
 resource "aws_sns_topic_subscription" "alerts_email" {
@@ -212,9 +212,9 @@ resource "aws_sns_topic_subscription" "alerts_email" {
 # Runs are waiting longer than a minute: what users feel. Missing data counts as waiting too, since it means no
 # worker is reporting at all, so a dead worker service pages instead of staying quiet (ADR-037 §10).
 resource "aws_cloudwatch_metric_alarm" "runs_waiting" {
-  alarm_name          = "agentspace-runs-waiting"
-  alarm_description   = "Runs have waited over 60 s for a worker, or no worker is reporting. Check: aws logs tail /ecs/agentspace-worker --since 15m"
-  namespace           = "agentspace"
+  alarm_name          = "${local.name}-runs-waiting"
+  alarm_description   = "Runs have waited over 60 s for a worker, or no worker is reporting. Check: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 15m"
+  namespace           = local.name
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Service = "worker" }
   statistic           = "Maximum"

@@ -1,4 +1,4 @@
-# HTTPS for api.<zone>: the certificate, its DNS records in Cloudflare, and the load balancer (ADR-030 §4).
+# HTTPS for <api_subdomain>.<zone>: the certificate, its DNS records in Cloudflare, and the load balancer (ADR-030 §4).
 
 locals {
   api_domain = "${var.api_subdomain}.${var.zone}"
@@ -43,7 +43,7 @@ resource "aws_acm_certificate_validation" "api" {
 }
 
 resource "aws_lb" "api" {
-  name               = "agentspace-api"
+  name               = "${local.name}-api"
   load_balancer_type = "application"
   internal           = false
   subnets            = data.aws_subnets.default.ids
@@ -53,7 +53,7 @@ resource "aws_lb" "api" {
 }
 
 resource "aws_lb_target_group" "api" {
-  name        = "agentspace-api"
+  name        = "${local.name}-api"
   port        = 8000
   protocol    = "HTTP"
   target_type = "ip"
@@ -102,7 +102,7 @@ resource "aws_lb_listener" "http" {
   }
 }
 
-# api.<zone> → the load balancer. DNS only: Cloudflare's proxy adds its own timeouts and can cut long replies.
+# <api_subdomain>.<zone> → the load balancer. DNS only: Cloudflare's proxy adds its own timeouts and can cut long replies.
 resource "cloudflare_dns_record" "api" {
   zone_id = data.cloudflare_zone.this.zone_id
   name    = local.api_domain

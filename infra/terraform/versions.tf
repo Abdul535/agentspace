@@ -15,9 +15,9 @@ terraform {
     }
   }
 
-  # The bucket name holds the account id, so it's passed by `bootstrap.sh` (`terraform init -backend-config=...`).
+  # One state file per environment (`agentspace/<env>.tfstate`) in one bucket whose name holds the account id, so
+  # both are passed by `bootstrap.sh <env>` (`terraform init -backend-config=...`, ADR-040).
   backend "s3" {
-    key          = "agentspace/prod.tfstate"
     region       = "ap-southeast-1"
     encrypt      = true
     use_lockfile = true
@@ -31,7 +31,7 @@ provider "aws" {
   default_tags {
     tags = {
       app       = "agentspace"
-      env       = "prod"
+      env       = var.env
       managedBy = "terraform"
     }
   }

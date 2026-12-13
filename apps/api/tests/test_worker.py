@@ -338,7 +338,7 @@ def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> 
 
     stats = portal(api).call(runs.queue_stats)
     assert stats.queued == 2 and 89 < stats.oldest_seconds < 120
-    record = metric_record(stats, in_flight=3, slots=8)
+    record = metric_record(stats, in_flight=3, slots=8, namespace="agentspace-staging")
     assert {k: record[k] for k in ("QueuedRuns", "RunsInFlight", "WorkerSlots")} == {
         "QueuedRuns": 2,
         "RunsInFlight": 3,
@@ -346,6 +346,8 @@ def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> 
     }
     # The `_aws` block is what makes CloudWatch read the other fields as metrics.
     declared = cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Metrics"]
+    # Each environment reports to its own namespace, so staging's queue never scales production (ADR-040).
+    assert cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Namespace"] == "agentspace-staging"
     assert {m["Name"] for m in declared} == {"QueuedRuns", "OldestQueuedSeconds", "RunsInFlight", "WorkerSlots"}
 
 

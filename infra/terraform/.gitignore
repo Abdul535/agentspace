@@ -1,4 +1,5 @@
-# Terraform: provider downloads and any local state (state lives in S3, ADR-031)
+# Terraform: provider downloads and any local state (state lives in S3, ADR-031); one data folder per env (ADR-040)
 .terraform/
+.terraform-*/
 *.tfstate
 *.tfstate.*

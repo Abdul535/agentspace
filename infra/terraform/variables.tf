@@ -1,4 +1,18 @@
-# Inputs. The defaults are production's values; none of them is a secret.
+# Inputs. Each environment sets its own in `env/<env>.tfvars` (ADR-040); none of them is a secret.
+
+variable "env" {
+  description = "Which environment this is: staging (the `dev` branch) or prod (the `main` branch). Names every resource."
+  type        = string
+  validation {
+    condition     = contains(["staging", "prod"], var.env)
+    error_message = "env must be \"staging\" or \"prod\". Run Terraform through `infra/terraform/tf.sh`, which picks env/<env>.tfvars."
+  }
+}
+
+locals {
+  # Starts every name (cluster, services, log groups, secrets, load balancer), so the two environments never collide.
+  name = "agentspace-${var.env}"
+}
 
 variable "region" {
   description = "AWS region: the same as Upstash Redis and Supabase Postgres (Singapore), so each call stays close."
@@ -13,15 +27,27 @@ variable "zone" {
 }
 
 variable "api_subdomain" {
-  description = "The API answers at <api_subdomain>.<zone>."
+  description = "The API answers at <api_subdomain>.<zone>: `api` for prod, `api-staging` for staging."
   type        = string
-  default     = "api"
 }
 
 variable "supabase_url" {
-  description = "The Supabase project whose sign-in tokens the API accepts (AGENTSPACE_SUPABASE_URL)."
+  description = "The Supabase project whose sign-in tokens the API accepts (AGENTSPACE_SUPABASE_URL). One project per environment."
   type        = string
-  default     = "https://pahaqzlwyfalonosbxxd.supabase.co"
+  validation {
+    condition     = !strcontains(var.supabase_url, "SET-ME")
+    error_message = "Set supabase_url in env/${var.env}.tfvars to this environment's own Supabase project (Supabase → Project Settings → API → Project URL). See infra/README.md, \"Things only the owner can do\"."
+  }
+  validation {
+    # The placeholder fails only the rule above, so its message is the one shown.
+    condition     = strcontains(var.supabase_url, "SET-ME") || can(regex("^https://[a-z0-9]+\\.supabase\\.co$", var.supabase_url))
+    error_message = "supabase_url must look like https://<project ref>.supabase.co, with no trailing slash."
+  }
+  # Staging on production's project would let staging sign in production's users and share its data.
+  validation {
+    condition     = var.env == "prod" || var.supabase_url != "https://pahaqzlwyfalonosbxxd.supabase.co"
+    error_message = "This is production's Supabase project. Staging needs its own, so it never touches real users."
+  }
 }
 
 variable "sandboxes_enabled" {
