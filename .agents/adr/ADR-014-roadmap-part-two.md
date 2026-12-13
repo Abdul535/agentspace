@@ -189,9 +189,20 @@ ADR-003 stays as it is for steps 1–25.
 50. [ ] **MCP authorization.** Sign in to MCP servers that need OAuth, store
     their tokens per user, and refresh them. Needs step 24.
     *pi:* `packages/mcp/src/oauth/`, `auth-provider.ts`.
-51. [ ] **Tool search.** Offer large tool sets (MCP, step 24) only on demand: the
+51. [x] **Tool search.** (built, ADR-048) Offer large tool sets (MCP, step 24) only on demand: the
     model searches "deferred" tools and loads the ones it needs. Needs step 24.
     *pi:* `durable/src/tool-search/`.
+    Built as follows (ADR-048): `agent/tool_search.py`. When a run's MCP tool
+    definitions pass `tool_search_threshold_tokens` (10,000), they are deferred
+    and the run gets `tool_search` (our own BM25 over names, descriptions and
+    schema text); built-in tools are always offered. A found tool is offered from
+    the next call on, through a new `LoopConfig.get_tools` hook. The result's
+    `details.loaded` is the record: each run rebuilds the loaded set from the
+    whole transcript, so resume and compaction keep it (a minimal step 22). A call
+    to a tool not loaded is refused with how to load it; a loaded MCP tool still
+    asks for approval. The system prompt never lists loaded tools, and loads only
+    append to the tool list, to stay cache-friendly. The chat's `tool_search`
+    card shows the query and how many tools it loaded.
 52. [ ] **Virtual models.** A named model that picks a real one per request
     (cheap for simple turns, strong for hard ones). Needs step 19, which was
     skipped: build it first from ADR-013.

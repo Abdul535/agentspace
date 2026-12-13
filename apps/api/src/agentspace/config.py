@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     max_turns: int = 50
     approval_timeout_seconds: float = Field(default=600, gt=0)
     """How long a tool call waits for the user to allow it before it is denied (ADR-039)."""
+    tool_search_threshold_tokens: int = Field(default=10_000, ge=0)
+    """Above this many tokens of MCP tool definitions in a run, MCP tools are offered on demand through
+    `tool_search` instead of on every call (ADR-048). 0 defers them whenever there are any."""
     max_output_tokens: int = 8192
     """Per model reply. Sent as `max_tokens`; raise it for long file writes."""
     compaction_enabled: bool = True
