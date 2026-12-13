@@ -6,7 +6,7 @@ per session and tools to work in it: `read`, `write`, `edit`, `grep`, `find`, `l
 enabled.
 
 No agent framework. The loop, tool calling, provider adapters and session storage are all in
-this repo ([pi](https://github.com/earendil-works/pi) is the reference design, not a dependency).
+this repo.
 
 ## Stack
 
