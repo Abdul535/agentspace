@@ -5,6 +5,9 @@ Singapore (`ap-southeast-1`). The **API** (one task, behind a load balancer) ans
 **workers** (scaled on the run queue) take the runs and drive the agent. Postgres is Supabase, Redis is Upstash, and
 the web app is on Vercel.
 
+**New AWS account, or removing everything?** Follow [`first-deploy.md`](first-deploy.md): a step-by-step first deploy
+of both environments, and how to tear it all down.
+
 ```
 browser → Vercel (web) → /api/* → Cloudflare DNS (grey cloud) → ALB :443 → API task :8000 → Supabase + Upstash
                                                                      worker tasks (no HTTP) → Supabase + Upstash
