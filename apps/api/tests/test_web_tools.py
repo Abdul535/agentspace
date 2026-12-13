@@ -1,7 +1,9 @@
 """The web tools (ADR-045): `web_fetch` reads a page as Markdown behind the address guard, `web_search` asks Tavily."""
 
 import asyncio
+import gzip
 import json
+import zlib
 from pathlib import Path
 
 import httpx
@@ -44,9 +46,30 @@ def answer(*responses: httpx.Response) -> tuple[httpx.MockTransport, list[httpx.
 
     def handle(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return queue.pop(0) if len(queue) > 1 else queue[0]
+        return streamed(queue.pop(0) if len(queue) > 1 else queue[0])
 
     return httpx.MockTransport(handle), seen
+
+
+def zipped(body: bytes, **headers: str) -> httpx.MockTransport:
+    """A network that answers with `body` as sent on the wire: httpx must not unzip it before the tool reads it."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        async def wire():
+            yield body
+
+        return httpx.Response(200, headers=headers, content=wire())
+
+    return httpx.MockTransport(handle)
+
+
+def streamed(response: httpx.Response) -> httpx.Response:
+    """A fresh copy whose body arrives as a stream, as from the real network (a bytes body is read up front)."""
+
+    async def body():
+        yield response.content
+
+    return httpx.Response(response.status_code, headers=response.headers, content=body())
 
 
 def html(body: str, status: int = 200, **headers: str) -> httpx.Response:
@@ -216,6 +239,61 @@ async def test_a_huge_page_is_read_only_up_to_the_limit(ctx: ToolContext) -> Non
     assert out.details is not None and out.details["cut_at_bytes"] == MAX_DOWNLOAD_BYTES
     assert sent["bytes"] < MAX_DOWNLOAD_BYTES * 2
     assert "first" in joined_text(out.content)
+
+
+async def test_a_compressed_page_is_unzipped(ctx: ToolContext) -> None:
+    seen: list[httpx.Request] = []
+    network = zipped(gzip.compress(PAGE.encode()), **{"content-type": "text/html", "content-encoding": "gzip"})
+    tool = WebFetchTool(
+        lambda: GuardedTransport(
+            httpx.MockTransport(lambda r: seen.append(r) or network.handler(r)),  # ty: ignore[invalid-argument-type]
+            resolve=FakeDns({"example.com": [[PUBLIC]]}),
+        )
+    )
+    assert "# Hello" in await fetch(tool, "https://example.com/", ctx)
+    # Only encodings we unzip ourselves, within the cap, are asked for.
+    assert seen[0].headers["accept-encoding"] == "gzip, deflate"
+
+
+async def test_a_zip_bomb_is_unzipped_only_up_to_the_limit(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 200 MB of zeros zips to ~200 KB: one network chunk would unzip to far more than the cap.
+    bomb = gzip.compress(b"0" * (200 * 2**20), compresslevel=9)
+    largest: list[int] = []
+    real = zlib.decompressobj
+
+    class Watched:
+        """A decompressor that records the biggest piece it hands back."""
+
+        def __init__(self, wbits: int = zlib.MAX_WBITS) -> None:
+            self.inner = real(wbits)
+
+        def decompress(self, data: bytes, max_length: int = 0) -> bytes:
+            out = self.inner.decompress(data, max_length)
+            largest.append(len(out))
+            return out
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.inner, name)
+
+    monkeypatch.setattr(zlib, "decompressobj", Watched)
+    network = zipped(bomb, **{"content-type": "text/plain", "content-encoding": "gzip"})
+    out = await site(network).execute(WebFetchParams(url="https://example.com/bomb"), ctx)
+    assert out.details is not None and out.details["cut_at_bytes"] == MAX_DOWNLOAD_BYTES
+    assert max(largest) <= MAX_DOWNLOAD_BYTES + 1  # one byte over tells "full" from "more to come"
+
+
+@pytest.mark.parametrize("encoding", ["br", "zstd", "compress"])
+async def test_an_encoding_we_cannot_bound_is_refused(encoding: str, ctx: ToolContext) -> None:
+    headers = {"content-type": "text/html", "content-encoding": encoding}
+    network, _ = answer(httpx.Response(200, content=b"xx", headers=headers))
+    with pytest.raises(ToolError, match=encoding):
+        await fetch(site(network), "https://example.com/", ctx)
+
+
+async def test_a_corrupt_compressed_body_is_a_tool_error(ctx: ToolContext) -> None:
+    network = zipped(b"not gzip at all", **{"content-type": "text/html", "content-encoding": "gzip"})
+    with pytest.raises(ToolError, match="compressed"):
+        await fetch(site(network), "https://example.com/", ctx)
 
 
 async def test_a_slow_server_times_out(ctx: ToolContext) -> None:

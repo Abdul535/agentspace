@@ -8,6 +8,7 @@ Only text is read, at most `MAX_DOWNLOAD_BYTES`, within `FETCH_TIMEOUT_SECONDS`.
 
 import asyncio
 import uuid
+import zlib
 from collections.abc import Callable
 from typing import Annotated, Literal
 
@@ -35,6 +36,11 @@ REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 SAVED_PAGES_DIR = ".agentspace/web"
 
 USER_AGENT = "Mozilla/5.0 (compatible; agentspace-web-fetch/1.0)"
+# Only the encodings `zlib` unzips with an output limit, so a small zip bomb can't grow past the cap in memory.
+ACCEPT_ENCODING = "gzip, deflate"
+ZLIB_ENCODINGS = frozenset({"gzip", "x-gzip", "deflate"})
+# zlib's window size plus 32: detect a gzip or a zlib header by itself.
+GZIP_OR_ZLIB = zlib.MAX_WBITS | 32
 ACCEPT = "text/markdown;q=1.0, text/html;q=0.9, text/plain;q=0.8, application/json;q=0.7, */*;q=0.1"
 
 # Text types besides `text/*` that read fine as they are.
@@ -90,6 +96,36 @@ def body_kind(mime: str, start: bytes) -> BodyKind | None:
     return "html" if b"<html" in start[:1024].lower() else "text"
 
 
+async def read_capped(response: httpx.Response, url: httpx.URL) -> tuple[bytes, bool]:
+    """At most `MAX_DOWNLOAD_BYTES` of the body, unzipped here so no step ever holds more; and whether it was cut.
+
+    Reads the raw bytes, not httpx's unzipped ones: httpx unzips each network chunk whole, and a 64 KB chunk of a
+    zip bomb can become ~64 MB before any size check runs. The zipped bytes are capped too, so a stream that
+    unzips to nothing can't run on.
+    """
+    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+    if encoding not in ("", "identity", *ZLIB_ENCODINGS):
+        raise ToolError(f"{url} sent its page compressed as {encoding!r}, which web_fetch can't read.")
+    unzip = None if encoding in ("", "identity") else zlib.decompressobj(GZIP_OR_ZLIB)
+    chunks: list[bytes] = []
+    size = raw_size = 0
+    try:
+        async for raw in response.aiter_raw():
+            raw_size += len(raw)
+            # TS: `x if cond else y` is the ternary `cond ? x : y`.
+            # Asks for one byte more than the room left, so "exactly full" and "more to come" can be told apart.
+            chunk = raw if unzip is None else unzip.decompress(raw, MAX_DOWNLOAD_BYTES - size + 1)
+            chunks.append(chunk)
+            size += len(chunk)
+            if size > MAX_DOWNLOAD_BYTES or raw_size > MAX_DOWNLOAD_BYTES:
+                break  # leaving the stream's block closes the connection; the rest is never read
+    except zlib.error as exc:
+        raise ToolError(f"{url} sent a compressed page that couldn't be unzipped.") from exc
+    data = b"".join(chunks)
+    cut = size > MAX_DOWNLOAD_BYTES or raw_size > MAX_DOWNLOAD_BYTES
+    return data[:MAX_DOWNLOAD_BYTES], cut
+
+
 def decode(data: bytes, charset: str | None) -> str:
     """The body as text, in its declared charset (UTF-8 when unknown); bad bytes become U+FFFD instead of failing."""
     try:
@@ -140,7 +176,12 @@ class WebFetchTool(Tool[WebFetchParams]):
                     trust_env=False,  # no proxy from the environment: the guard must see the real host
                     follow_redirects=False,  # each hop is checked below
                     timeout=httpx.Timeout(self.timeout_seconds),
-                    headers={"User-Agent": USER_AGENT, "Accept": ACCEPT, "Accept-Language": "en-US,en;q=0.9"},
+                    headers={
+                        "User-Agent": USER_AGENT,
+                        "Accept": ACCEPT,
+                        "Accept-Encoding": ACCEPT_ENCODING,
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
                 ) as client,
             ):
                 final, response, data, cut = await self._download(client, start)
@@ -178,15 +219,8 @@ class WebFetchTool(Tool[WebFetchParams]):
                 if not response.is_success:
                     reason = response.reason_phrase or "error"
                     raise ToolError(f"{url} answered {response.status_code} {reason}.")
-                chunks: list[bytes] = []
-                size = 0
-                async for chunk in response.aiter_bytes():
-                    chunks.append(chunk)
-                    size += len(chunk)
-                    if size >= MAX_DOWNLOAD_BYTES:
-                        break  # leaving the block closes the connection; the rest is never read
-                data = b"".join(chunks)
-                return url, response, data[:MAX_DOWNLOAD_BYTES], size >= MAX_DOWNLOAD_BYTES
+                data, cut = await read_capped(response, url)
+                return url, response, data, cut
         raise ToolError(f"{url} redirected more than {MAX_REDIRECTS} times.")
 
     @staticmethod

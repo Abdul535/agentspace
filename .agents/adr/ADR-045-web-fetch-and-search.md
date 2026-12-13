@@ -49,6 +49,10 @@ before each call; `web_search` calls Tavily with the user's own key; both appear
 ### 3. Limits and content types
 - At most **5 MB** is downloaded (the stream stops there and the result says the page was cut), within
   **30 s** for the whole fetch, redirects included.
+- **Zip bombs:** the 5 MB counts unzipped bytes, and no step may hold more. httpx unzips each network chunk
+  whole (a 64 KB gzip chunk can become ~64 MB), so the tool reads the raw bytes and unzips them itself with
+  `zlib`, never asking for more than the room left; the zipped bytes are capped at 5 MB too. It asks only for
+  `gzip, deflate` and refuses any other `Content-Encoding` (`br`, `zstd`), which it can't unzip within a limit.
 - HTML and XHTML become Markdown. `text/*`, JSON, XML, YAML, TOML and `+json`/`+xml` types come back as
   they are. Everything else (images, PDF, video, `application/octet-stream`) is refused with its type named.
   With no `Content-Type`, a NUL byte in the first 1 KB means binary.
