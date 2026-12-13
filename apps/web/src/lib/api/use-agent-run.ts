@@ -3,7 +3,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
-import { type ApprovalDecision, type ApprovalEnd, type ApprovalRequest, api, errorMessage, type Message } from "./client";
+import {
+  type ApprovalDecision,
+  type ApprovalEnd,
+  type ApprovalRequest,
+  api,
+  type ContextFileNote,
+  errorMessage,
+  type Message,
+} from "./client";
 import { textOf } from "./content";
 import { queryKeys } from "./queries";
 import {
@@ -42,6 +50,8 @@ type RunState = {
   workspaceStarting: boolean;
   /** The run waits in the queue for a free worker; its `agent_start` ends the wait (ADR-037). */
   waitingForWorker: boolean;
+  /** The workspace's AGENTS.md / CLAUDE.md this run followed, cut or skipped (ADR-041); empty when it has none. */
+  contextFiles: ContextFileNote[];
   /** The tool call waiting for the user to allow or deny it (ADR-039); null when none is. */
   approval: ApprovalRequest | null;
   /** How each question this run asked was settled, by call id, so its tool call can say so. */
@@ -62,6 +72,7 @@ const idle: RunState = {
   compacting: false,
   workspaceStarting: false,
   waitingForWorker: false,
+  contextFiles: [],
   approval: null,
   approvalOutcomes: new Map(),
   reconnecting: false,
@@ -140,6 +151,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       return { ...s, workspaceStarting: event.status === "starting" };
     case "run_queued":
       return { ...s, waitingForWorker: true };
+    case "context_files":
+      return { ...s, contextFiles: event.files };
     case "tool_approval_request":
       return { ...s, approval: event };
     case "tool_approval_end": {

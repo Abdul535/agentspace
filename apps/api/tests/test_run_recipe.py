@@ -10,7 +10,7 @@ from test_mcp import fake_config
 from test_sandboxes import FakeSandboxes
 from test_skills import make_skill
 
-from agentspace.agent.events import AgentEndEvent, AgentEvent, WorkspaceStatusEvent
+from agentspace.agent.events import AgentEndEvent, AgentEvent, ContextFilesEvent, WorkspaceStatusEvent
 from agentspace.agent.run_recipe import Run, run_recipe
 from agentspace.agent.tool import ToolError
 from agentspace.ai.catalog import ModelInfo
@@ -494,6 +494,65 @@ async def test_a_sandboxed_runs_mcp_server_starts_in_its_sandbox(
     # The server's working folder is the sandbox's workspace, not the session's folder on this server (ADR-036).
     assert Path(str(result.content[0].text)).resolve() == (tmp_path / "box/workspace").resolve()
     assert statuses(events) == ["starting", "ready"]  # the MCP connect opened the sandbox, and the UI heard why
+
+
+# --- context files (ADR-041) ---------------------------------------------------------------------------------------
+
+
+def context_event(events: list[AgentEvent]) -> list[ContextFilesEvent]:
+    """The `context_files` events a run sent."""
+    return [e for e in events if isinstance(e, ContextFilesEvent)]
+
+
+async def test_agents_md_is_in_every_runs_prompt_and_an_edit_shows_on_the_next_run(
+    recipe: Recipe, fake: FakeProvider
+) -> None:
+    fake.replies = [text_reply("ok")]
+    events = await recipe.run(PromptRun(prompt=UserMessage(content="hi")))
+    assert "<project_instructions>" not in fake.contexts[-1].system_prompt
+    assert context_event(events) == []  # nothing found: nothing to tell the UI
+
+    recipe.workspace.mkdir(parents=True, exist_ok=True)
+    (recipe.workspace / "AGENTS.md").write_text("Use tabs.")
+    fake.replies = [text_reply("ok")]
+    events = await recipe.run(PromptRun(prompt=UserMessage(content="hi")))
+    assert '<file path="AGENTS.md">\nUse tabs.\n</file>' in fake.contexts[-1].system_prompt
+    [event] = context_event(events)  # TS: destructuring that also checks there is exactly one
+    assert [(f.path, f.status) for f in event.files] == [("AGENTS.md", "loaded")]
+    assert events.index(event) < [e.type for e in events].index("message_start")  # before the reply
+
+    (recipe.workspace / "AGENTS.md").write_text("Use spaces.")
+    fake.replies = [text_reply("ok")]
+    await recipe.run(PromptRun(prompt=UserMessage(content="hi")))
+    assert "Use spaces." in fake.contexts[-1].system_prompt
+
+
+async def test_a_sandboxed_session_without_a_sandbox_never_gets_one_for_context_files(
+    sandboxed: Recipe, fake: FakeProvider
+) -> None:
+    fake.replies = [text_reply("hello")]
+    await sandboxed.run(PromptRun(prompt=UserMessage(content="hi")))
+    assert sandboxed.sandboxes is not None and sandboxed.sandboxes.boxes == {}
+
+
+async def test_a_sleeping_sandbox_is_woken_so_its_agents_md_is_followed(
+    sandboxed: Recipe, fake: FakeProvider, tmp_path: Path
+) -> None:
+    sandboxed.session.allowed_tools = ["write"]
+    fake.replies = [
+        tool_reply(ToolCall(id="c1", name="write", arguments={"path": "AGENTS.md", "content": "Use tabs."})),
+        text_reply("wrote it"),
+    ]
+    await sandboxed.run(PromptRun(prompt=UserMessage(content="add rules")))
+    box = sandboxed.sandboxes
+    assert box is not None
+    box.running = dict.fromkeys(box.running, False)  # 15 idle minutes later, it stopped
+
+    fake.replies = [text_reply("ok")]
+    events = await sandboxed.run(PromptRun(prompt=UserMessage(content="hi")))
+    assert "Use tabs." in fake.contexts[-1].system_prompt
+    assert statuses(events) == ["starting", "ready"]  # the user sees why the reply waits
+    assert box.starts == 1 and box.creates == 1
 
 
 # --- queues (ADR-003 step 14) ---------------------------------------------------------------------------------------

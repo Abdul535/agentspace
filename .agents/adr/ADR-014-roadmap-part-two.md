@@ -62,10 +62,17 @@ ADR-003 stays as it is for steps 1–25.
     (ADR-004), so `bash` no longer runs on the host with the API's permissions.
     Opt-in per session at first.
     *pi:* `docs/containerization.md`, `durable/src/env/`.
-29. [ ] **Context files.** Read `AGENTS.md` (and `CLAUDE.md`) from the workspace
+29. [x] **Context files.** Read `AGENTS.md` (and `CLAUDE.md`) from the workspace
     into the system prompt's preamble, with a size cap.
     *pi:* `resource-loader.ts`, project trust in `docs/security.md`.
     *opencode:* `instruction-discovery.ts`.
+    Built as follows (ADR-041): `agent/context_files.py` reads `AGENTS.md` then
+    `CLAUDE.md` from the workspace root through `Workspace`, once per run, within
+    32 KiB together (a longer file is cut with a note; binary, invalid UTF-8 or
+    unreadable files are skipped with why). They go last in the system prompt, in
+    `<project_instructions>`, framed below our rules. A sandboxed session reads
+    them only if its sandbox exists (waking it, never creating one). A
+    `context_files` event lets the chat say what the agent follows.
 
 ### Phase 7 — Reliability and cost
 30. [ ] **Auto-retry.** Retry a reply that failed for a passing reason (rate

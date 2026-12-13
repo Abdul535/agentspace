@@ -10,6 +10,7 @@ the API saves it when it queues the run, so the run continues the transcript tha
 ADR-009 places the threshold and overflow checks in `stream_run` in the sessions routes; they moved here.
 """
 
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,13 +19,21 @@ from asyncer import asyncify
 
 from agentspace.agent.approval import AllowTool, ApprovalGate
 from agentspace.agent.compaction import build_context, can_compact, compact, context_tokens
-from agentspace.agent.events import AgentEndEvent, AgentStartEvent, CompactionReason, WorkspaceStatusEvent
+from agentspace.agent.context_files import ContextFile, load_context_files
+from agentspace.agent.events import (
+    AgentEndEvent,
+    AgentStartEvent,
+    CompactionReason,
+    ContextFileNote,
+    ContextFilesEvent,
+    WorkspaceStatusEvent,
+)
 from agentspace.agent.hooks import LoopConfig
 from agentspace.agent.loop import Emit, run_loop
 from agentspace.agent.messages import AgentMessage, convert_to_llm
 from agentspace.agent.prompt import build_system_prompt
 from agentspace.agent.skills import Skill, load_skills
-from agentspace.agent.tool import Tool, ToolContext
+from agentspace.agent.tool import Tool, ToolContext, ToolError
 from agentspace.ai.catalog import CatalogError, ModelInfo, OpenRouterCatalog
 from agentspace.ai.messages import AssistantMessage, Message, strip_images
 from agentspace.ai.overflow import is_context_overflow
@@ -46,6 +55,8 @@ from agentspace.workspace.sandboxes import (
     skills_folder,
     workspace_folder,
 )
+
+log = logging.getLogger(__name__)
 
 
 # TS: `frozen=True` makes instances read-only, like `Readonly<{...}>` enforced at runtime.
@@ -134,6 +145,20 @@ def run_recipe(
     # sandbox after that, and a finished run's stream must not get more events.
     finished = False
 
+    box_name = sandbox_name(settings.sandbox_prefix, session.id)
+
+    async def context_files_for(workspace: Workspace) -> list[ContextFile]:
+        """The workspace's AGENTS.md and CLAUDE.md for this run's prompt (ADR-041)."""
+        if settings.workspace_backend != "local" and sandboxes is not None:
+            # Never create a sandbox just to look: a new one's workspace is empty. One that sleeps is woken.
+            try:
+                if await sandboxes.find(box_name) is None:
+                    return []
+            except ToolError as exc:
+                log.warning("Context files not checked: %s", exc)
+                return []
+        return await load_context_files(workspace)
+
     def workspace_for(emit: Emit, skills: list[Skill]) -> tuple[Workspace, list[Skill]]:
         """This run's workspace, and the skills as its tools reach them (copied into a sandbox, or in place)."""
         if settings.workspace_backend == "local":
@@ -148,7 +173,7 @@ def run_recipe(
 
         open_box = session_box(
             sandboxes,
-            name=sandbox_name(settings.sandbox_prefix, session.id),
+            name=box_name,
             labels={"agentspace.session": session.id, "agentspace.prefix": settings.sandbox_prefix},
             skills=skills,
             on_status=on_status,
@@ -163,12 +188,17 @@ def run_recipe(
         return workspace, [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
 
     async def agent(
-        emit: Emit, tools: list[Tool], skills: list[Skill], workspace: Workspace, approvals: ApprovalGate
+        emit: Emit,
+        tools: list[Tool],
+        skills: list[Skill],
+        workspace: Workspace,
+        approvals: ApprovalGate,
+        context_files: list[ContextFile],
     ) -> None:
         """One pass of the agent loop over the transcript so far."""
         info = await find_model()
         # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets.
-        system_prompt = build_system_prompt(session.system_prompt, tools, skills)
+        system_prompt = build_system_prompt(session.system_prompt, tools, skills, context_files=context_files)
         active.trace.set_system_prompt(system_prompt)
         # Only when the catalog says so: an unknown model gets the images, and a refusal is a normal error.
         blind = info is not None and not info.image_input
@@ -250,20 +280,25 @@ def run_recipe(
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
         # One workspace for the whole run, so a retry after compaction reuses the sandbox it opened.
         workspace, skills = workspace_for(emit, found_skills)
+        # Read once per run, so an edit shows on the next run; the UI says what was followed, cut or skipped.
+        context_files = await context_files_for(workspace)
+        if context_files:
+            notes = [ContextFileNote(path=f.path, status=f.status, reason=f.reason or None) for f in context_files]
+            await emit(ContextFilesEvent(files=notes))
         # Inside the run, so the stream is already open while slow servers are waited for.
         # Never for a read-only session: an MCP tool can do anything its server does, writes included.
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         if mcp and mcp_servers and allows_mcp(session.tools):
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
         approvals = approvals_for(emit, tools)
-        await agent(emit, tools, skills, workspace, approvals)
+        await agent(emit, tools, skills, workspace, approvals, context_files)
         if not settings.compaction_enabled:
             return
         last = active.messages[-1] if active.messages else None
         if isinstance(last, AssistantMessage) and is_context_overflow(last):
             # Once only: if the retry overflows too, compacting again won't make room, so the error stands.
             if await compact_now(emit, "overflow"):
-                await agent(emit, tools, skills, workspace, approvals)
+                await agent(emit, tools, skills, workspace, approvals, context_files)
             return
         if await over_threshold():
             await compact_now(emit, "threshold")

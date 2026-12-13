@@ -1710,6 +1710,9 @@
             "$ref": "#/components/schemas/WorkspaceStatusEvent"
           },
           {
+            "$ref": "#/components/schemas/ContextFilesEvent"
+          },
+          {
             "$ref": "#/components/schemas/RunQueuedEvent"
           },
           {
@@ -1726,6 +1729,7 @@
             "agent_start": "#/components/schemas/AgentStartEvent",
             "compaction_end": "#/components/schemas/CompactionEndEvent",
             "compaction_start": "#/components/schemas/CompactionStartEvent",
+            "context_files": "#/components/schemas/ContextFilesEvent",
             "message_end": "#/components/schemas/MessageEndEvent",
             "message_start": "#/components/schemas/MessageStartEvent",
             "message_update": "#/components/schemas/MessageUpdateEvent",
@@ -1992,6 +1996,64 @@
         ],
         "title": "CompactionSummaryMessage",
         "description": "A summary standing in for the older part of the transcript, so it fits the model's window (ADR-009)."
+      },
+      "ContextFileNote": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "loaded",
+              "cut",
+              "skipped"
+            ],
+            "title": "Status"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "status"
+        ],
+        "title": "ContextFileNote",
+        "description": "What became of one context file this run (ADR-041), for the UI to say."
+      },
+      "ContextFilesEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "context_files",
+            "title": "Type",
+            "default": "context_files"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ContextFileNote"
+            },
+            "type": "array",
+            "title": "Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files"
+        ],
+        "title": "ContextFilesEvent",
+        "description": "The project's context files (AGENTS.md, CLAUDE.md) the run found, sent once after `agent_start` (ADR-041).\n\nNot sent when the workspace has none."
       },
       "Cost": {
         "properties": {

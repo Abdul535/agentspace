@@ -5,6 +5,7 @@ Built on every run rather than stored, so the tool list and rules always match t
 
 from collections.abc import Sequence
 
+from agentspace.agent.context_files import ContextFile, format_context_files_for_prompt
 from agentspace.agent.skills import Skill, format_skills_for_prompt
 from agentspace.agent.tool import Tool
 
@@ -21,9 +22,16 @@ WORKSPACE = (
 SKILL_FOLDERS = "Skill folders listed in <skills> can be read, but not changed."
 
 
-def build_system_prompt(preamble: str, tools: Sequence[Tool], skills: Sequence[Skill] = ()) -> str:
-    """The preamble, then `<tools>`, `<rules>`, `<workspace>` and `<skills>` sections, tagged so the model can tell
-    them apart. `<skills>` is left out without skills, or without a tool to read them with (ADR-016)."""
+def build_system_prompt(
+    preamble: str,
+    tools: Sequence[Tool],
+    skills: Sequence[Skill] = (),
+    *,
+    context_files: Sequence[ContextFile] = (),
+) -> str:
+    """The preamble, then `<tools>`, `<rules>`, `<workspace>`, `<skills>` and `<project_instructions>` sections,
+    tagged so the model can tell them apart. `<skills>` is left out without skills, or without a tool to read
+    them with (ADR-016); `<project_instructions>` without context files (ADR-041)."""
     names = {tool.name for tool in tools}  # TS: a set comprehension, like new Set(tools.map((t) => t.name))
     rules: list[str] = []
     # Without the dedicated file tools, point the model at bash for them, as pi does.
@@ -43,5 +51,8 @@ def build_system_prompt(preamble: str, tools: Sequence[Tool], skills: Sequence[S
     if skills and reader:
         sections["workspace"] += " " + SKILL_FOLDERS
         sections["skills"] = format_skills_for_prompt(list(skills), reader)
+    # Last, below everything of ours: the project's files are user content and must not outrank our rules.
+    if project := format_context_files_for_prompt(context_files):  # TS: `:=` assigns and tests in one go
+        sections["project_instructions"] = project
     tagged = (f"<{name}>\n{body}\n</{name}>" for name, body in sections.items())
     return "\n\n".join([preamble.strip(), *tagged])
