@@ -10,12 +10,13 @@ from agentspace.tools.find import FindTool
 from agentspace.tools.grep import GrepTool
 from agentspace.tools.ls import LsTool
 from agentspace.tools.read import ReadTool
+from agentspace.tools.todo import TodoTool
 from agentspace.tools.write import WriteTool
 
 # Every built-in tool class by its name, the name the model calls it by.
 # TS: a dict comprehension, like Object.fromEntries(classes.map((c) => [c.name, c])).
 TOOL_CLASSES: dict[str, type[Tool]] = {
-    cls.name: cls for cls in (ReadTool, BashTool, EditTool, WriteTool, GrepTool, FindTool, LsTool)
+    cls.name: cls for cls in (ReadTool, BashTool, EditTool, WriteTool, GrepTool, FindTool, LsTool, TodoTool)
 }
 
 # TS: type ToolSetName = "all" | "coding" | "read_only"
@@ -25,8 +26,9 @@ type ToolSetName = Literal["all", "coding", "read_only"]
 # expanded names, so changing a preset here never changes existing sessions.
 TOOL_SETS: dict[ToolSetName, tuple[str, ...]] = {
     "all": tuple(TOOL_CLASSES),  # TS: Object.keys(TOOL_CLASSES); dicts keep insertion order
-    "coding": ("read", "bash", "edit", "write"),
-    "read_only": ("read", "grep", "find", "ls"),
+    # `todo` is in every preset: it changes nothing outside the conversation (ADR-042).
+    "coding": ("read", "bash", "edit", "write", "todo"),
+    "read_only": ("read", "grep", "find", "ls", "todo"),
 }
 
 

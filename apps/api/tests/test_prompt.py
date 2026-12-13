@@ -6,7 +6,7 @@ from agentspace.tools import TOOL_SETS, build_tools
 def test_prompt_lists_the_tools_and_their_rules_once() -> None:
     prompt = build_system_prompt("  You help.\n", build_tools(TOOL_SETS["coding"], bash=True))
     assert prompt.startswith("You help.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash")
-    assert "- write: Create or overwrite files\n</tools>" in prompt
+    assert "- write: Create or overwrite files\n- todo: Keep a task list" in prompt
     rules = prompt.split("<rules>\n")[1].split("\n</rules>")[0].splitlines()
     assert rules[0] == "- Use bash for file operations like ls, rg, find"
     assert "- Use edit for targeted changes. Batch changes to one file in a single call." in rules

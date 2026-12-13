@@ -135,8 +135,16 @@ ADR-003 stays as it is for steps 1–25.
 39. [ ] **Versioned workspace.** Keep every snapshot as a history of the
     workspace's files: browse, diff and restore any version, and give each
     branch (step 25) its own line of versions. Builds on step 38.
-40. [ ] **Todo tool.** The model keeps a short task list the UI shows next to the
+40. [x] **Todo tool.** (built, ADR-042) The model keeps a short task list the UI shows next to the
     chat, for long jobs. *opencode:* `tool/todowrite.txt`.
+    Built as follows: a `todo` tool (`tools/todo.py`) that takes the whole list each call
+    (at most 20 items of 200 characters, status pending/in_progress/completed/cancelled),
+    never asks for approval and is in every preset. No table: the list is the
+    `details.todos` of the latest successful `todo` result in the transcript, so it
+    survives reloads and worker changes and reaches the UI through the result's
+    `message_end`. A Tasks panel above the composer (`todo-panel.tsx`, `lib/todos.ts`)
+    shows progress, the current task, "Stopped" when no run is going, and a warning
+    when the last update was refused.
 41. [ ] **Web fetch and search tools.** Fetch a URL as Markdown, and search the
     web. Opt-in like `bash`, since they reach the network.
     *opencode:* `websearch.ts`, `tool/html-markdown.ts`.

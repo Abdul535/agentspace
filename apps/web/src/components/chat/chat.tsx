@@ -13,6 +13,7 @@ import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
 import { SessionCost } from "@/components/chat/session-cost";
 import { ThinkingPicker } from "@/components/chat/thinking-picker";
+import { TodoPanel } from "@/components/chat/todo-panel";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -203,6 +204,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               </Button>
             </div>
           )}
+          <TodoPanel messages={messages} running={run.running} />
           <Composer
             value={input}
             blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}

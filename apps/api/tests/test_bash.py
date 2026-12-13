@@ -121,8 +121,8 @@ def assert_dead(pid: int) -> None:
 
 
 def test_bash_needs_the_server_switch_whatever_the_session_stores() -> None:
-    assert [t.name for t in build_tools(TOOL_SETS["coding"], bash=False)] == ["read", "edit", "write"]
-    assert [t.name for t in build_tools(TOOL_SETS["coding"], bash=True)] == ["read", "bash", "edit", "write"]
+    assert [t.name for t in build_tools(TOOL_SETS["coding"], bash=False)] == ["read", "edit", "write", "todo"]
+    assert [t.name for t in build_tools(TOOL_SETS["coding"], bash=True)] == ["read", "bash", "edit", "write", "todo"]
 
 
 async def test_running_command_streams_its_output_so_far(ctx: ToolContext) -> None:

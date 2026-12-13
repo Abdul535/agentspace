@@ -6,6 +6,7 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  ListTodo,
   LoaderCircle,
   PencilLine,
   Search,
@@ -28,6 +29,7 @@ const icons: Record<string, typeof Wrench> = {
   grep: Search,
   find: FileSearch,
   ls: FolderOpen,
+  todo: ListTodo,
 };
 
 // The icon for a tool by name, with a wrench for tools we don't know.
