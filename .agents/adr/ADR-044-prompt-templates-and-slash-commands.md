@@ -61,7 +61,10 @@ when a user asks for per-project commands`.
 - **Edits:** last write wins. A template belongs to one person, and two tabs
   saving the same template is rare and harmless.
 - **The expanded prompt** is at most 100,000 characters (a big skill plus
-  arguments); past it the expansion is refused with a 422.
+  arguments); past it the expansion is refused with a 422. The cap is checked
+  while the placeholders are filled, not after: a body repeating `$ARGUMENTS`
+  thousands of times with long arguments stops at the cap instead of building
+  hundreds of megabytes first.
 
 ### 3. Argument syntax (pi's, minus slices, plus opencode's leftovers)
 Arguments are split bash-style (pi's `parseCommandArgs`): spaces separate,

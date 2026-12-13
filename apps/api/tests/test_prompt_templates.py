@@ -12,6 +12,7 @@ from sqlmodel import select
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
 
 from agentspace.agent.prompt_templates import (
+    ExpansionTooLongError,
     MissingArgumentsError,
     argument_hint,
     expand_template,
@@ -27,6 +28,8 @@ from agentspace.session.models import PromptTemplateRow, UserRow
 
 ALICE = auth(make_token(sub="alice"))
 BOB = auth(make_token(sub="bob"))
+# A cap no ordinary test comes near.
+BIG = 1_000_000
 
 # --- What counts as a command (§4) ---
 
@@ -63,44 +66,55 @@ def test_an_unclosed_quote_is_kept_as_text() -> None:
 
 
 def test_positional_arguments_and_all_arguments_are_substituted() -> None:
-    assert expand_template("Review $1 for $2.", "app.py bugs") == "Review app.py for bugs."
-    assert expand_template("Do: $ARGUMENTS", "a  b") == "Do: a  b"
-    assert expand_template("Do: $@", "a b") == "Do: a b"
+    assert expand_template("Review $1 for $2.", "app.py bugs", BIG) == "Review app.py for bugs."
+    assert expand_template("Do: $ARGUMENTS", "a  b", BIG) == "Do: a  b"
+    assert expand_template("Do: $@", "a b", BIG) == "Do: a b"
 
 
 def test_a_missing_argument_refuses_the_command_with_its_usage() -> None:
     with pytest.raises(MissingArgumentsError) as caught:
-        expand_template("Review $1 for $2.", "app.py")
+        expand_template("Review $1 for $2.", "app.py", BIG)
     assert caught.value.needed == 2 and caught.value.given == 1
     assert caught.value.usage == "<1> <2>"
 
 
 def test_a_default_makes_an_argument_optional() -> None:
-    assert expand_template("Review $1 for ${2:-anything odd}.", "app.py") == "Review app.py for anything odd."
-    assert expand_template("Focus: ${ARGUMENTS:-everything}", "") == "Focus: everything"
-    assert expand_template("Focus: ${ARGUMENTS:-everything}", "tests") == "Focus: tests"
+    assert expand_template("Review $1 for ${2:-anything odd}.", "app.py", BIG) == "Review app.py for anything odd."
+    assert expand_template("Focus: ${ARGUMENTS:-everything}", "", BIG) == "Focus: everything"
+    assert expand_template("Focus: ${ARGUMENTS:-everything}", "tests", BIG) == "Focus: tests"
 
 
 def test_extra_arguments_go_into_the_last_placeholder() -> None:
-    assert expand_template("Translate $1", "hello big world") == "Translate hello big world"
-    assert expand_template("$1 then $2", "a b c") == "a then b c"
+    assert expand_template("Translate $1", "hello big world", BIG) == "Translate hello big world"
+    assert expand_template("$1 then $2", "a b c", BIG) == "a then b c"
 
 
 def test_extra_arguments_stay_put_when_the_body_shows_them_all() -> None:
-    assert expand_template("$1 | $ARGUMENTS", "a b c") == "a | a b c"
+    assert expand_template("$1 | $ARGUMENTS", "a b c", BIG) == "a | a b c"
 
 
 def test_a_body_without_placeholders_gets_the_arguments_after_a_blank_line() -> None:
-    assert expand_template("Write tests.", "for login") == "Write tests.\n\nfor login"
-    assert expand_template("Write tests.", "") == "Write tests."
+    assert expand_template("Write tests.", "for login", BIG) == "Write tests.\n\nfor login"
+    assert expand_template("Write tests.", "", BIG) == "Write tests."
 
 
 def test_an_escaped_dollar_is_literal() -> None:
-    assert expand_template(r"Costs \$5, ask $1", "why") == "Costs $5, ask why"
+    assert expand_template(r"Costs \$5, ask $1", "why", BIG) == "Costs $5, ask why"
 
 
 def test_argument_text_is_never_expanded_again() -> None:
-    assert expand_template("Say $1", "$2") == "Say $2"
+    assert expand_template("Say $1", "$2", BIG) == "Say $2"
+
+
+def test_an_expansion_stops_as_soon_as_it_passes_the_cap() -> None:
+    # 3,000 copies of a 100,000-character argument would be 300 MB if built before checking.
+    with pytest.raises(ExpansionTooLongError):
+        expand_template("$ARGUMENTS" * 3_000, "x" * 100_000, max_chars=100_000)
+    assert expand_template("$1 $1", "ab", max_chars=5) == "ab ab"
+    with pytest.raises(ExpansionTooLongError):
+        expand_template("$1 $1", "ab", max_chars=4)
+    with pytest.raises(ExpansionTooLongError):
+        expand_template("Plain body", "more", max_chars=10)
 
 
 def test_the_usage_hint_comes_from_the_placeholders() -> None:

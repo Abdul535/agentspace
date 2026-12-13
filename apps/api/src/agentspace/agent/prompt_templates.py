@@ -119,10 +119,20 @@ class MissingArgumentsError(ValueError):
         self.needed, self.given, self.usage = needed, given, usage
 
 
-def expand_template(body: str, raw_args: str) -> str:
-    """The body with its placeholders filled from the typed arguments (ADR-044 §3).
+class ExpansionTooLongError(ValueError):
+    """The expanded prompt would pass the cap; raised as soon as it does, before it is built in full."""
 
-    Raises `MissingArgumentsError` when a placeholder without a default has no argument.
+    def __init__(self, max_chars: int) -> None:
+        super().__init__(f"expands past {max_chars:,} characters")
+        self.max_chars = max_chars
+
+
+def expand_template(body: str, raw_args: str, max_chars: int) -> str:
+    """The body with its placeholders filled from the typed arguments (ADR-044 §3), at most `max_chars` long.
+
+    Raises `MissingArgumentsError` when a placeholder without a default has no argument, and
+    `ExpansionTooLongError` once the result passes `max_chars`: a body that repeats `$ARGUMENTS` thousands of
+    times must not build hundreds of megabytes before anything checks the size.
     """
     raw_args = raw_args.strip()
     args = parse_args(raw_args)
@@ -132,9 +142,14 @@ def expand_template(body: str, raw_args: str) -> str:
     if found.highest == 0 and not found.all_args:
         # No placeholder at all: what was typed is added as extra context (opencode).
         body = body.replace("\\$", "$")
-        return f"{body}\n\n{raw_args}" if raw_args else body
+        text = f"{body}\n\n{raw_args}" if raw_args else body
+        if len(text) > max_chars:
+            raise ExpansionTooLongError(max_chars)
+        return text
     # Leftover arguments join the last placeholder, unless `$ARGUMENTS` already shows them (opencode).
     spill = not found.all_args and len(args) > found.highest
+    # The body's text outside its placeholders is spent first; each value filled in spends the rest.
+    budget = [max_chars - len(PLACEHOLDER.sub("", body))]
 
     def fill(match: re.Match[str]) -> str:
         """One placeholder's text; called once per match, so argument text is never expanded again."""
@@ -151,7 +166,11 @@ def expand_template(body: str, raw_args: str) -> str:
                 if spill and position == found.highest
                 else (args[position - 1] if position <= len(args) else "")
             )
-        return value if value or default_target is None else default
+        text = value if value or default_target is None else default
+        budget[0] -= len(text)
+        if budget[0] < 0:
+            raise ExpansionTooLongError(max_chars)
+        return text
 
     return PLACEHOLDER.sub(fill, body)
 

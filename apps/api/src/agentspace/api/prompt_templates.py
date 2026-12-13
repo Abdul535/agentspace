@@ -19,6 +19,7 @@ from agentspace.agent.prompt_templates import (
     MAX_NAME_LENGTH,
     SKILL_PREFIX,
     TEMPLATE_NAME_PATTERN,
+    ExpansionTooLongError,
     MissingArgumentsError,
     argument_hint,
     expand_skill,
@@ -281,7 +282,12 @@ async def expand_command(body: ExpandRequest, db: DBDep, user: UserDep, settings
         if row is None:
             raise unknown(name)
         try:
-            text = expand_template(row.body, args)
+            text = expand_template(row.body, args, MAX_EXPANDED_CHARS)
+        except ExpansionTooLongError as exc:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"/{name} expands to more than {MAX_EXPANDED_CHARS:,} characters, too long to send.",
+            ) from exc
         except MissingArgumentsError as exc:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
