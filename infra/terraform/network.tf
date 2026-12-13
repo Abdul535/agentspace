@@ -18,8 +18,8 @@ data "aws_subnets" "default" {
 }
 
 resource "aws_security_group" "alb" {
-  name        = "agentspace-alb"
-  description = "agentspace load balancer: HTTP and HTTPS from anywhere"
+  name        = "${local.name}-alb"
+  description = "${local.name} load balancer: HTTP and HTTPS from anywhere"
   vpc_id      = data.aws_vpc.default.id
 }
 
@@ -49,8 +49,8 @@ resource "aws_vpc_security_group_egress_rule" "alb_to_task" {
 }
 
 resource "aws_security_group" "task" {
-  name        = "agentspace-api-task"
-  description = "agentspace API task: port 8000 from the load balancer only"
+  name        = "${local.name}-api-task"
+  description = "${local.name} API task: port 8000 from the load balancer only"
   vpc_id      = data.aws_vpc.default.id
 }
 

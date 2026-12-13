@@ -39,7 +39,6 @@ type BuildLoop = Callable[[ActiveRun], LoopFn]
 # Where a worker's metrics go: one JSON object per report; stdout in production, a list in tests.
 type MetricSink = Callable[[dict[str, object]], None]
 
-METRICS_NAMESPACE = "agentspace"
 
 # How often an idle worker lifts its scale-in protection, and a busy one checks it is due for renewal.
 GUARD_SECONDS = 15.0
@@ -126,14 +125,14 @@ def cloudwatch(record: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
-def metric_record(stats: QueueStats, in_flight: int, slots: int) -> dict[str, object]:
+def metric_record(stats: QueueStats, in_flight: int, slots: int, namespace: str) -> dict[str, object]:
     """One CloudWatch Embedded Metric Format record: CloudWatch turns its fields into metrics (ADR-037 §10)."""
     return {
         "_aws": {
             "Timestamp": int(time.time() * 1000),
             "CloudWatchMetrics": [
                 {
-                    "Namespace": METRICS_NAMESPACE,
+                    "Namespace": namespace,
                     "Dimensions": [["Service"]],
                     "Metrics": [
                         {"Name": "QueuedRuns", "Unit": "Count"},
@@ -164,6 +163,7 @@ class Worker:
         poll_seconds: float = 2.0,
         metrics_seconds: float = 60.0,
         metrics: MetricSink | None = None,
+        metrics_namespace: str = "agentspace",
         guard: ScaleInGuard | None = None,
     ) -> None:
         self.runs = runs
@@ -172,6 +172,7 @@ class Worker:
         self.poll_seconds = poll_seconds
         self.metrics_seconds = metrics_seconds
         self.metrics = metrics
+        self.metrics_namespace = metrics_namespace
         self.guard = guard
         self.stopping = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
@@ -188,6 +189,7 @@ class Worker:
             poll_seconds=settings.worker_poll_seconds,
             metrics_seconds=settings.worker_metrics_seconds,
             metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
+            metrics_namespace=settings.worker_metrics_namespace,
             guard=from_environment(settings.worker_scale_in_protection, lambda: bool(runs.runs)),
         )
 
@@ -259,7 +261,7 @@ class Worker:
         while True:
             try:
                 stats = await self.runs.queue_stats()
-                sink(metric_record(stats, len(self.runs.runs), self.concurrency))
+                sink(metric_record(stats, len(self.runs.runs), self.concurrency, self.metrics_namespace))
             except Exception:
                 log.exception("Reporting the queue depth failed")
             await asyncio.sleep(self.metrics_seconds)

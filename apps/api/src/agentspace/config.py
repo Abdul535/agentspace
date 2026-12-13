@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     (ADR-037 §10). Off by default, so a dev terminal isn't filled with them."""
     worker_metrics_seconds: float = Field(default=60, gt=0)
     """How often a worker reports the queue depth, when `worker_metrics` is on."""
+    worker_metrics_namespace: str = "agentspace"
+    """The CloudWatch namespace the queue metrics go to. One per environment (`agentspace-staging`, ADR-040), so
+    staging's queue never scales production's workers."""
     worker_scale_in_protection: bool = False
     """Protect this ECS task from scale-in while its worker drives runs (ADR-038). Only in an ECS task: it needs
     the `ECS_AGENT_URI` ECS sets, and a task role allowed `ecs:UpdateTaskProtection`."""

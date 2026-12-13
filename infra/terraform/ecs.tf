@@ -1,36 +1,22 @@
-# The API itself: image registry, logs, the role ECS runs it with, the task definition and the service (ADR-030).
+# The API itself: the shared image repository, logs, the role ECS runs it with, the task definition and the service
+# (ADR-030, ADR-040).
 # Terraform owns all of it except which image runs: `infra/scripts/deploy.sh` copies the latest task definition
 # with a new image, migrates, and rolls the service, as CompanyOS's `ecs-deploy.sh` does.
 
-resource "aws_ecr_repository" "api" {
+# One image repository for every environment, so production runs the very image staging ran (ADR-040).
+# `bootstrap.sh` makes it, like the state bucket: it belongs to the account, not to one environment's state.
+data "aws_ecr_repository" "api" {
   name = "agentspace-api"
-
-  image_scanning_configuration {
-    scan_on_push = true
-  }
-}
-
-# Keep the last 20 images: enough to roll back, without paying to store every build.
-resource "aws_ecr_lifecycle_policy" "api" {
-  repository = aws_ecr_repository.api.name
-  policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "keep the last 20 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 20 }
-      action       = { type = "expire" }
-    }]
-  })
 }
 
 resource "aws_cloudwatch_log_group" "api" {
-  name              = "/ecs/agentspace-api"
+  name              = "/ecs/${local.name}-api"
   retention_in_days = 30
 }
 
 # The role ECS uses to start the task: pull the image, write logs, read our secrets (and nothing else).
 resource "aws_iam_role" "execution" {
-  name = "agentspace-api-execution"
+  name = "${local.name}-api-execution"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -60,7 +46,7 @@ resource "aws_iam_role_policy" "read_secrets" {
 }
 
 resource "aws_ecs_cluster" "this" {
-  name = "agentspace"
+  name = local.name
 }
 
 locals {
@@ -74,11 +60,13 @@ locals {
       { name = "AGENTSPACE_SUPABASE_URL", value = var.supabase_url },
       { name = "AGENTSPACE_AUTO_MIGRATE", value = "false" },
       { name = "AGENTSPACE_SHUTDOWN_GRACE_SECONDS", value = "100" },
+      # Each environment's queue metrics apart, so staging's queue never scales production's workers (ADR-040).
+      { name = "AGENTSPACE_WORKER_METRICS_NAMESPACE", value = local.name },
     ],
-    # Each session's files and commands in its own Daytona sandbox, named apart from dev ones (ADR-035).
+    # Each session's files and commands in its own Daytona sandbox, named apart from dev and the other env (ADR-035).
     var.sandboxes_enabled ? [
       { name = "AGENTSPACE_WORKSPACE_BACKEND", value = "daytona" },
-      { name = "AGENTSPACE_SANDBOX_PREFIX", value = "agentspace-prod" },
+      { name = "AGENTSPACE_SANDBOX_PREFIX", value = local.name },
     ] : [],
   )
   app_secrets = [for name, arn in local.secret_arns : { name = name, valueFrom = arn }]
@@ -88,7 +76,7 @@ locals {
 # on the next deploy. Until the first deploy it points at a tag that doesn't exist, which is why the service starts
 # with 0 tasks.
 resource "aws_ecs_task_definition" "api" {
-  family                   = "agentspace-api"
+  family                   = "${local.name}-api"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = "512"
@@ -103,7 +91,7 @@ resource "aws_ecs_task_definition" "api" {
 
   container_definitions = jsonencode([{
     name         = "api"
-    image        = "${aws_ecr_repository.api.repository_url}:not-deployed-yet"
+    image        = "${data.aws_ecr_repository.api.repository_url}:not-deployed-yet"
     essential    = true
     portMappings = [{ containerPort = 8000, protocol = "tcp" }]
     stopTimeout  = local.stop_timeout
@@ -124,7 +112,7 @@ resource "aws_ecs_task_definition" "api" {
 }
 
 resource "aws_ecs_service" "api" {
-  name            = "agentspace-api"
+  name            = "${local.name}-api"
   cluster         = aws_ecs_cluster.this.id
   task_definition = aws_ecs_task_definition.api.arn
   launch_type     = "FARGATE"

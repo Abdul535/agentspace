@@ -9,5 +9,9 @@ output "load_balancer_dns" {
 }
 
 output "ecr_repository" {
-  value = aws_ecr_repository.api.repository_url
+  value = data.aws_ecr_repository.api.repository_url
+}
+
+output "env" {
+  value = var.env
 }

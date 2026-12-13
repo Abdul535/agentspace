@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Fill the secret boxes Terraform made (`infra/terraform/secrets.tf`) with their values. Asks only for the ones still
-# empty, with hidden input, so values never pass through Terraform, the shell history or a chat.
-# Pass a name to replace that one secret's value: `infra/scripts/set-secrets.sh AGENTSPACE_REDIS_URL`.
+# Fill one environment's secret boxes, made by Terraform (`infra/terraform/secrets.tf`), with their values:
+# `ENV=staging infra/scripts/set-secrets.sh`. Asks only for the ones still empty, with hidden input, so values never
+# pass through Terraform, the shell history or a chat. Each environment has its own database, Redis and secret key.
+# Pass a name to replace that one secret's value: `ENV=prod infra/scripts/set-secrets.sh AGENTSPACE_REDIS_URL`.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 
@@ -10,7 +11,7 @@ has_value() { aws secretsmanager get-secret-value --secret-id "$SECRET_PREFIX$1"
 # Ask for a value without echoing it, check how it starts, and store it.
 ask() {
   local name="$1" prefix="$2" value
-  read -rsp "Paste $name (starts with '$prefix'; input is hidden): " value
+  read -rsp "Paste $ENV's $name (starts with '$prefix'; input is hidden): " value
   echo
   [[ "$value" == "$prefix"* ]] || die "$name must start with '$prefix'"
   aws secretsmanager put-secret-value --secret-id "$SECRET_PREFIX$name" --secret-string "$value" >/dev/null
@@ -32,7 +33,8 @@ if [[ $# -gt 0 ]]; then
   [[ "$1" != AGENTSPACE_SECRET_KEY ]] || die "AGENTSPACE_SECRET_KEY is never replaced: saved keys would become unreadable"
   [[ -n "$(prefix_of "$1")" ]] || die "unknown secret $1"
   ask "$1" "$(prefix_of "$1")"
-  echo "Restart the task to use it: aws ecs update-service --cluster $CLUSTER --service $APP --force-new-deployment"
+  echo "Restart the tasks to use it: aws ecs update-service --cluster $CLUSTER --service $APP --force-new-deployment"
+  echo "  and: aws ecs update-service --cluster $CLUSTER --service $WORKER --force-new-deployment"
   exit 0
 fi
 
