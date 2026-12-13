@@ -23,6 +23,7 @@ dependencies = [
     { name = "alembic" },
     { name = "asyncer" },
     { name = "asyncpg" },
+    { name = "cronsim" },
     { name = "cryptography" },
     { name = "daytona" },
     { name = "fastapi", extra = ["standard"] },
@@ -50,6 +51,7 @@ requires-dist = [
     { name = "alembic", specifier = ">=1.20.1" },
     { name = "asyncer", specifier = ">=0.0.20" },
     { name = "asyncpg", specifier = ">=0.32.0" },
+    { name = "cronsim", specifier = ">=2.9" },
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "daytona", specifier = "==0.232.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.163.1" },
@@ -589,6 +591,14 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d8/53/6f443c9a4a8358a93a6792e2acffb9d9d5cb0a5cfd8802644b7b1c9a02e4/colorama-0.4.6.tar.gz", hash = "sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44", size = 27697, upload-time = "2022-10-25T02:36:22.414Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl", hash = "sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6", size = 25335, upload-time = "2022-10-25T02:36:20.889Z" },
+]
+
+[[package]]
+name = "cronsim"
+version = "2.9"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/84/8e/954a8bfd82ce74157bbcf9f5510152f0f3d3927eed7923e016b97eee6099/cronsim-2.9-py3-none-any.whl", hash = "sha256:fcee664c9a206ac06913d8fc4b41b5fc1bd9c38b8242b0d5cb14d21f142b8bda", size = 14605, upload-time = "2026-11-23T08:30:36.143Z" },
 ]
 
 [[package]]

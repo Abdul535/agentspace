@@ -174,9 +174,19 @@ ADR-003 stays as it is for steps 1–25.
     string is escaped and a CSP blocks the rest. Mid-run it says the reply in
     progress is missing. An Export button in the chat header, with a tooltip,
     loading and error states.
-45. [ ] **Scheduled runs.** Start a prompt on a session on a timer ("every
+45. [x] **Scheduled runs.** (built, ADR-046) Start a prompt on a session on a timer ("every
     morning, check X"), with a list of schedules and their past runs.
     *opencode:* `automation.ts`, `automation/`.
+    Built as follows (ADR-046): a `schedules` row per schedule (an interval in minutes, or a
+    5-field cron in an IANA time zone, at most every 5 minutes, 20 per user) and a
+    `schedule_fires` row per due time. Every worker runs a `Scheduler` (`schedules/scheduler.py`)
+    that ticks every 15 s: it claims due rows with `FOR UPDATE SKIP LOCKED`, moves
+    `next_fire_at` on and records the fire in one transaction (a unique `(schedule_id, due_at)`
+    backs "once"), then queues the prompt with the ordinary `RunManager.enqueue`. Missed times
+    fire once, marked late; a busy session or a full cap skips; 3 failures in a row (no key,
+    runs ending in error) pause it with the reason; an archived session pauses it at once. A
+    Schedules page lists each one with its next run and last result, pause/resume, delete and
+    its past runs, each linking to the session.
 
 ### Phase 9 — Bigger agents
 46. [ ] **Async tasks.** A tool can start slow work (a long `bash` command, a

@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, BookOpen, FileText, Hand, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
+import { Archive, BookOpen, CalendarClock, FileText, Hand, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
@@ -130,6 +130,17 @@ export function SessionSidebar() {
         >
           <FileText className="size-4" strokeWidth={1.5} />
           Templates
+        </Link>
+        <Link
+          href="/schedules"
+          aria-current={pathname === "/schedules" ? "page" : undefined}
+          className={cn(
+            "flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            "aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:shadow-[inset_2px_0_0_var(--primary)]",
+          )}
+        >
+          <CalendarClock className="size-4" strokeWidth={1.5} />
+          Schedules
         </Link>
         <Link
           href="/mcp"

@@ -702,6 +702,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Schedules
+         * @description The caller's schedules, oldest first, each with its next run and latest result.
+         */
+        get: operations["list_schedules_schedules_get"];
+        put?: never;
+        /**
+         * Create Schedule
+         * @description Schedule a prompt on one of the caller's sessions. 404 for an unknown session, 422 for a bad time, 409 if
+         *     the caller has as many as they may.
+         */
+        post: operations["create_schedule_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Schedule
+         * @description Delete the schedule and its history; a run it already started goes on.
+         */
+        delete: operations["delete_schedule_schedules__schedule_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Schedule
+         * @description Pause or resume; resuming skips the times that passed while paused.
+         */
+        patch: operations["update_schedule_schedules__schedule_id__patch"];
+        trace?: never;
+    };
+    "/schedules/{schedule_id}/fires": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Fires
+         * @description The schedule's past runs, newest first; page with `before`.
+         */
+        get: operations["list_fires_schedules__schedule_id__fires_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -905,6 +974,19 @@ export interface components {
              */
             from_provider: boolean;
         };
+        /**
+         * Cron
+         * @description A 5-field cron expression, read on the schedule's time zone's wall clock.
+         */
+        Cron: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "cron";
+            /** Expression */
+            expression: string;
+        };
         /** @enum {string} */
         Decision: "once" | "always" | "deny";
         /** @enum {string} */
@@ -929,6 +1011,45 @@ export interface components {
         };
         /** @enum {string} */
         ExportFormat: "markdown" | "html";
+        /** @enum {string} */
+        FireOutcome: "firing" | "queued" | "skipped" | "failed";
+        /**
+         * FirePage
+         * @description A page of a schedule's past runs, newest first.
+         */
+        FirePage: {
+            /** Fires */
+            fires: components["schemas"]["FirePublic"][];
+            /** Next Before */
+            next_before: string | null;
+        };
+        /**
+         * FirePublic
+         * @description One time a schedule fired, and what came of it.
+         */
+        FirePublic: {
+            /** Id */
+            id: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /**
+             * Fired At
+             * Format: date-time
+             */
+            fired_at: string;
+            outcome: components["schemas"]["FireOutcome"];
+            /** Detail */
+            detail: string | null;
+            /** Run Id */
+            run_id: string | null;
+            run_status: components["schemas"]["RunStatus"] | null;
+            /** Late */
+            late: boolean;
+        };
+        Frequency: components["schemas"]["Interval"] | components["schemas"]["Cron"];
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -956,6 +1077,19 @@ export interface components {
         ImageInput: {
             /** Data */
             data: string;
+        };
+        /**
+         * Interval
+         * @description Every `minutes` of real elapsed time, whatever the wall clock does.
+         */
+        Interval: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "interval";
+            /** Minutes */
+            minutes: number;
         };
         /**
          * McpServerCreate
@@ -1383,6 +1517,65 @@ export interface components {
              */
             queued: boolean;
             approval?: components["schemas"]["ToolApprovalRequestEvent"] | null;
+        };
+        /** @enum {string} */
+        RunStatus: "queued" | "running" | "done" | "aborted" | "error" | "interrupted";
+        /**
+         * ScheduleCreate
+         * @description A new schedule: what to send, to which session, and when.
+         */
+        ScheduleCreate: {
+            /** Session Id */
+            session_id: string;
+            /** Name */
+            name: string;
+            /** Prompt */
+            prompt: string;
+            frequency: components["schemas"]["Frequency"];
+            /**
+             * Timezone
+             * @default UTC
+             */
+            timezone: string;
+        };
+        /**
+         * SchedulePublic
+         * @description A schedule as the API returns it.
+         */
+        SchedulePublic: {
+            /** Id */
+            id: string;
+            /** Session Id */
+            session_id: string;
+            /** Session Title */
+            session_title: string | null;
+            /** Name */
+            name: string;
+            /** Prompt */
+            prompt: string;
+            frequency: components["schemas"]["Frequency"];
+            /** Timezone */
+            timezone: string;
+            status: components["schemas"]["ScheduleStatus"];
+            /** Pause Reason */
+            pause_reason: string | null;
+            /** Next Fire At */
+            next_fire_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            last_fire: components["schemas"]["FirePublic"] | null;
+        };
+        /** @enum {string} */
+        ScheduleStatus: "active" | "paused";
+        /**
+         * ScheduleUpdate
+         * @description Pause or resume a schedule.
+         */
+        ScheduleUpdate: {
+            status: components["schemas"]["ScheduleStatus"];
         };
         /**
          * SessionCreate
@@ -3218,6 +3411,157 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Expanded"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_schedules_schedules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePublic"][];
+                };
+            };
+        };
+    };
+    create_schedule_schedules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_schedule_schedules__schedule_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_schedule_schedules__schedule_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScheduleUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SchedulePublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_fires_schedules__schedule_id__fires_get: {
+        parameters: {
+            query?: {
+                before?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FirePage"];
                 };
             };
             /** @description Validation Error */

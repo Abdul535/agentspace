@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from agentspace.config import get_settings
+from agentspace.schedules import models as schedule_models  # noqa: F401  (the same, for ADR-046)
 from agentspace.session import models  # noqa: F401  (registers the tables on SQLModel.metadata)
 
 # this is the Alembic Config object, which provides
