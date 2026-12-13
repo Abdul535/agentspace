@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
+from agentspace.agent.approval import Answer
 from agentspace.agent.compaction import build_context, can_compact
 from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
@@ -66,8 +67,12 @@ class SessionPublic(BaseModel):
     thinking_level: ThinkingLevel
     created_at: datetime
     updated_at: datetime
+    allowed_tools: list[str] = []
+    """Tools the user said "always allow" for: their calls run without asking (ADR-039)."""
     running: bool = False
     """Whether a run is in progress; a client that just loaded can attach to it at `GET .../events`."""
+    awaiting_approval: bool = False
+    """Whether that run waits for the user to allow or deny a tool call (ADR-039)."""
 
 
 # TS: interface SessionDetail extends SessionPublic
@@ -84,12 +89,15 @@ class SessionUpdate(BaseModel):
 
     model: str | None = Field(default=None, min_length=1)
     thinking_level: ThinkingLevel | None = None
+    allowed_tools: list[str] | None = Field(default=None, max_length=200)
+    """The whole list of tools to always allow; leave one out and it asks again (ADR-039)."""
 
 
-def public(session: SessionRow, running: bool) -> SessionPublic:
+def public(session: SessionRow, running: bool, awaiting_approval: bool = False) -> SessionPublic:
     """The session as the API returns it, with whether it is running right now (on any server)."""
     out = SessionPublic.model_validate(session, from_attributes=True)
     out.running = running
+    out.awaiting_approval = awaiting_approval
     return out
 
 
@@ -167,8 +175,8 @@ async def create_session(body: SessionCreate, store: StoreDep, settings: Setting
 async def list_sessions(store: StoreDep, runs: RunsDep) -> list[SessionPublic]:
     """All sessions, most recently active first."""
     running = await runs.running_sessions(store.db, store.user_id)
-    # TS: (await store.listAll()).map((s) => public(s, running.has(s.id)))
-    return [public(s, s.id in running) for s in await store.list_all()]
+    # TS: (await store.listAll()).map((s) => public(s, running.has(s.id), running.get(s.id) ?? false))
+    return [public(s, s.id in running, running.get(s.id, False)) for s in await store.list_all()]
 
 
 @router.get("/{session_id}")
@@ -176,7 +184,8 @@ async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) ->
     """One session and its saved transcript; while it runs, `GET .../events` also has the reply in progress."""
     # TS: `**dict` spreads keyword arguments: new SessionDetail({ ...public, messages }).
     messages = await store.messages(session.id)
-    out = public(session, await is_running(runs, store, session.id))
+    row = await runs.active(store.db, session.id)
+    out = public(session, row is not None, row is not None and row.awaiting_approval)
     return SessionDetail(**out.model_dump(), messages=messages, can_continue=can_continue(build_context(messages)))
 
 
@@ -196,6 +205,9 @@ async def update_session(body: SessionUpdate, session: SessionRowDep, store: Sto
     if body.thinking_level is not None and body.thinking_level != (previous := session.thinking_level):
         await store.set_thinking_level(session, body.thinking_level)
         await store.append(session, NoticeMessage(text=f"Switched thinking from {previous} to {body.thinking_level}"))
+    if body.allowed_tools is not None:
+        # Deduped in order: the list is shown back to the user as is.
+        await store.set_allowed_tools(session, list(dict.fromkeys(body.allowed_tools)))
     return public(session, running=False)
 
 
@@ -417,3 +429,14 @@ async def abort_run(session: SessionRowDep, runs: RunsDep, response: Response) -
             raise HTTPException(status.HTTP_409_CONFLICT, "This session has no run in progress.")
         case "stopping":
             response.status_code = status.HTTP_202_ACCEPTED
+
+
+@router.post(
+    "/{session_id}/approvals/{tool_call_id}",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "That tool call isn't waiting for an answer (answered, timed out, or ended)."}},
+)
+async def answer_approval(tool_call_id: str, body: Answer, session: SessionRowDep, runs: RunsDep) -> None:
+    """Allow or deny the tool call the run waits on (ADR-039); the run's stream shows the answer that counted."""
+    if not await runs.answer(session.id, tool_call_id, body):
+        raise HTTPException(status.HTTP_409_CONFLICT, "This tool call is no longer waiting for an answer.")

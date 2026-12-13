@@ -82,6 +82,8 @@ class Tool[P: BaseModel](ABC):
     params: type[P]  # TS: the schema class itself (like `typeof Schema`), not an instance
     execution_mode: ClassVar[ExecutionMode] = "parallel"
     """"sequential" makes every call in a batch that includes this tool run one at a time."""
+    needs_approval: ClassVar[bool] = False
+    """Ask the user before each call runs (ADR-039), unless they allowed the tool for the session."""
 
     # TS: abstract execute(args: P, ctx: ToolContext): Promise<ToolResult>
     @abstractmethod

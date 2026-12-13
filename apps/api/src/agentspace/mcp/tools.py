@@ -97,6 +97,7 @@ class McpTool(Tool[McpArgs]):
     """One tool of one MCP server; `name`, `description` and `snippet` are set per instance, not per class."""
 
     params = McpArgs
+    needs_approval = True  # acts on the user's other accounts with their secrets: they allow it first (ADR-039)
 
     def __init__(self, *, name: str, server: str, info: McpToolInfo, get_client: GetClient, timeout: float) -> None:
         self.name = name

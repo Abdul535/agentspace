@@ -423,6 +423,7 @@ def statuses(events: list[AgentEvent]) -> list[str]:
 async def test_a_sandboxed_run_has_bash_and_its_files_land_in_the_sandbox(
     sandboxed: Recipe, fake: FakeProvider, tmp_path: Path
 ) -> None:
+    sandboxed.session.allowed_tools = ["bash"]  # as the user's "always": bash asks first otherwise (ADR-039)
     fake.replies = [
         tool_reply(ToolCall(id="c1", name="bash", arguments={"command": "echo hi > made.txt"})),
         text_reply("made it"),
@@ -482,6 +483,7 @@ async def test_a_sandboxed_runs_mcp_server_starts_in_its_sandbox(
     sandboxed: Recipe, fake: FakeProvider, tmp_path: Path
 ) -> None:
     sandboxed.mcp_servers = [fake_config()]
+    sandboxed.session.allowed_tools = ["mcp__fake__cwd"]  # as the user's "always": MCP tools ask first (ADR-039)
     fake.replies = [tool_reply(ToolCall(id="c1", name="mcp__fake__cwd", arguments={})), text_reply("there")]
     try:
         events = await sandboxed.run(PromptRun(prompt=UserMessage(content="where are you?")))

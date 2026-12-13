@@ -32,6 +32,10 @@ export type ToolResultMessage = Schemas["ToolResultMessage"];
 export type ToolCall = Schemas["ToolCall"];
 export type AgentEvent = Schemas["AgentEvent"];
 export type RunSnapshot = Schemas["RunSnapshot"];
+// Tool approval (ADR-039): the question a run waits on, how it was settled, and the user's choices.
+export type ApprovalRequest = Schemas["ToolApprovalRequestEvent"];
+export type ApprovalEnd = Schemas["ToolApprovalEndEvent"];
+export type ApprovalDecision = Schemas["Answer"]["decision"];
 export type ModelInfo = Schemas["ModelInfo"];
 export type ThinkingLevel = Schemas["ThinkingLevel"];
 export type SkillPublic = Schemas["SkillPublic"];

@@ -8,7 +8,15 @@ import { ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { ToolCallView } from "@/components/chat/tool-call";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import type { AssistantMessage, CompactionSummaryMessage, Message, ToolResultMessage } from "@/lib/api/client";
+import type {
+  ApprovalDecision,
+  ApprovalEnd,
+  ApprovalRequest,
+  AssistantMessage,
+  CompactionSummaryMessage,
+  Message,
+  ToolResultMessage,
+} from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
 
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
@@ -17,6 +25,13 @@ const plugins = { code };
 // Blur-fade each streamed word in instead of letting chunks pop; staggered so a big chunk ripples in rather than flashing at once.
 const streamAnimation: AnimateOptions = { animation: "blurIn", sep: "word", duration: 300, stagger: 20, easing: "ease-out" };
 
+/** The run's approval questions (ADR-039): the open one, how earlier ones ended, and how to answer. */
+export type Approvals = {
+  open: ApprovalRequest | null;
+  outcomes: Map<string, ApprovalEnd>;
+  answer: (toolCallId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
+};
+
 /** The transcript: user prompts, assistant replies with their thinking and tool calls inline, and notices as dividers. Tool results render inside their call. */
 export function MessageList({
   messages,
@@ -24,12 +39,14 @@ export function MessageList({
   draftThinking,
   pendingTools,
   toolOutput,
+  approvals,
 }: {
   messages: Message[];
   draft: string | null;
   draftThinking: string | null;
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
+  approvals: Approvals;
 }) {
   const results = new Map<string, ToolResultMessage>();
   for (const message of messages) {
@@ -60,6 +77,7 @@ export function MessageList({
               results={results}
               pendingTools={pendingTools}
               toolOutput={toolOutput}
+              approvals={approvals}
             />
           );
         }
@@ -134,11 +152,13 @@ function AssistantReply({
   results,
   pendingTools,
   toolOutput,
+  approvals,
 }: {
   message: AssistantMessage;
   results: Map<string, ToolResultMessage>;
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
+  approvals: Approvals;
 }) {
   if (message.stop_reason === "error" || message.stop_reason === "aborted") {
     return (
@@ -169,6 +189,9 @@ function AssistantReply({
             result={results.get(block.id)}
             pending={pendingTools.has(block.id)}
             liveOutput={toolOutput.get(block.id)}
+            approval={approvals.open?.tool_call_id === block.id ? approvals.open : undefined}
+            outcome={approvals.outcomes.get(block.id)}
+            onAnswer={(decision, note) => approvals.answer(block.id, decision, note)}
           />
         );
       })}

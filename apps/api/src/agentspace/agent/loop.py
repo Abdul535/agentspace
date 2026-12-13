@@ -24,6 +24,7 @@ import copy
 import dataclasses
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -440,7 +441,7 @@ async def prepare_tool_call(
             text = f"Tool call blocked: before_tool_call failed: {type(exc).__name__}: {exc}"
             return FinishedCall(error_result(call, text))
         if decision is not None and decision.block:
-            message = error_result(call, decision.reason or "Tool execution was blocked.")
+            message = error_result(call, decision.reason or "Tool execution was blocked.", decision.details)
             return FinishedCall(message, terminate=decision.terminate)
     return PreparedCall(call=call, tool=tool, args=args)
 
@@ -494,6 +495,8 @@ async def finalize_tool_call(
     return FinishedCall(message, terminate=terminate)
 
 
-def error_result(call: ToolCall, text: str) -> ToolResultMessage:
-    """A failed tool result carrying `text` as the explanation for the model."""
-    return ToolResultMessage(tool_call_id=call.id, tool_name=call.name, content=[TextContent(text=text)], is_error=True)
+def error_result(call: ToolCall, text: str, details: dict[str, Any] | None = None) -> ToolResultMessage:
+    """A failed tool result carrying `text` as the explanation for the model, and `details` for the UI."""
+    return ToolResultMessage(
+        tool_call_id=call.id, tool_name=call.name, content=[TextContent(text=text)], details=details, is_error=True
+    )

@@ -47,7 +47,7 @@ and a step is ticked here with a short "Built as follows" when it lands.
 ADR-003 stays as it is for steps 1–25.
 
 ### Phase 6 — Safety (before anyone else can reach the app)
-26. [ ] **Tool approval.** A `before_tool_call` policy that pauses a call and
+26. [x] **Tool approval.** (built, ADR-039) A `before_tool_call` policy that pauses a call and
     asks the user: allow once, allow always for this session, or deny (the model
     gets the reason). An approval card in the chat, an API route to answer it,
     and per-tool rules (`bash` asks, `read` doesn't). The run waits on the

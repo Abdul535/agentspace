@@ -65,6 +65,8 @@ class Settings(BaseSettings):
     """Skill folders (each with a `SKILL.md`) shared by every session, read-only to the model (ADR-016).
     Defaults to `skills` in `data_dir`."""
     max_turns: int = 50
+    approval_timeout_seconds: float = Field(default=600, gt=0)
+    """How long a tool call waits for the user to allow it before it is denied (ADR-039)."""
     max_output_tokens: int = 8192
     """Per model reply. Sent as `max_tokens`; raise it for long file writes."""
     compaction_enabled: bool = True

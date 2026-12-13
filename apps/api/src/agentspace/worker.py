@@ -29,6 +29,7 @@ from agentspace.scale_in import ScaleInGuard, from_environment
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
+from agentspace.session.store import SessionStore
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +72,12 @@ def recipe_builder(services: Services) -> BuildLoop:
                 )
                 # Not held while the model works.
                 await release(db)
+
+            async def allow_tool(tool: str) -> None:
+                """Save "always allow `tool`" on the session, with a connection of its own (ADR-039)."""
+                async with services.db_factory() as db:
+                    await SessionStore(db, session.user_id).allow_tool(session.id, tool)
+
             recipe = Run(session=session, provider=provider, workspace=settings.workspaces_dir / session.id, active=run)
             if compact:
                 await run_recipe(recipe, "compact", settings=settings)(emit)
@@ -83,6 +90,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 mcp=services.mcp,
                 mcp_servers=servers,
                 sandboxes=services.sandboxes,
+                allow_tool=allow_tool,
             )(emit)
 
         return loop

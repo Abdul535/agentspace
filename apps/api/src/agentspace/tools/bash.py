@@ -45,6 +45,7 @@ class BashTool(Tool[BashParams]):
     """Runs a shell command in the workspace and returns the end of its output."""
 
     name = "bash"
+    needs_approval = True  # runs any program: the user allows it first (ADR-039)
     description = (
         "Execute a bash command in the workspace folder. Returns stdout and stderr. Output is truncated to the "
         f"last {MAX_LINES} lines or {MAX_BYTES // 1024}KB, whichever is hit first; if truncated, the full output is "

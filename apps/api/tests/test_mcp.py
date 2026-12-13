@@ -359,6 +359,8 @@ def test_a_run_offers_mcp_tools_and_calls_them(client: TestClient, fake: FakePro
     off = client.post("/mcp-servers", json={"name": "off", "command": PYTHON, "args": [FAKE_SERVER], "enabled": False})
     assert off.status_code == 201
     session_id = client.post("/sessions", json={"tool_set": "coding"}).json()["id"]
+    # Allowed up front, as the user's "always": MCP tools ask first otherwise (ADR-039).
+    client.patch(f"/sessions/{session_id}", json={"allowed_tools": ["mcp__fake__echo"]})
     fake.replies = [
         tool_reply(ToolCall(id="c1", name="mcp__fake__echo", arguments={"text": "from mcp"})),
         text_reply("Done."),

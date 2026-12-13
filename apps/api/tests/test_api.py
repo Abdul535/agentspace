@@ -162,6 +162,8 @@ def test_running_bash_streams_tool_execution_updates_over_sse(tmp_path: Path, fa
     ]
     with TestClient(app) as client:
         session_id = client.post("/sessions", json={}).json()["id"]
+        # Allowed up front, as the user's "always": bash asks first otherwise (ADR-039).
+        client.patch(f"/sessions/{session_id}", json={"allowed_tools": ["bash"]})
         events = sse_events(client.post(f"/sessions/{session_id}/messages", json={"content": "run it"}).text)
         saved = client.get(f"/sessions/{session_id}").json()["messages"]
 
