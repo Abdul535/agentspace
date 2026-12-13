@@ -3,5 +3,5 @@
 env           = "staging"
 api_subdomain = "api-staging"
 # The staging Supabase project's URL (Supabase → Project Settings → API). `plan` refuses until it is set.
-supabase_url = "https://SET-ME.supabase.co"
+supabase_url = "https://ytgxjazvpjosmcuqtkat.supabase.co"
 workers_max  = 1
