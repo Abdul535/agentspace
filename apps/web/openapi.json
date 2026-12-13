@@ -774,6 +774,68 @@
         }
       }
     },
+    "/sessions/{session_id}/export": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Export Session File",
+        "description": "The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress.",
+        "operationId": "export_session_file_sessions__session_id__export_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ExportFormat",
+              "default": "markdown"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The session as a file, sent as an attachment.",
+            "content": {
+              "text/markdown": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/models": {
       "get": {
         "tags": [
@@ -2100,6 +2162,13 @@
           "terminated",
           "finish_turn",
           "interrupted"
+        ]
+      },
+      "ExportFormat": {
+        "type": "string",
+        "enum": [
+          "markdown",
+          "html"
         ]
       },
       "HTTPValidationError": {

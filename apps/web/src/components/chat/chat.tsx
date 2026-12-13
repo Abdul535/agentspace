@@ -8,6 +8,7 @@ import { ActivityPanel } from "@/components/chat/activity-panel";
 import { AllowedTools } from "@/components/chat/allowed-tools";
 import { Composer } from "@/components/chat/composer";
 import { ContextFilesNote } from "@/components/chat/context-files-note";
+import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
 import { SessionCost } from "@/components/chat/session-cost";
@@ -86,6 +87,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               />
               <SessionCost messages={messages} />
               <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
+              <ExportSession sessionId={sessionId} empty={messages.length === 0} running={run.running} />
             </>
           ) : (
             <Skeleton className="mr-auto h-4 w-48" />
