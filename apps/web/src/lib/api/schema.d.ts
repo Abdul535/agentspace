@@ -483,7 +483,7 @@ export interface paths {
         };
         /**
          * List Provider Keys
-         * @description Every registered provider, with the caller's saved key for it or none.
+         * @description Every key the caller can save, with the saved one for each or none.
          */
         get: operations["list_provider_keys_provider_keys_get"];
         put?: never;
@@ -1091,6 +1091,8 @@ export interface components {
             /** Minutes */
             minutes: number;
         };
+        /** @enum {string} */
+        KeyPurpose: "model" | "search";
         /**
          * McpServerCreate
          * @description A new server: a stdio `command` with its args and env, or a remote `url` with its headers.
@@ -1450,6 +1452,7 @@ export interface components {
             provider: string;
             /** Label */
             label: string;
+            purpose: components["schemas"]["KeyPurpose"];
             /** Last4 */
             last4: string | null;
             /** Updated At */
@@ -1472,6 +1475,7 @@ export interface components {
             provider: string;
             /** Label */
             label: string;
+            purpose: components["schemas"]["KeyPurpose"];
             /** Last4 */
             last4: string | null;
             /** Updated At */

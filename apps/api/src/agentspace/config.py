@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     enable_bash: bool = False
     """Give sessions the `bash` tool with the local backend. Off by default: commands run unsandboxed as the API's
     user (ADR-003). Sandboxed sessions always have it (ADR-035)."""
+    enable_web_tools: bool = False
+    """Give sessions `web_fetch` and `web_search` (ADR-045), with either backend: the fetch leaves from this server,
+    behind the private-address guard. Off by default, since the model then reaches the internet."""
 
     workspace_backend: Literal["local", "daytona"] = "local"
     """Where sessions' files and commands live: a folder on this server, or a Daytona sandbox per session (ADR-035)."""

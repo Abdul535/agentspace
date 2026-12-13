@@ -10,11 +10,16 @@ import type { ApprovalDecision, ApprovalEnd, ApprovalRequest } from "@/lib/api/c
 // The server's limit on a denial note (`NOTE_MAX` in approval.py).
 const NOTE_MAX = 2000;
 
-// What the tool call would do, as the user should read it before allowing: the command for bash, else its inputs.
+// What the tool call would do, as the user should read it before allowing: bash's command, web_fetch's URL, else its inputs.
 function describe(request: ApprovalRequest): { label: string; body: string } {
   const command = request.arguments.command;
   if (request.tool_name === "bash" && typeof command === "string") {
     return { label: "The agent wants to run this command", body: command };
+  }
+  const url = request.arguments.url;
+  if (request.tool_name === "web_fetch" && typeof url === "string") {
+    // Anything in the URL reaches that site, so the user reads all of it before allowing.
+    return { label: "The agent wants to open this page from our server", body: url };
   }
   return { label: `The agent wants to call ${request.tool_name} with`, body: JSON.stringify(request.arguments, null, 2) };
 }

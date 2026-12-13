@@ -13,7 +13,13 @@ import type { ProviderKey } from "@/lib/api/client";
 import { useDeleteProviderKey, useProviderKeys, useSaveProviderKey } from "@/lib/api/queries";
 
 // Where each provider hands out keys, for the "get a key" link.
-const KEY_PAGES: Record<string, string> = { openrouter: "https://openrouter.ai/settings/keys" };
+const KEY_PAGES: Record<string, string> = {
+  openrouter: "https://openrouter.ai/settings/keys",
+  tavily: "https://app.tavily.com/home",
+};
+
+// What a key looks like, for the field's placeholder.
+const PLACEHOLDERS: Record<string, string> = { openrouter: "sk-or-v1-…", tavily: "tvly-…" };
 
 // The API keys page: one card per provider with the user's saved key, and add, replace and remove (ADR-026).
 export function ProviderKeys() {
@@ -24,8 +30,8 @@ export function ProviderKeys() {
       <header className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold tracking-tight text-balance">API keys</h1>
         <p className="text-sm text-pretty text-muted-foreground">
-          Your sessions run on your own model account, so the provider bills you for what the agent uses. Keys are
-          stored encrypted and never shown again after you save them.
+          Your sessions run on your own accounts, so each provider bills you for what the agent uses. Keys are stored
+          encrypted and never shown again after you save them.
         </p>
       </header>
 
@@ -52,6 +58,8 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const saved = entry.last4 !== null;
+  // A model key is needed to run at all; the search key only turns on `web_search` (ADR-045).
+  const optional = entry.purpose === "search";
   const fieldId = `key-${entry.provider}`;
   const keyPage = KEY_PAGES[entry.provider];
   const canSave = value.trim().length >= 8 && !save.isPending;
@@ -77,7 +85,11 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
                 {entry.updated_at && <time dateTime={entry.updated_at}>{formatDate(entry.updated_at)}</time>}
               </span>
             ) : (
-              <span className="text-xs text-muted-foreground">No key yet: your sessions can&apos;t run.</span>
+              <span className="text-xs text-pretty text-muted-foreground">
+                {optional
+                  ? "Optional. Without it, the agent's web search asks you to add one."
+                  : "No key yet: your sessions can't run."}
+              </span>
             )}
           </div>
         </div>
@@ -85,6 +97,8 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           <Badge variant="outline" className="font-mono" aria-label={`Saved key ending in ${entry.last4}`}>
             •••• {entry.last4}
           </Badge>
+        ) : optional ? (
+          <Badge variant="outline">Not set</Badge>
         ) : (
           <Badge variant="destructive">Missing</Badge>
         )}
@@ -104,7 +118,7 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
             type="password"
             autoComplete="off"
             spellCheck={false}
-            placeholder="sk-or-v1-…"
+            placeholder={PLACEHOLDERS[entry.provider] ?? ""}
             value={value}
             onChange={(event) => {
               setValue(event.target.value);
@@ -141,7 +155,10 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
                 {new URL(keyPage).host}
                 <ExternalLink className="size-3" />
               </a>
-              . Set a credit limit on it there to cap what the agent can spend.
+              .{" "}
+              {optional
+                ? "Used only for the agent's web search; the free plan covers light use."
+                : "Set a credit limit on it there to cap what the agent can spend."}
             </>
           )}
         </p>
@@ -153,7 +170,9 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           {confirming ? (
             <>
               <span className="mr-auto text-xs text-pretty text-muted-foreground">
-                Remove this key? Your sessions can&apos;t run until you add one again.
+                {optional
+                  ? "Remove this key? The agent can't search the web until you add one again."
+                  : "Remove this key? Your sessions can't run until you add one again."}
               </span>
               <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending}>
                 Cancel

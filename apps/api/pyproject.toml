@@ -18,6 +18,7 @@ dependencies = [
     "greenlet>=3.5.6",
     "httpx>=0.28.1",
     "langfuse>=5.2.0",
+    "markdownify>=1.2.4",
     "pillow>=13.0.0",
     "pydantic-settings>=2.16.3",
     "pyjwt[crypto]>=2.15.1",

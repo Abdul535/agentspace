@@ -29,8 +29,10 @@ from agentspace.scale_in import ScaleInGuard, from_environment
 from agentspace.schedules.scheduler import Scheduler
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
+from agentspace.session.keys import read_key
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
+from agentspace.tools.web_search import TAVILY
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +72,12 @@ def recipe_builder(services: Services) -> BuildLoop:
                 servers = (
                     [] if compact else await enabled_server_configs(db, settings, services.secret_box, session.user_id)
                 )
+                # Read only when the tools are on; a missing key leaves `web_search` explaining how to add one.
+                search_key = (
+                    await read_key(db, services.secret_box, session.user_id, TAVILY)
+                    if settings.enable_web_tools and not compact
+                    else None
+                )
                 # Not held while the model works.
                 await release(db)
 
@@ -91,6 +99,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 mcp_servers=servers,
                 sandboxes=services.sandboxes,
                 allow_tool=allow_tool,
+                search_key=search_key,
             )(emit)
 
         return loop
