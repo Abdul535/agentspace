@@ -323,7 +323,7 @@ async def test_a_read_only_session_never_gets_mcp_tools(recipe: Recipe, fake: Fa
         await recipe.prompt("hi")
     finally:
         await recipe.mcp.shutdown()
-    assert [t.name for t in fake.contexts[0].tools] == ["read", "grep", "find", "ls"]
+    assert [t.name for t in fake.contexts[0].tools] == ["read", "grep", "find", "ls", "todo"]
 
 
 async def test_mcp_tools_join_inside_the_run_and_the_prompt_lists_them(recipe: Recipe, fake: FakeProvider) -> None:
