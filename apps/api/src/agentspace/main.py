@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI
 
+from agentspace.api.export import router as export_router
 from agentspace.api.mcp_servers import router as mcp_router
 from agentspace.api.models import router as models_router
 from agentspace.api.provider_keys import router as provider_keys_router
@@ -61,6 +62,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Every other route needs a signed-in user (a no-op in local mode).
     signed_in = [Depends(require_user)]
     app.include_router(sessions_router, dependencies=signed_in)
+    app.include_router(export_router, dependencies=signed_in)
     app.include_router(models_router, dependencies=signed_in)
     app.include_router(skills_router, dependencies=signed_in)
     app.include_router(mcp_router, dependencies=signed_in)

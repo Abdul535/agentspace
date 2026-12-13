@@ -53,6 +53,7 @@ def test_each_user_lists_only_their_own_sessions(client: TestClient) -> None:
         ("POST", "/steer", {"content": "hi"}),
         ("POST", "/follow-up", {"content": "hi"}),
         ("POST", "/abort", None),
+        ("GET", "/export", None),
     ],
 )
 def test_another_users_session_is_a_404_like_a_missing_one(

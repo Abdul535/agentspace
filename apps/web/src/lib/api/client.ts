@@ -40,6 +40,8 @@ export type ContextFileNote = Schemas["ContextFileNote"];
 export type ApprovalDecision = Schemas["Answer"]["decision"];
 export type ModelInfo = Schemas["ModelInfo"];
 export type ThinkingLevel = Schemas["ThinkingLevel"];
+// The file kinds a session downloads as (ADR-043).
+export type ExportFormat = Schemas["ExportFormat"];
 export type SkillPublic = Schemas["SkillPublic"];
 // MCP servers saved on the settings page (ADR-017).
 export type McpServer = Schemas["McpServerPublic"];

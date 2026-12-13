@@ -276,6 +276,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Session File
+         * @description The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress.
+         */
+        get: operations["export_session_file_sessions__session_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models": {
         parameters: {
             query?: never;
@@ -756,6 +776,8 @@ export interface components {
         Decision: "once" | "always" | "deny";
         /** @enum {string} */
         EndReason: "done" | "max_turns" | "error" | "aborted" | "terminated" | "finish_turn" | "interrupted";
+        /** @enum {string} */
+        ExportFormat: "markdown" | "html";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2161,6 +2183,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_session_file_sessions__session_id__export_get: {
+        parameters: {
+            query?: {
+                format?: components["schemas"]["ExportFormat"];
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session as a file, sent as an attachment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown": string;
+                    "text/html": string;
+                };
             };
             /** @description Validation Error */
             422: {

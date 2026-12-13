@@ -146,8 +146,15 @@ ADR-003 stays as it is for steps 1–25.
     the chat shows and the user can download (charts, slides, generated images),
     not only text. Builds on step 21 (images in).
     *pi:* `ai/src/images.ts`, `durable/src/images/`. *opencode:* `artifact.ts`.
-44. [ ] **Session export.** Download a session as Markdown or HTML.
+44. [x] **Session export.** (built, ADR-043) Download a session as Markdown or HTML.
     *pi:* `session-export.ts`, `export-html/`.
+    Built as follows (ADR-043): `GET /sessions/{id}/export?format=markdown|html`
+    renders the saved transcript on the server (`session/export.py`), with tool
+    output cut at 20,000 characters, images embedded in HTML up to 20 MB (a note
+    in Markdown) and the file stopped at 50 MB. The HTML runs no script: every
+    string is escaped and a CSP blocks the rest. Mid-run it says the reply in
+    progress is missing. An Export button in the chat header, with a tooltip,
+    loading and error states.
 45. [ ] **Scheduled runs.** Start a prompt on a session on a timer ("every
     morning, check X"), with a list of schedules and their past runs.
     *opencode:* `automation.ts`, `automation/`.
