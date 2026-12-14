@@ -28,12 +28,13 @@ from agentspace.agent.events import (
     ContextFilesEvent,
     WorkspaceStatusEvent,
 )
-from agentspace.agent.hooks import LoopConfig
+from agentspace.agent.hooks import BeforeToolCallContext, BeforeToolCallResult, LoopConfig
 from agentspace.agent.loop import Emit, run_loop
 from agentspace.agent.messages import AgentMessage, convert_to_llm
 from agentspace.agent.prompt import build_system_prompt
 from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import Tool, ToolContext, ToolError
+from agentspace.agent.tool_search import ToolOffer
 from agentspace.ai.catalog import CatalogError, ModelInfo, OpenRouterCatalog
 from agentspace.ai.messages import AssistantMessage, Message, strip_images
 from agentspace.ai.overflow import is_context_overflow
@@ -189,7 +190,7 @@ def run_recipe(
 
     async def agent(
         emit: Emit,
-        tools: list[Tool],
+        offer: ToolOffer,
         skills: list[Skill],
         workspace: Workspace,
         approvals: ApprovalGate,
@@ -197,8 +198,11 @@ def run_recipe(
     ) -> None:
         """One pass of the agent loop over the transcript so far."""
         info = await find_model()
-        # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets.
-        system_prompt = build_system_prompt(session.system_prompt, tools, skills, context_files=context_files)
+        # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets upfront;
+        # tools loaded on demand are left out, so loading one never changes the prompt (ADR-048).
+        system_prompt = build_system_prompt(
+            session.system_prompt, offer.prompt_tools, skills, context_files=context_files
+        )
         active.trace.set_system_prompt(system_prompt)
         # Only when the catalog says so: an unknown model gets the images, and a refusal is a normal error.
         blind = info is not None and not info.image_input
@@ -208,11 +212,15 @@ def run_recipe(
             converted = convert_to_llm(messages)
             return strip_images(converted) if blind else converted
 
+        async def before_tool_call(ctx: BeforeToolCallContext) -> BeforeToolCallResult | None:
+            """A tool not loaded yet is refused first, so the user is never asked about a call that can't run."""
+            return await offer.before_tool_call(ctx) or await approvals.before_tool_call(ctx)
+
         await run_loop(
             provider=run.provider,
             model=session.model,
             system_prompt=system_prompt,
-            tools=tools,
+            tools=offer.tools,
             # A copy: the run appends to its own list as messages finish.
             history=build_context(active.messages),
             # None: the API saved any new prompt when it queued the run (ADR-037), so it is in `history`.
@@ -225,7 +233,8 @@ def run_recipe(
             price=info.price() if info else None,
             # Messages the user queues during the run (`POST .../steer`, `.../follow-up`).
             config=LoopConfig(
-                before_tool_call=approvals.before_tool_call,
+                before_tool_call=before_tool_call,
+                get_tools=offer.offered,
                 get_steering_messages=active.take_steering,
                 get_follow_up_messages=active.take_follow_ups,
                 convert_to_llm=to_llm,
@@ -290,15 +299,18 @@ def run_recipe(
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         if mcp and mcp_servers and allows_mcp(session.tools):
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
-        approvals = approvals_for(emit, tools)
-        await agent(emit, tools, skills, workspace, approvals, context_files)
+        # Big MCP tool sets wait behind `tool_search`; what earlier runs loaded is offered again (ADR-048).
+        offer = ToolOffer(tools, history=active.messages, threshold_tokens=settings.tool_search_threshold_tokens)
+        # Every tool, deferred ones included, so a loaded MCP tool still asks first (ADR-039).
+        approvals = approvals_for(emit, offer.tools)
+        await agent(emit, offer, skills, workspace, approvals, context_files)
         if not settings.compaction_enabled:
             return
         last = active.messages[-1] if active.messages else None
         if isinstance(last, AssistantMessage) and is_context_overflow(last):
             # Once only: if the retry overflows too, compacting again won't make room, so the error stands.
             if await compact_now(emit, "overflow"):
-                await agent(emit, tools, skills, workspace, approvals, context_files)
+                await agent(emit, offer, skills, workspace, approvals, context_files)
             return
         if await over_threshold():
             await compact_now(emit, "threshold")

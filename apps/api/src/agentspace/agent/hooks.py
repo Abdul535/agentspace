@@ -4,18 +4,18 @@ ADR-003 step 7: `before_tool_call` can block a call, `after_tool_call` can rewri
 its result. Step 12: `finish_turn` can end the run or ask for one more turn.
 Step 14: `get_steering_messages` / `get_follow_up_messages` feed messages the user
 queued while the run was going. Step 16: `convert_to_llm` turns the transcript into
-what the model reads (ADR-008).
+what the model reads (ADR-008). `get_tools` picks the tools each model call offers (ADR-048).
 All are optional and async; leaving one out means "no change".
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
 from agentspace.agent.messages import AgentMessage, convert_to_llm
-from agentspace.agent.tool import ExecutionMode
+from agentspace.agent.tool import ExecutionMode, Tool
 from agentspace.ai.messages import AssistantMessage, Message, ToolCall, ToolResultMessage, UserContent
 
 
@@ -90,6 +90,10 @@ type FinishTurn = Callable[[FinishTurnContext], Awaitable[TurnDecision | None]]
 # Hands over queued messages (possibly none); the loop calls it at fixed points, like pi's `getSteeringMessages`.
 type GetMessages = Callable[[], Awaitable[list[AgentMessage]]]
 
+# The tools to offer the model on its next call; plain, not async.
+# TS: type GetTools = () => readonly Tool[]
+type GetTools = Callable[[], Sequence[Tool]]
+
 # The transcript as the app keeps it in, the messages the model gets out.
 # TS: type ConvertToLlm = (messages: AgentMessage[]) => Message[]
 type ConvertToLlm = Callable[[list[AgentMessage]], list[Message]]
@@ -113,6 +117,9 @@ class LoopConfig:
     """Polled when the run starts and after each turn; what it returns goes in before the next model call."""
     get_follow_up_messages: GetMessages | None = None
     """Polled once the run would otherwise stop; anything it returns starts another turn."""
+    get_tools: GetTools | None = None
+    """Asked before each model call for the tools to offer (ADR-048); None offers all of the run's `tools`.
+    Calls are still looked up in `tools`, so `before_tool_call` decides what a call to an unoffered tool gets."""
     convert_to_llm: ConvertToLlm = convert_to_llm
     """Turns the transcript into the messages the model gets, before every model call. Plain, not async;
     raising fails the run (ADR-008). The default drops the app's own messages."""

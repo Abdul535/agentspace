@@ -8,6 +8,7 @@ import {
   FolderOpen,
   ListTodo,
   LoaderCircle,
+  PackageSearch,
   PencilLine,
   Search,
   SquareTerminal,
@@ -30,7 +31,14 @@ const icons: Record<string, typeof Wrench> = {
   find: FileSearch,
   ls: FolderOpen,
   todo: ListTodo,
+  tool_search: PackageSearch,
 };
+
+// How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
+function loadedCount(name: string, result: ToolResultMessage | undefined): number | null {
+  const loaded = result?.details?.loaded;
+  return name === "tool_search" && !result?.is_error && Array.isArray(loaded) ? loaded.length : null;
+}
 
 // The icon for a tool by name, with a wrench for tools we don't know.
 export function ToolIcon({ name, className }: { name: string; className?: string }) {
@@ -58,7 +66,10 @@ export function ToolCallView({
   outcome?: ApprovalEnd;
   onAnswer?: (decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
+  // The file a call works on, or what `tool_search` looked for, shown next to the tool's name.
   const path = typeof call.arguments.path === "string" ? call.arguments.path : null;
+  const query = call.name === "tool_search" && typeof call.arguments.query === "string" ? call.arguments.query : null;
+  const loaded = loadedCount(call.name, result);
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
   const failed = result?.is_error ?? false;
@@ -75,6 +86,7 @@ export function ToolCallView({
         <ToolIcon name={call.name} className="size-4 shrink-0 text-muted-foreground" />
         <span className="font-medium">{call.name}</span>
         {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
+        {query && <span className="truncate text-xs text-muted-foreground">“{query}”</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {approval ? (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-link uppercase">Waiting for you</span>
@@ -82,6 +94,11 @@ export function ToolCallView({
             pending && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Running" />
           )}
           {failed && <span className="text-xs text-destructive">{skipped ? "not run" : "failed"}</span>}
+          {loaded !== null && (
+            <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
+              {loaded === 0 ? "No match" : `${loaded} loaded`}
+            </span>
+          )}
           {result && (
             <ChevronRight className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
           )}

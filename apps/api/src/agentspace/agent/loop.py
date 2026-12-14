@@ -175,7 +175,6 @@ async def run_loop(
         raise ValueError("Cannot continue: the transcript is empty or ends with the model's reply.")
     messages: list[AgentMessage] = list(history)
     new_messages: list[AgentMessage] = []
-    tool_specs = [tool.spec() for tool in tools]
 
     # TS: an inner function closing over `messages` and `new_messages`.
     def add(message: AgentMessage) -> None:
@@ -220,10 +219,12 @@ async def run_loop(
         await emit(MessageStartEvent(message=AssistantMessage(provider=provider.name, model=model)))
         # The model gets the transcript converted: the app's own messages are dropped or rewritten here.
         llm_messages = config.convert_to_llm(list(messages))
+        # Asked every turn: a tool loaded by `tool_search` last turn is offered from this call on (ADR-048).
+        offered = config.get_tools() if config.get_tools else tools
         context = Context(
             system_prompt=system_prompt,
             messages=llm_messages,
-            tools=tool_specs,
+            tools=[tool.spec() for tool in offered],
             max_tokens=max_tokens,
             thinking_level=thinking_level,
             price=price,

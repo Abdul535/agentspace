@@ -102,6 +102,7 @@ class McpTool(Tool[McpArgs]):
     def __init__(self, *, name: str, server: str, info: McpToolInfo, get_client: GetClient, timeout: float) -> None:
         self.name = name
         self.server = server
+        self.source = server  # deferrable behind `tool_search` when the server's tools are big (ADR-048)
         self.info = info
         self.get_client = get_client
         self.timeout = timeout

@@ -84,6 +84,9 @@ class Tool[P: BaseModel](ABC):
     """"sequential" makes every call in a batch that includes this tool run one at a time."""
     needs_approval: ClassVar[bool] = False
     """Ask the user before each call runs (ADR-039), unless they allowed the tool for the session."""
+    source: str | None = None
+    """Where a tool that isn't built in comes from (an MCP server's name). Only such tools can be
+    offered on demand, behind `tool_search` (ADR-048); built-in tools are always offered."""
 
     # TS: abstract execute(args: P, ctx: ToolContext): Promise<ToolResult>
     @abstractmethod
