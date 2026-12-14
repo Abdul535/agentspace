@@ -40,11 +40,13 @@ from agentspace.ai.catalog import CatalogError, ModelInfo, OpenRouterCatalog
 from agentspace.ai.messages import AssistantMessage, Message, strip_images
 from agentspace.ai.overflow import is_context_overflow
 from agentspace.ai.provider import Provider
+from agentspace.browser.session import Browsers
 from agentspace.config import Settings
 from agentspace.mcp.manager import McpManager, ServerConfig
 from agentspace.runs import ActiveRun, LoopFn
 from agentspace.session.models import RunKind, SessionRow
 from agentspace.tools import allows_mcp, build_tools
+from agentspace.tools.browser import BrowserTool
 from agentspace.tools.subagent import SUBAGENT, Delegate, SubagentTool
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -104,6 +106,7 @@ def run_recipe(
     allow_tool: AllowTool | None = None,
     search_key: str | None = None,
     delegate: Delegate | None = None,
+    browsers: Browsers | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -115,6 +118,7 @@ def run_recipe(
     (none: it lasts for this run only). `search_key` is the user's Tavily key for `web_search` (ADR-045).
     `delegate` runs a child for the `subagent` tool (ADR-052); none, or a child's run, leaves the tool out.
     A child's run works in its parent's workspace, without MCP tools, with `subagent_max_turns`.
+    `browsers` holds each session's browser in its sandbox (ADR-051).
     """
     session = run.session
     active = run.active
@@ -288,12 +292,21 @@ def run_recipe(
         finally:
             finished = True
 
+    def browser_tool() -> BrowserTool | None:
+        """The session's browser in its sandbox (ADR-051); without sandboxes, a tool that says it needs one."""
+        if not settings.enable_browser:
+            return None
+        sandboxed = browsers is not None and settings.workspace_backend != "local"
+        return BrowserTool(browsers.for_session(session.id) if browsers is not None and sandboxed else None)
+
     async def run_once(emit: Emit) -> None:
         """The body of `prompt_or_continue`."""
         run.workspace.mkdir(parents=True, exist_ok=True)
         # In a sandbox, bash can't reach our server or its secrets, so it's always allowed there (ADR-035).
         bash = settings.enable_bash or settings.workspace_backend != "local"
-        tools: list[Tool] = build_tools(session.tools, bash=bash, web=settings.enable_web_tools, search_key=search_key)
+        tools: list[Tool] = build_tools(
+            session.tools, bash=bash, web=settings.enable_web_tools, search_key=search_key, browser=browser_tool()
+        )
         # Never in a child's run: one level of subagents only (ADR-052).
         if delegate is not None and SUBAGENT in session.tools and not child:
             tools.append(SubagentTool(delegate))

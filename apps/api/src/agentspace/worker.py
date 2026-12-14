@@ -120,6 +120,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 allow_tool=allow_tool,
                 search_key=search_key,
                 delegate=subagents.delegate(run, session),
+                browsers=services.browsers,
             )(emit)
 
         return loop

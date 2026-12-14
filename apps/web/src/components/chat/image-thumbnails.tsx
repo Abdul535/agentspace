@@ -35,3 +35,36 @@ export function ImageThumbnails({ srcs, className }: { srcs: string[]; className
     </div>
   );
 }
+
+/** One image shown inline at a readable size (a browser screenshot), with an optional mono caption; opens full size. */
+export function ImagePreview({
+  src,
+  alt,
+  caption,
+  className,
+}: {
+  src: string;
+  alt: string;
+  caption?: string;
+  className?: string;
+}) {
+  return (
+    <figure className={cn("flex flex-col gap-1.5", className)}>
+      <Dialog>
+        <DialogTrigger
+          aria-label={`${alt}: open full size`}
+          className="w-fit max-w-full cursor-zoom-in focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- inline data: URLs; next/image can't optimize them. */}
+          <img src={src} alt={alt} className={cn("max-h-72 w-auto max-w-full object-contain", imageOutline)} />
+        </DialogTrigger>
+        <DialogContent className="w-auto p-2 sm:max-w-[min(90vw,80rem)]">
+          <DialogTitle className="sr-only">{alt}</DialogTitle>
+          {/* eslint-disable-next-line @next/next/no-img-element -- see above. */}
+          <img src={src} alt={`${alt}, full size`} className={cn("max-h-[85vh] w-auto object-contain", imageOutline)} />
+        </DialogContent>
+      </Dialog>
+      {caption && <figcaption className="truncate font-mono text-[10.5px] text-muted-foreground">{caption}</figcaption>}
+    </figure>
+  );
+}

@@ -125,6 +125,7 @@ def test_tool_sets_are_stored_as_names_and_limit_what_the_model_gets(client: Tes
         "todo",
         "web_fetch",
         "web_search",
+        "browser",
         "subagent",
     ]
     read_only = client.post("/sessions", json={"tool_set": "read_only"}).json()

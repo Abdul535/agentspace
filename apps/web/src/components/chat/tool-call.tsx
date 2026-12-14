@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AppWindow,
   Bot,
   ChevronRight,
   FilePen,
@@ -19,7 +20,7 @@ import {
 } from "lucide-react";
 
 import { ApprovalCard, ApprovalOutcome, settledFrom } from "@/components/chat/approval-card";
-import { ImageThumbnails } from "@/components/chat/image-thumbnails";
+import { ImagePreview, ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { SubagentCallView } from "@/components/chat/subagent-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ApprovalDecision, ApprovalEnd, ApprovalRequest, ToolCall, ToolResultMessage } from "@/lib/api/client";
@@ -40,7 +41,18 @@ const icons: Record<string, typeof Wrench> = {
   web_fetch: Globe,
   web_search: TextSearch,
   subagent: Bot,
+  browser: AppWindow,
 };
+
+// What a `browser` call does, for its card (ADR-051): the action and its target ("open https://…", "click e5").
+function browserAction(call: ToolCall): { action: string; target: string | null } | null {
+  if (call.name !== "browser" || typeof call.arguments.action !== "string") return null;
+  const { action, url, ref, key, direction } = call.arguments;
+  const target = [url, ref, key, action === "scroll" ? (direction ?? "down") : null].find(
+    (value): value is string => typeof value === "string",
+  );
+  return { action, target: target ?? null };
+}
 
 // How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
 function loadedCount(name: string, result: ToolResultMessage | undefined): number | null {
@@ -91,6 +103,7 @@ export function ToolCallView({
   const searches = call.name === "tool_search" || call.name === "web_search";
   const query = searches && typeof call.arguments.query === "string" ? call.arguments.query : null;
   const loaded = loadedCount(call.name, result);
+  const browser = browserAction(call);
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
   const failed = result?.is_error ?? false;
@@ -109,6 +122,16 @@ export function ToolCallView({
         {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
         {url && <span className="truncate font-mono text-xs text-muted-foreground">{url}</span>}
         {query && <span className="truncate text-xs text-muted-foreground">“{query}”</span>}
+        {browser && (
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+              {browser.action}
+            </span>
+            {browser.target && (
+              <span className="truncate font-mono text-xs text-muted-foreground">{browser.target}</span>
+            )}
+          </span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {approval ? (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-link uppercase">Waiting for you</span>
@@ -134,6 +157,15 @@ export function ToolCallView({
           <pre className="px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">{liveOutput}</pre>
         </div>
       )}
+      {/* A browser screenshot is the point of the call, so it shows without opening the card (ADR-051). */}
+      {browser && images.length > 0 && (
+        <ImagePreview
+          src={images[0]}
+          alt={`Screenshot of ${typeof result?.details?.title === "string" && result.details.title ? result.details.title : "the page"}`}
+          caption={typeof result?.details?.url === "string" ? result.details.url : undefined}
+          className="border-t px-3 py-2"
+        />
+      )}
       <CollapsibleContent>
         <pre
           className={cn(
@@ -143,7 +175,7 @@ export function ToolCallView({
         >
           {output || "(no output)"}
         </pre>
-        <ImageThumbnails srcs={images} className="border-t px-3 py-2" />
+        {!browser && <ImageThumbnails srcs={images} className="border-t px-3 py-2" />}
       </CollapsibleContent>
     </Collapsible>
   );

@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     enable_web_tools: bool = False
     """Give sessions `web_fetch` and `web_search` (ADR-045), with either backend: the fetch leaves from this server,
     behind the private-address guard. Off by default, since the model then reaches the internet."""
+    enable_browser: bool = False
+    """Give sessions the `browser` tool (ADR-051): Chromium in the session's sandbox, never on this server. With the
+    local backend it stays listed and each call says it needs a sandbox. Off by default."""
+    browser_idle_minutes: int = Field(default=10, ge=1)
+    """A session's browser unused this long is closed; the next action starts a fresh one."""
 
     workspace_backend: Literal["local", "daytona"] = "local"
     """Where sessions' files and commands live: a folder on this server, or a Daytona sandbox per session (ADR-035)."""

@@ -5,6 +5,7 @@ from typing import Literal
 
 from agentspace.agent.tool import Tool
 from agentspace.tools.bash import BashTool
+from agentspace.tools.browser import BrowserTool
 from agentspace.tools.edit import EditTool
 from agentspace.tools.find import FindTool
 from agentspace.tools.grep import GrepTool
@@ -22,7 +23,7 @@ TOOL_CLASSES: dict[str, type[Tool]] = {
     cls.name: cls
     for cls in (
         *(ReadTool, BashTool, EditTool, WriteTool, GrepTool, FindTool, LsTool, TodoTool),
-        *(WebFetchTool, WebSearchTool),
+        *(WebFetchTool, WebSearchTool, BrowserTool),
     )
 }
 
@@ -36,7 +37,8 @@ type ToolSetName = Literal["all", "coding", "read_only"]
 # expanded names, so changing a preset here never changes existing sessions.
 TOOL_SETS: dict[ToolSetName, tuple[str, ...]] = {
     "all": (*TOOL_CLASSES, SUBAGENT),  # TS: [...Object.keys(TOOL_CLASSES), SUBAGENT]; dicts keep insertion order
-    # The web tools are in `all` only: they reach the network, so a narrower preset leaves them out (ADR-045).
+    # The web tools and the browser are in `all` only: they reach the network, so narrower presets leave them out
+    # (ADR-045, ADR-051).
     # `todo` is in every preset: it changes nothing outside the conversation (ADR-042).
     # So is `subagent`: a child gets at most its parent's tools, so a read-only parent has a read-only child (ADR-052).
     "coding": ("read", "bash", "edit", "write", "todo", SUBAGENT),
@@ -53,17 +55,29 @@ def allows_mcp(names: Sequence[str]) -> bool:
     return not WRITE_TOOLS.isdisjoint(names)  # TS: names.some((n) => WRITE_TOOLS.has(n))
 
 
-def build_tools(names: Sequence[str], *, bash: bool, web: bool = False, search_key: str | None = None) -> list[Tool]:
+def build_tools(
+    names: Sequence[str],
+    *,
+    bash: bool,
+    web: bool = False,
+    search_key: str | None = None,
+    browser: BrowserTool | None = None,
+) -> list[Tool]:
     """Instances of the named tools, in order.
 
     `bash` is dropped unless enabled: the server setting overrides what a session stores,
     since the tool runs unsandboxed. The web tools likewise unless `web` (ADR-045); `web_search`
-    gets the user's `search_key`. Unknown names (a tool removed since) are skipped, and so is `subagent`,
-    which the run recipe adds itself since it needs the run (ADR-052).
+    gets the user's `search_key`. `browser` is the session's browser tool, or None to drop it (ADR-051).
+    Unknown names (a tool removed since) are skipped, and so is `subagent`, which the run recipe adds itself
+    since it needs the run (ADR-052).
     """
     tools: list[Tool] = []
     for name in names:
         if name not in TOOL_CLASSES or (name == "bash" and not bash) or (name in WEB_TOOLS and not web):
+            continue
+        if name == "browser":
+            if browser is not None:
+                tools.append(browser)
             continue
         tools.append(WebSearchTool(search_key) if name == "web_search" else TOOL_CLASSES[name]())
     return tools

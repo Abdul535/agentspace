@@ -16,6 +16,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.provider import Provider
 from agentspace.ai.providers import get_provider
+from agentspace.browser.session import Browsers
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.manager import McpManager
@@ -72,6 +73,8 @@ class Services:
     catalog: OpenRouterCatalog
     sandboxes: Sandboxes | None
     """None with the local workspace backend (ADR-035)."""
+    browsers: Browsers
+    """Each session's browser in its sandbox (ADR-051); nothing starts until a `browser` call."""
     providers: ProviderSource
     redis: Redis
     """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
@@ -146,6 +149,9 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             allowed_domains=tuple(settings.sandbox_allowed_domains),
         )
         sandboxes = DaytonaSandboxes(daytona, spec)
+    # Each session's browser in its sandbox (ADR-051); idle ones are closed.
+    browsers = Browsers(idle_seconds=settings.browser_idle_minutes * 60)
+    browsers.start()
     try:
         yield Services(
             settings=settings,
@@ -156,6 +162,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             mcp_sign_in=mcp_sign_in,
             catalog=OpenRouterCatalog(settings.openrouter_base_url),
             sandboxes=sandboxes,
+            browsers=browsers,
             providers=keyed_providers(settings, box),
             redis=redis,
         )
@@ -163,6 +170,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         # The drain (ADR-030 §3): runs finish for the grace period, then the rest end as interrupted.
         await runs.shutdown(settings.shutdown_grace_seconds)
         await mcp.shutdown()
+        await browsers.shutdown()  # after the runs, before the Daytona client they talk through
         if daytona is not None:
             await daytona.close()  # after the runs, which use it until they stop
         # After the runs stop, so their last observations are sent too; off the event loop, since it blocks.
