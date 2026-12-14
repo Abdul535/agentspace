@@ -11,6 +11,8 @@ from agentspace.api.export import router as export_router
 from agentspace.api.mcp_servers import callback_router as mcp_callback_router
 from agentspace.api.mcp_servers import router as mcp_router
 from agentspace.api.models import router as models_router
+from agentspace.api.playbooks import router as playbooks_router
+from agentspace.api.playbooks import runs_router as playbook_runs_router
 from agentspace.api.prompt_templates import commands_router, templates_router
 from agentspace.api.provider_keys import router as provider_keys_router
 from agentspace.api.quicktest import router as quicktest_router
@@ -82,6 +84,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(templates_router, dependencies=signed_in)
     app.include_router(commands_router, dependencies=signed_in)
     app.include_router(schedules_router, dependencies=signed_in)
+    app.include_router(playbooks_router, dependencies=signed_in)
+    app.include_router(playbook_runs_router, dependencies=signed_in)
     return app
 
 

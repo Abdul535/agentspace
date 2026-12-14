@@ -5,6 +5,7 @@ import { AlertCircle, BookOpen, Brain, ChevronRight, CornerDownRight, RotateCw, 
 import { Fragment, type ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
+import { PlaybookStepHeader } from "@/components/playbooks/playbook-progress";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { ToolCallView } from "@/components/chat/tool-call";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -116,6 +117,9 @@ export function MessageList({
     }
     if (message.role === "task_result") {
       return <TaskResultDivider key={index} message={message} />;
+    }
+    if (message.role === "playbook_step") {
+      return <PlaybookStepHeader key={index} message={message} />;
     }
     return null;
   };

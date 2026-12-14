@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   FoldVertical,
   KeyRound,
+  ListChecks,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
@@ -36,13 +37,17 @@ import { ThinkingPicker } from "@/components/chat/thinking-picker";
 import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
+import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
+import { RunPlaybookDialog } from "@/components/playbooks/run-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { BranchPublic } from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
 import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
+import { playbookProgress } from "@/lib/playbooks";
 
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
@@ -83,6 +88,12 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const missingKey = providerKey && providerKey.last4 === null ? providerKey.label : null;
   // A subagent's chat (ADR-052): watched, answered and stopped here, but only its parent's call runs it.
   const parentId = session.data?.parent_session_id ?? null;
+  // The chat's playbook (ADR-057), read from the transcript; its strip offers Resume when it stopped short.
+  const busy = run.running || (session.data?.running ?? false);
+  const progress = playbookProgress(messages, busy);
+  const [runningPlaybook, setRunningPlaybook] = useState(false);
+  const keyBlock = missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null;
+  const playbookBlock = keyBlock ?? (busy ? "Wait for the agent to finish, or stop it first." : null);
 
   // Branching (ADR-054): which message is being branched from or edited, and where a branch's own messages start.
   const router = useRouter();
@@ -246,6 +257,25 @@ export function Chat({ sessionId }: { sessionId: string }) {
             <Skeleton className="mr-auto h-4 w-48" />
           )}
           {session.data && !parentId && (
+            <Tooltip>
+              {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+              <TooltipTrigger asChild>
+                <span tabIndex={playbookBlock ? 0 : undefined}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={playbookBlock !== null}
+                    onClick={() => setRunningPlaybook(true)}
+                  >
+                    <ListChecks />
+                    Playbook
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
+            </Tooltip>
+          )}
+          {session.data && !parentId && (
             <Button
               variant="ghost"
               size="sm"
@@ -351,7 +381,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </p>
           )}
           {/* The last run stopped (error, Stop, server restart) before the agent replied: offer to pick it up. */}
-          {!run.running && !parentId && session.data?.can_continue && (
+          {!run.running && !parentId && session.data?.can_continue && !progress?.resumable && (
             <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
               <span className="text-muted-foreground">The agent stopped before it finished replying.</span>
               <Button size="sm" variant="outline" onClick={run.resume}>
@@ -370,6 +400,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 <Link href="/keys">Add key</Link>
               </Button>
             </div>
+          )}
+          {progress && !parentId && (
+            <PlaybookProgressStrip progress={progress} blockedReason={keyBlock} onResume={run.resumePlaybook} />
           )}
           <TodoPanel messages={messages} running={run.running} />
           {!parentId && <TaskPanel sessionId={sessionId} />}
@@ -390,6 +423,14 @@ export function Chat({ sessionId }: { sessionId: string }) {
           )}
         </div>
       </div>
+      <RunPlaybookDialog
+        open={runningPlaybook}
+        onOpenChange={setRunningPlaybook}
+        onRun={(playbook, inputs) => {
+          setRunningPlaybook(false);
+          run.runPlaybook(playbook.id, inputs);
+        }}
+      />
       {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
     </div>
   );

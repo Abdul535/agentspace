@@ -27,6 +27,8 @@ from agentspace.agent.events import (
     CompactionReason,
     ContextFileNote,
     ContextFilesEvent,
+    MessageEndEvent,
+    MessageStartEvent,
     WorkspaceStatusEvent,
 )
 from agentspace.agent.hooks import BeforeToolCallContext, BeforeToolCallResult, LoopConfig
@@ -43,6 +45,7 @@ from agentspace.ai.overflow import is_context_overflow
 from agentspace.ai.provider import Provider
 from agentspace.config import Settings
 from agentspace.mcp.manager import McpManager, ServerConfig
+from agentspace.playbooks.follow import Follower
 from agentspace.runs import ActiveRun, LoopFn
 from agentspace.session.models import RunKind, SessionRow
 from agentspace.tasks.port import Background
@@ -189,6 +192,7 @@ def run_recipe(
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
+    `playbook` is a continue run that also sends a playbook's next step whenever the agent would stop (ADR-057).
     `continue` answers the transcript as it is (a new prompt is already its last message); `compact` only
     summarizes its older part. A continue run looks its model up with `lookup_model` (none: treated as
     unknown) and gets the tools of `mcp_servers` from `mcp`; a compact run uses neither.
@@ -243,6 +247,8 @@ def run_recipe(
     # A subagent works in its parent's sandbox, on the same files (ADR-052).
     box_name = sandbox_name(settings.sandbox_prefix, session.workspace_session_id)
     child = session.parent_session_id is not None
+    # Only a playbook run advances a playbook: a Continue or a task's delivery never sends its next step (ADR-057 §3).
+    follower = Follower.resume(active.messages, settings.max_turns) if kind == "playbook" else None
     # Takes the turn's snapshots once the workspace is open; None without a store, or in a child's run (ADR-050).
     recorder: TurnRecorder | None = None
 
@@ -296,7 +302,11 @@ def run_recipe(
 
         async def before_tool_call(ctx: BeforeToolCallContext) -> BeforeToolCallResult | None:
             """A tool not loaded yet is refused first, so the user is never asked about a call that can't run."""
-            decision = await offer.before_tool_call(ctx) or await approvals.before_tool_call(ctx)
+            decision = (
+                (await follower.before_tool_call(ctx) if follower else None)
+                or await offer.before_tool_call(ctx)
+                or await approvals.before_tool_call(ctx)
+            )
             # Allowed calls only, so a denied write never costs a snapshot (ADR-050).
             if decision is None and recorder is not None:
                 await recorder.before_tool_call(ctx.tool_call.name)
@@ -312,7 +322,12 @@ def run_recipe(
             # None: the API saved any new prompt when it queued the run (ADR-037), so it is in `history`.
             prompt=None,
             ctx=ToolContext(workspace=workspace),
-            max_turns=settings.subagent_max_turns if child else settings.max_turns,
+            # A playbook's steps each get `max_turns`; `Follower.finish_turn` holds each one to it.
+            max_turns=(
+                settings.subagent_max_turns
+                if child
+                else settings.max_turns * (follower.current.total if follower else 1)
+            ),
             max_tokens=settings.max_output_tokens,
             thinking_level=session.thinking_level,
             # Prices each reply when OpenRouter doesn't bill it; an unknown model's replies cost $0.
@@ -320,15 +335,27 @@ def run_recipe(
             # Messages the user queues during the run (`POST .../steer`, `.../follow-up`).
             config=LoopConfig(
                 before_tool_call=before_tool_call,
-                get_tools=offer.offered,
+                get_tools=(lambda: follower.offered(offer.offered())) if follower else offer.offered,
                 get_steering_messages=active.take_steering,
-                get_follow_up_messages=active.take_follow_ups,
+                get_follow_up_messages=follow_ups if follower else active.take_follow_ups,
+                finish_turn=follower.finish_turn if follower else None,
                 convert_to_llm=to_llm,
                 # A rate limit, 5xx or dropped connection is tried again in the turn, with backoff (ADR-049).
                 retry=RetryPolicy(max_attempts=settings.auto_retry_max_attempts),
             ),
             emit=emit,
         )
+
+    async def follow_ups() -> list[AgentMessage]:
+        """The user's queued follow-ups, or else the playbook's next step (ADR-057 §2)."""
+        assert follower is not None  # only wired in when there is one
+        taken = await active.take_follow_ups()
+        given = follower.follow_ups(taken)
+        if given and not taken:
+            # The run goes on with the next step, so messages queued from here on still reach the model.
+            # No await since `take_follow_ups` closed the queue, so none was refused in between.
+            active.accepting = True
+        return given
 
     def approvals_for(emit: Emit, tools: list[Tool]) -> ApprovalGate:
         """The run's approval gate, reachable from the run so the user's answers find it (ADR-039)."""
@@ -415,6 +442,10 @@ def run_recipe(
         # Every tool, deferred ones included, so a loaded MCP tool still asks first (ADR-039).
         approvals = approvals_for(emit, offer.tools)
         await agent(emit, offer, skills, workspace, approvals, context_files)
+        if follower is not None and follower.ran_out:
+            notice = follower.out_of_turns_notice()
+            await emit(MessageStartEvent(message=notice))
+            await emit(MessageEndEvent(message=notice))
         if not settings.compaction_enabled:
             return
         last = active.messages[-1] if active.messages else None

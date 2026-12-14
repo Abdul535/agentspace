@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from agentspace.agent.messages import PlaybookStepMessage
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.messages import UserMessage
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
@@ -184,7 +185,7 @@ async def queue_run(
     store: SessionStore,
     kind: RunKind,
     *,
-    prompt: UserMessage | None = None,
+    prompt: UserMessage | PlaybookStepMessage | None = None,
     refuse: Refuse | None = None,
     claim: Claim | None = None,
 ) -> QueuedRun:

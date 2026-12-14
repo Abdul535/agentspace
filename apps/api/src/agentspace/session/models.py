@@ -248,7 +248,7 @@ type RunStatus = Literal["queued", "running", "done", "aborted", "error", "inter
 
 # What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), a compaction,
 # an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054).
-type RunKind = Literal["continue", "compact", "undo", "branch"]
+type RunKind = Literal["continue", "compact", "undo", "branch", "playbook"]
 
 # A run that holds its session's slot: waiting for a worker or driven by one.
 ACTIVE_STATUSES = "status IN ('queued', 'running')"

@@ -142,7 +142,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 return
             await run_recipe(
                 recipe,
-                "continue",
+                "playbook" if run.kind == "playbook" else "continue",
                 settings=settings,
                 lookup_model=model_lookup(session.model, services.catalog),
                 mcp=services.mcp,

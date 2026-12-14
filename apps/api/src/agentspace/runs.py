@@ -55,7 +55,7 @@ from agentspace.agent.events import (
     ToolExecutionUpdateEvent,
 )
 from agentspace.agent.loop import Emit
-from agentspace.agent.messages import AgentMessage, TaskResultMessage
+from agentspace.agent.messages import AgentMessage, PlaybookStepMessage, TaskResultMessage
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
@@ -415,7 +415,7 @@ class RunManager:
         store: SessionStore,
         kind: RunKind,
         *,
-        prompt: UserMessage | None = None,
+        prompt: UserMessage | PlaybookStepMessage | None = None,
         refuse: Refuse | None = None,
         claim: Claim | None = None,
     ) -> QueuedRun:
@@ -459,7 +459,7 @@ class RunManager:
             # No other run can append now, so this is the full transcript, and it stays so until we commit.
             history = await store.messages(session.id)
             # A model run reads the background results that ended before it, ahead of any new prompt (ADR-055).
-            results = await pending_results(db, session.id) if kind == "continue" else []
+            results = await pending_results(db, session.id) if kind in ("continue", "playbook") else []
             if refuse is not None and (reason := refuse([*history, *results])):
                 raise RunRefusedError(reason)
             if claim is not None and (reason := await claim(db, run_id)):

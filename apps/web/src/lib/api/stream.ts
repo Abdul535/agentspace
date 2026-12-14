@@ -49,6 +49,34 @@ export async function* streamContinue(sessionId: string, signal: AbortSignal): A
   );
 }
 
+/** Start one of the user's playbooks in this chat (ADR-057); streams like `streamPrompt`. */
+export async function* streamPlaybook(
+  sessionId: string,
+  playbookId: string,
+  inputs: Record<string, string>,
+  signal: AbortSignal,
+): AsyncGenerator<RunStreamItem> {
+  yield* readEvents(
+    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/playbook`, {
+      method: "POST",
+      headers: { ...(await authHeaders()), "content-type": "application/json", accept: "text/event-stream" },
+      body: JSON.stringify({ playbook_id: playbookId, inputs }),
+      signal,
+    }),
+  );
+}
+
+/** Resume the chat's stopped playbook from its failed or stopped step (ADR-057 §3); streams like `streamPrompt`. */
+export async function* streamPlaybookResume(sessionId: string, signal: AbortSignal): AsyncGenerator<RunStreamItem> {
+  yield* readEvents(
+    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/playbook/resume`, {
+      method: "POST",
+      headers: { ...(await authHeaders()), accept: "text/event-stream" },
+      signal,
+    }),
+  );
+}
+
 /** Summarize the older part of the transcript now (ADR-009); streams like `streamPrompt`. */
 export async function* streamCompact(sessionId: string, signal: AbortSignal): AsyncGenerator<RunStreamItem> {
   yield* readEvents(
