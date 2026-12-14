@@ -6,6 +6,7 @@ Sequence for one prompt (modeled on pi's `packages/agent` event flow):
     message_start/end (user)
     turn_start
       message_start (assistant, empty) · message_update* · message_end (assistant)
+      [auto_retry_start · message_start … message_end (assistant)]* · auto_retry_end  after a passing failure (ADR-049)
       tool_execution_start · tool_execution_update* · tool_execution_end            per tool call
       message_start/end (tool_result)                                              per tool call, in call order
     turn_end
@@ -129,6 +130,32 @@ class CompactionEndEvent(BaseModel):
     """Why no summary was saved, if it failed."""
 
 
+class AutoRetryStartEvent(BaseModel):
+    """A reply failed for a passing reason and is tried again after a wait (ADR-049); the failed try came as a
+    `message_end` with `retried` set."""
+
+    type: Literal["auto_retry_start"] = "auto_retry_start"
+    attempt: int
+    """The try about to start: 2 for the first retry."""
+    max_attempts: int
+    delay_seconds: float
+    retry_at: datetime
+    """When the wait ends, so a client that reconnects counts down to the same moment."""
+    error_message: str
+    """Why the last try failed."""
+
+
+class AutoRetryEndEvent(BaseModel):
+    """The model call that was retried is over: answered, or failed for good (ADR-049). Not sent on Stop."""
+
+    type: Literal["auto_retry_end"] = "auto_retry_end"
+    success: bool
+    attempt: int
+    """The last try made."""
+    final_error: str | None = None
+    """The error the run ends with, when it failed."""
+
+
 class RunQueuedEvent(BaseModel):
     """The run waits for a free worker (ADR-037); its `agent_start` comes when one takes it."""
 
@@ -210,6 +237,8 @@ type AgentEvent = Annotated[
     | ContextFilesEvent
     | RunQueuedEvent
     | ToolApprovalRequestEvent
-    | ToolApprovalEndEvent,
+    | ToolApprovalEndEvent
+    | AutoRetryStartEvent
+    | AutoRetryEndEvent,
     Field(discriminator="type"),
 ]

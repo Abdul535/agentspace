@@ -130,6 +130,8 @@ function buildEntries(messages: Message[], draft: string | null, pendingTools: S
       const text = textOf(message.content) || (images === 1 ? "An image" : images ? `${images} images` : "");
       entries.push({ kind: "user", text });
     } else if (message.role === "assistant") {
+      // A try that was retried (ADR-049) isn't what the agent did; the try that replaced it is.
+      if (message.retried) continue;
       if (message.stop_reason === "error" || message.stop_reason === "aborted") {
         entries.push({
           kind: "error",

@@ -2370,6 +2370,12 @@
           },
           {
             "$ref": "#/components/schemas/ToolApprovalEndEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AutoRetryStartEvent"
+          },
+          {
+            "$ref": "#/components/schemas/AutoRetryEndEvent"
           }
         ],
         "discriminator": {
@@ -2377,6 +2383,8 @@
           "mapping": {
             "agent_end": "#/components/schemas/AgentEndEvent",
             "agent_start": "#/components/schemas/AgentStartEvent",
+            "auto_retry_end": "#/components/schemas/AutoRetryEndEvent",
+            "auto_retry_start": "#/components/schemas/AutoRetryStartEvent",
             "compaction_end": "#/components/schemas/CompactionEndEvent",
             "compaction_start": "#/components/schemas/CompactionStartEvent",
             "context_files": "#/components/schemas/ContextFilesEvent",
@@ -2543,6 +2551,11 @@
             ],
             "title": "Error Message"
           },
+          "retried": {
+            "type": "boolean",
+            "title": "Retried",
+            "default": false
+          },
           "timestamp": {
             "type": "integer",
             "title": "Timestamp"
@@ -2555,6 +2568,83 @@
         ],
         "title": "AssistantMessage",
         "description": "One model reply: thinking, text and tool calls, plus how and why it ended."
+      },
+      "AutoRetryEndEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "auto_retry_end",
+            "title": "Type",
+            "default": "auto_retry_end"
+          },
+          "success": {
+            "type": "boolean",
+            "title": "Success"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          },
+          "final_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Final Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "success",
+          "attempt"
+        ],
+        "title": "AutoRetryEndEvent",
+        "description": "The model call that was retried is over: answered, or failed for good (ADR-049). Not sent on Stop."
+      },
+      "AutoRetryStartEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "auto_retry_start",
+            "title": "Type",
+            "default": "auto_retry_start"
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "title": "Max Attempts"
+          },
+          "delay_seconds": {
+            "type": "number",
+            "title": "Delay Seconds"
+          },
+          "retry_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Retry At"
+          },
+          "error_message": {
+            "type": "string",
+            "title": "Error Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt",
+          "max_attempts",
+          "delay_seconds",
+          "retry_at",
+          "error_message"
+        ],
+        "title": "AutoRetryStartEvent",
+        "description": "A reply failed for a passing reason and is tried again after a wait (ADR-049); the failed try came as a\n`message_end` with `retried` set."
       },
       "CommandInfo": {
         "properties": {
@@ -4058,6 +4148,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ToolApprovalRequestEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoRetryStartEvent"
               },
               {
                 "type": "null"

@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     tool_search_threshold_tokens: int = Field(default=10_000, ge=0)
     """Above this many tokens of MCP tool definitions in a run, MCP tools are offered on demand through
     `tool_search` instead of on every call (ADR-048). 0 defers them whenever there are any."""
+    auto_retry_max_attempts: int = Field(default=4, ge=1)
+    """Tries per model call when it fails for a passing reason (rate limit, 5xx, dropped connection; ADR-049).
+    1 turns auto-retry off."""
     max_output_tokens: int = 8192
     """Per model reply. Sent as `max_tokens`; raise it for long file writes."""
     compaction_enabled: bool = True

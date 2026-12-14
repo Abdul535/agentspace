@@ -207,6 +207,7 @@ def test_watching_an_idle_session_returns_one_snapshot_of_the_transcript(client:
         "pending_tools": [],
         "queued": False,
         "approval": None,
+        "retry": None,
     }
     assert events == [empty]
 

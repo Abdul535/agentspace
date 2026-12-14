@@ -789,7 +789,7 @@ export interface components {
             /** New Messages */
             new_messages: components["schemas"]["AgentMessage"][];
         };
-        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"];
+        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
         AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"];
         /**
          * AgentStartEvent
@@ -851,8 +851,55 @@ export interface components {
             stop_reason: components["schemas"]["StopReason"];
             /** Error Message */
             error_message?: string | null;
+            /**
+             * Retried
+             * @default false
+             */
+            retried: boolean;
             /** Timestamp */
             timestamp?: number;
+        };
+        /**
+         * AutoRetryEndEvent
+         * @description The model call that was retried is over: answered, or failed for good (ADR-049). Not sent on Stop.
+         */
+        AutoRetryEndEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "auto_retry_end";
+            /** Success */
+            success: boolean;
+            /** Attempt */
+            attempt: number;
+            /** Final Error */
+            final_error?: string | null;
+        };
+        /**
+         * AutoRetryStartEvent
+         * @description A reply failed for a passing reason and is tried again after a wait (ADR-049); the failed try came as a
+         *     `message_end` with `retried` set.
+         */
+        AutoRetryStartEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "auto_retry_start";
+            /** Attempt */
+            attempt: number;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Delay Seconds */
+            delay_seconds: number;
+            /**
+             * Retry At
+             * Format: date-time
+             */
+            retry_at: string;
+            /** Error Message */
+            error_message: string;
         };
         /**
          * CommandInfo
@@ -1521,6 +1568,7 @@ export interface components {
              */
             queued: boolean;
             approval?: components["schemas"]["ToolApprovalRequestEvent"] | null;
+            retry?: components["schemas"]["AutoRetryStartEvent"] | null;
         };
         /** @enum {string} */
         RunStatus: "queued" | "running" | "done" | "aborted" | "error" | "interrupted";

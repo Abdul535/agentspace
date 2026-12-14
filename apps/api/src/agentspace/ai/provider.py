@@ -91,6 +91,11 @@ class ErrorEvent(BaseModel):
 
     type: Literal["error"] = "error"
     message: AssistantMessage
+    retryable: bool = False
+    """The failure is passing (rate limit, 5xx, dropped connection): the same request may work later (ADR-049).
+    False by default, so an adapter that doesn't know never makes the loop retry."""
+    retry_after: float | None = None
+    """Seconds the provider asked us to wait before trying again (`Retry-After`), when it said."""
 
 
 # What a provider stream yields; the last item is always a DoneEvent or an ErrorEvent.
