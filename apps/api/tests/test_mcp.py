@@ -295,6 +295,20 @@ async def test_a_broken_server_is_skipped_and_the_others_still_work(tmp_path: Pa
         await manager.shutdown()
 
 
+async def test_tools_come_in_the_configs_order_whichever_server_connected_first(tmp_path: Path) -> None:
+    # Two workers that met the servers in a different order list the same tools in the same order,
+    # so a provider's prompt cache over the tool list keeps hitting (ADR-053).
+    manager = McpManager(wait_timeout=10)
+    ws = LocalWorkspace(tmp_path)
+    alpha, beta = fake_config("alpha"), fake_config("beta")
+    try:
+        await manager.tools_for("s1", ws, [beta])
+        servers = [t.name.split("__")[1] for t in await manager.tools_for("s1", ws, [alpha, beta])]
+        assert servers == sorted(servers) and set(servers) == {"alpha", "beta"}
+    finally:
+        await manager.shutdown()
+
+
 async def test_a_slow_server_is_not_waited_for(tmp_path: Path) -> None:
     manager = McpManager(wait_timeout=0.2)
     slow = StdioServer(id="id-slow", name="slow", command=PYTHON, args=("-c", "import time; time.sleep(30)"), env=())

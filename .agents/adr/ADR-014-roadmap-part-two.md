@@ -129,10 +129,18 @@ ADR-003 stays as it is for steps 1–25.
       session. Fed from `RunManager.drive`'s `emit`; the loop is unchanged.
     - Off unless `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set; tracing
       errors are logged, never raised. Step 34 (ADR-019) now sends our cost.
-36. [ ] **Prompt caching.** Mark the stable start of the request (system prompt,
+36. [x] **Prompt caching.** Mark the stable start of the request (system prompt,
     tools, older turns) as cacheable, and count cache reads/writes in `Usage`.
-    Needs step 20 (Anthropic adapter), where it matters most.
+    No longer needs step 20: OpenRouter stays the only provider, so caching goes
+    through the OpenAI-compatible adapter (ADR-053).
     *pi:* `cacheRetention` and `sessionId` in `ai/src/types.ts`, `cache-stats.ts`.
+    Built as follows (ADR-053): `ai/providers/prompt_cache.py` puts `cache_control`
+    on the last tool, the system prompt and the newest message with text for
+    `anthropic/` models (3 of Anthropic's 4); other models cache by themselves and
+    are sent unmarked. `Usage.cache_read`/`cache_write` count inside `input`; the
+    catalog's cache prices price them, and `Cost.cache_saved` feeds the chat header's
+    cost tooltip. MCP tools are now listed in the configs' order so the prefix is the
+    same on every worker. `AGENTSPACE_PROMPT_CACHING=false` turns the markers off.
 
 ### Phase 8 — Everyday features
 37. [x] **Prompt templates and slash commands.** (built, ADR-044) Saved prompts the user types as
@@ -310,9 +318,9 @@ ADR-003 stays as it is for steps 1–25.
 ## Consequences
 - The numbering continues from 26, so "step N" is unique across ADR-003 and this
   ADR.
-- Steps 19 and 20 (ADR-003) were skipped; 31, 36 and 52 need them built
-  first.
-- Order to keep: 26–27 before the app is reachable by anyone else; 31 and 36
+- Steps 19 and 20 (ADR-003) were skipped; 31 and 52 need them built
+  first. 36 no longer does: it was built on OpenRouter (ADR-053).
+- Order to keep: 26–27 before the app is reachable by anyone else; 31
   after 20; 33 after 32; 35 after 34; 39 after 38; 42 and 53 after 28; 48 after
   46 and 47; 49 after 23; 50 and 51 after 24; 52 after 19; 54 is last because it
   changes how runs are stored.

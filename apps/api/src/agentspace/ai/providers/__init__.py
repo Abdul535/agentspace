@@ -28,6 +28,7 @@ def openrouter(settings: Settings, api_key: str) -> Provider:
             401: "OpenRouter refused your API key. Replace it in Settings → API keys.",
             402: "Your OpenRouter account is out of credits. Add credits at openrouter.ai, then retry.",
         },
+        prompt_caching=settings.prompt_caching,
     )
 
 

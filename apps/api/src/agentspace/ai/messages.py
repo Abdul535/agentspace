@@ -101,6 +101,9 @@ class Cost(BaseModel):
     """The best figure we have: the provider's billed cost when `from_provider`, else the catalog estimate."""
     from_provider: bool = False
     """True when `total` is what the provider billed; False for an estimate, or 0 when the price is unknown."""
+    cache_saved: float = 0
+    """What the prompt cache saved against paying the full input price for every token (ADR-053), from the catalog's
+    cache prices; negative when writing the cache cost more than reading it saved. 0 when there are no cache prices."""
 
 
 class Usage(BaseModel):
@@ -111,6 +114,10 @@ class Usage(BaseModel):
     total: int = 0
     reasoning: int = 0
     """Thinking tokens; already counted in `output`, not on top of it."""
+    cache_read: int = 0
+    """Prompt tokens read from the provider's prompt cache (ADR-053); already counted in `input`."""
+    cache_write: int = 0
+    """Prompt tokens written to the prompt cache, which some providers bill above the input price; part of `input`."""
     # Rows saved before costs existed have no `cost`, so they load as $0 rather than failing.
     cost: Cost = Cost()
 

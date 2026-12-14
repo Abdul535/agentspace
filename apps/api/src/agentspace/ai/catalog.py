@@ -23,6 +23,10 @@ class ModelInfo(BaseModel):
     """US dollars per million input tokens; None when the price varies, as for routers like `openrouter/auto`."""
     output_price: float | None
     """US dollars per million output tokens; None when the price varies."""
+    cache_read_price: float | None = None
+    """US dollars per million prompt tokens read from the prompt cache (ADR-053); None when not listed."""
+    cache_write_price: float | None = None
+    """US dollars per million prompt tokens written to the prompt cache (5-minute TTL); None when not listed."""
     reasoning: bool = False
     """Whether the model takes a thinking level (OpenRouter's `reasoning` parameter, ADR-012)."""
     image_input: bool = False
@@ -32,7 +36,12 @@ class ModelInfo(BaseModel):
         """Its list price, to estimate what a reply cost; None when either side varies or is missing."""
         if self.input_price is None or self.output_price is None:
             return None
-        return Price(input=self.input_price, output=self.output_price)
+        return Price(
+            input=self.input_price,
+            output=self.output_price,
+            cache_read=self.cache_read_price,
+            cache_write=self.cache_write_price,
+        )
 
 
 class CatalogError(Exception):
@@ -84,6 +93,8 @@ def to_model_info(raw: dict) -> ModelInfo:
         context_length=raw.get("context_length"),
         input_price=per_million(pricing.get("prompt")),
         output_price=per_million(pricing.get("completion")),
+        cache_read_price=per_million(pricing.get("input_cache_read")),
+        cache_write_price=per_million(pricing.get("input_cache_write")),
         reasoning="reasoning" in (raw.get("supported_parameters") or []),
         image_input="image" in ((raw.get("architecture") or {}).get("input_modalities") or []),
     )
