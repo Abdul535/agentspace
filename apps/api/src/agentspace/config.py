@@ -140,6 +140,10 @@ class Settings(BaseSettings):
 
     max_runs_per_user: int = Field(default=3, ge=1)
     """How many of one user's sessions may run at once (ADR-026)."""
+    max_schedules_per_user: int = Field(default=20, ge=1)
+    """How many scheduled runs one user may keep (ADR-046)."""
+    scheduler_tick_seconds: float = Field(default=15, gt=0)
+    """How often each worker's scheduler looks for due schedules (ADR-046)."""
 
     openrouter_api_key: str | None = Field(default=None, validation_alias="OPENROUTER_API_KEY")
     """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-026).

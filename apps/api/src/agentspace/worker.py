@@ -26,6 +26,7 @@ from agentspace.config import get_settings
 from agentspace.encryption import SecretError
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
+from agentspace.schedules.scheduler import Scheduler
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
@@ -165,6 +166,7 @@ class Worker:
         metrics: MetricSink | None = None,
         metrics_namespace: str = "agentspace",
         guard: ScaleInGuard | None = None,
+        scheduler: Scheduler | None = None,
     ) -> None:
         self.runs = runs
         self.build = build
@@ -174,6 +176,9 @@ class Worker:
         self.metrics = metrics
         self.metrics_namespace = metrics_namespace
         self.guard = guard
+        self.scheduler = scheduler
+        """Fires due schedules (ADR-046); every worker runs one, and their claims never overlap."""
+        self.scheduling: asyncio.Task[None] | None = None
         self.stopping = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
 
@@ -191,6 +196,7 @@ class Worker:
             metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
             metrics_namespace=settings.worker_metrics_namespace,
             guard=from_environment(settings.worker_scale_in_protection, lambda: bool(runs.runs)),
+            scheduler=Scheduler.from_services(services),
         )
 
     def open(self) -> None:
@@ -200,6 +206,8 @@ class Worker:
             self.tasks.append(asyncio.create_task(self.report(self.metrics), name="worker:metrics"))
         if self.guard is not None:
             self.tasks.append(asyncio.create_task(self.keep_guard(self.guard), name="worker:scale-in"))
+        if self.scheduler is not None:
+            self.scheduling = asyncio.create_task(self.scheduler.serve(self.stopping), name="worker:schedules")
 
     async def close(self) -> None:
         """Stop taking runs; the ones it drives go on, for the run manager's shutdown to drain (ADR-030 §3)."""
@@ -208,7 +216,8 @@ class Worker:
         for task in background:
             task.cancel()
         # Not cancelled: a take in progress finishes and starts its run, so no taken run is left undriven.
-        await asyncio.gather(*self.tasks, return_exceptions=True)
+        # Not cancelled either: a tick that claimed a fire finishes queueing it (ADR-046 §1).
+        await asyncio.gather(*self.tasks, *filter(None, [self.scheduling]), return_exceptions=True)
         if not serve.cancelled() and (failed := serve.exception()):
             log.error("The worker's take loop failed", exc_info=failed)
         if self.guard is not None:

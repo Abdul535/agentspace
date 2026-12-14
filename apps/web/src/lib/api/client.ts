@@ -57,6 +57,12 @@ export type PromptTemplate = Schemas["PromptTemplatePublic"];
 export type PromptTemplateCreate = Schemas["PromptTemplateCreate"];
 export type PromptTemplateUpdate = Schemas["PromptTemplateUpdate"];
 export type CommandInfo = Schemas["CommandInfo"];
+// Scheduled runs (ADR-046): a schedule, the body that makes one, and each time one fired.
+export type Schedule = Schemas["SchedulePublic"];
+export type ScheduleCreate = Schemas["ScheduleCreate"];
+export type ScheduleStatus = Schemas["ScheduleStatus"];
+export type Frequency = Schedule["frequency"];
+export type ScheduleFire = Schemas["FirePublic"];
 
 /** Turn an openapi-fetch error body into a readable message. */
 export function errorMessage(error: unknown): string {

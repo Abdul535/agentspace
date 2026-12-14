@@ -2037,6 +2037,256 @@
           }
         ]
       }
+    },
+    "/schedules": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "List Schedules",
+        "description": "The caller's schedules, oldest first, each with its next run and latest result.",
+        "operationId": "list_schedules_schedules_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SchedulePublic"
+                  },
+                  "type": "array",
+                  "title": "Response List Schedules Schedules Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Create Schedule",
+        "description": "Schedule a prompt on one of the caller's sessions. 404 for an unknown session, 422 for a bad time, 409 if\nthe caller has as many as they may.",
+        "operationId": "create_schedule_schedules_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulePublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/schedules/{schedule_id}": {
+      "patch": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Update Schedule",
+        "description": "Pause or resume; resuming skips the times that passed while paused.",
+        "operationId": "update_schedule_schedules__schedule_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SchedulePublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Delete Schedule",
+        "description": "Delete the schedule and its history; a run it already started goes on.",
+        "operationId": "delete_schedule_schedules__schedule_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/schedules/{schedule_id}/fires": {
+      "get": {
+        "tags": [
+          "schedules"
+        ],
+        "summary": "List Fires",
+        "description": "The schedule's past runs, newest first; page with `before`.",
+        "operationId": "list_fires_schedules__schedule_id__fires_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Schedule Id"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2515,6 +2765,27 @@
         "title": "Cost",
         "description": "What one model reply cost, in US dollars (pi's `Usage.cost`)."
       },
+      "Cron": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "cron",
+            "title": "Type",
+            "default": "cron"
+          },
+          "expression": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Expression"
+          }
+        },
+        "type": "object",
+        "required": [
+          "expression"
+        ],
+        "title": "Cron",
+        "description": "A 5-field cron expression, read on the schedule's time zone's wall clock."
+      },
       "Decision": {
         "type": "string",
         "enum": [
@@ -2576,6 +2847,132 @@
           "html"
         ]
       },
+      "FireOutcome": {
+        "type": "string",
+        "enum": [
+          "firing",
+          "queued",
+          "skipped",
+          "failed"
+        ]
+      },
+      "FirePage": {
+        "properties": {
+          "fires": {
+            "items": {
+              "$ref": "#/components/schemas/FirePublic"
+            },
+            "type": "array",
+            "title": "Fires"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fires",
+          "next_before"
+        ],
+        "title": "FirePage",
+        "description": "A page of a schedule's past runs, newest first."
+      },
+      "FirePublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Due At"
+          },
+          "fired_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fired At"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/FireOutcome"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "run_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "late": {
+            "type": "boolean",
+            "title": "Late"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "due_at",
+          "fired_at",
+          "outcome",
+          "detail",
+          "run_id",
+          "run_status",
+          "late"
+        ],
+        "title": "FirePublic",
+        "description": "One time a schedule fired, and what came of it."
+      },
+      "Frequency": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Interval"
+          },
+          {
+            "$ref": "#/components/schemas/Cron"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "cron": "#/components/schemas/Cron",
+            "interval": "#/components/schemas/Interval"
+          }
+        }
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2628,6 +3025,26 @@
         ],
         "title": "ImageInput",
         "description": "An image attached to a prompt, as base64; its type is read from the bytes, not trusted from the client."
+      },
+      "Interval": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "interval",
+            "title": "Type",
+            "default": "interval"
+          },
+          "minutes": {
+            "type": "integer",
+            "title": "Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "minutes"
+        ],
+        "title": "Interval",
+        "description": "Every `minutes` of real elapsed time, whatever the wall clock does."
       },
       "McpServerCreate": {
         "properties": {
@@ -3640,6 +4057,172 @@
         ],
         "title": "RunSnapshot",
         "description": "First event of `GET /sessions/{id}/events`: where the run is, so a late client can catch up."
+      },
+      "RunStatus": {
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "done",
+          "aborted",
+          "error",
+          "interrupted"
+        ]
+      },
+      "ScheduleCreate": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/Frequency"
+          },
+          "timezone": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Timezone",
+            "default": "UTC"
+          }
+        },
+        "type": "object",
+        "required": [
+          "session_id",
+          "name",
+          "prompt",
+          "frequency"
+        ],
+        "title": "ScheduleCreate",
+        "description": "A new schedule: what to send, to which session, and when."
+      },
+      "SchedulePublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/Frequency"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScheduleStatus"
+          },
+          "pause_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause Reason"
+          },
+          "next_fire_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Fire At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_fire": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FirePublic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "session_id",
+          "session_title",
+          "name",
+          "prompt",
+          "frequency",
+          "timezone",
+          "status",
+          "pause_reason",
+          "next_fire_at",
+          "created_at",
+          "last_fire"
+        ],
+        "title": "SchedulePublic",
+        "description": "A schedule as the API returns it."
+      },
+      "ScheduleStatus": {
+        "type": "string",
+        "enum": [
+          "active",
+          "paused"
+        ]
+      },
+      "ScheduleUpdate": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ScheduleStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ScheduleUpdate",
+        "description": "Pause or resume a schedule."
       },
       "SessionCreate": {
         "properties": {

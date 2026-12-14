@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   api,
@@ -9,6 +9,8 @@ import {
   type McpServerUpdate,
   type PromptTemplateCreate,
   type PromptTemplateUpdate,
+  type ScheduleCreate,
+  type ScheduleStatus,
   type SessionDetail,
   type ThinkingLevel,
 } from "./client";
@@ -24,6 +26,8 @@ export const queryKeys = {
   providerKeys: ["provider-keys"] as const,
   promptTemplates: ["prompt-templates"] as const,
   commands: ["commands"] as const,
+  schedules: ["schedules"] as const,
+  scheduleFires: (id: string) => ["schedules", id, "fires"] as const,
 };
 
 // The sidebar's session list; polled so a run started or finished elsewhere shows up, faster while one runs.
@@ -387,5 +391,77 @@ export function useExpandCommand() {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
+  });
+}
+
+// The user's schedules (ADR-046); polled, since a worker fires them and their runs end without this page asking.
+export function useSchedules() {
+  return useQuery({
+    queryKey: queryKeys.schedules,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/schedules");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    refetchInterval: (query) =>
+      query.state.data?.some((s) => s.last_fire?.run_status === "queued" || s.last_fire?.run_status === "running")
+        ? 3000
+        : 15000,
+  });
+}
+
+export function useCreateSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: ScheduleCreate) => {
+      const { data, error } = await api.POST("/schedules", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.schedules, exact: true }),
+  });
+}
+
+// Pause or resume; the list takes the returned schedule at once (its next run changes on resume).
+export function useSetScheduleStatus() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, status }: { id: string; status: ScheduleStatus }) => {
+      const { data, error } = await api.PATCH("/schedules/{schedule_id}", {
+        params: { path: { schedule_id: id } },
+        body: { status },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.schedules, exact: true }),
+  });
+}
+
+export function useDeleteSchedule() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/schedules/{schedule_id}", { params: { path: { schedule_id: id } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.schedules, exact: true }),
+  });
+}
+
+// A schedule's past runs, newest first, a page at a time; only fetched while its history is open.
+export function useScheduleFires(id: string, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.scheduleFires(id),
+    queryFn: async ({ pageParam }) => {
+      const { data, error } = await api.GET("/schedules/{schedule_id}/fires", {
+        params: { path: { schedule_id: id }, query: pageParam ? { before: pageParam } : {} },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_before ?? null,
+    enabled,
   });
 }

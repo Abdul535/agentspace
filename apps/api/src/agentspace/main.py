@@ -13,6 +13,7 @@ from agentspace.api.models import router as models_router
 from agentspace.api.prompt_templates import commands_router, templates_router
 from agentspace.api.provider_keys import router as provider_keys_router
 from agentspace.api.quicktest import router as quicktest_router
+from agentspace.api.schedules import router as schedules_router
 from agentspace.api.sessions import router as sessions_router
 from agentspace.api.skills import router as skills_router
 from agentspace.auth import TokenVerifier, require_user
@@ -73,6 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(quicktest_router, dependencies=signed_in)
     app.include_router(templates_router, dependencies=signed_in)
     app.include_router(commands_router, dependencies=signed_in)
+    app.include_router(schedules_router, dependencies=signed_in)
     return app
 
 
