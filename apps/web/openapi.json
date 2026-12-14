@@ -668,7 +668,7 @@
           "sessions"
         ],
         "summary": "Abort Run",
-        "description": "Stop the session's run; finished messages are kept. 409 if nothing is running.\n\n204 once it has stopped; 202 if the server driving it hasn't confirmed within a few seconds (ADR-029).",
+        "description": "Stop the session's run and its background tasks (ADR-055); finished messages are kept.\n\n409 if nothing is running. 204 once it has stopped; 202 if the server driving it hasn't confirmed within a\nfew seconds (ADR-029).",
         "operationId": "abort_run_sessions__session_id__abort_post",
         "security": [
           {
@@ -1013,6 +1013,121 @@
           },
           "409": {
             "description": "A run is going on the chat (or no API key, with `prompt`)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/tasks": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "List Tasks",
+        "description": "The session's most recent background tasks, newest first; poll it while one runs.",
+        "operationId": "list_tasks_sessions__session_id__tasks_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskPublic"
+                  },
+                  "title": "Response List Tasks Sessions  Session Id  Tasks Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/tasks/{task_id}/stop": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Stop Task",
+        "description": "Stop one background task for the user, on whichever server runs it; its result goes in with the next run.\n\nAnswers with the task as it is then: `stopped`, or still `running` if its server hasn't confirmed in time.",
+        "operationId": "stop_task_sessions__session_id__tasks__task_id__stop_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPublic"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such task."
+          },
+          "409": {
+            "description": "The task had already ended."
           },
           "422": {
             "description": "Validation Error",
@@ -2613,6 +2728,9 @@
           },
           {
             "$ref": "#/components/schemas/FileUndoMessage"
+          },
+          {
+            "$ref": "#/components/schemas/TaskResultMessage"
           }
         ],
         "discriminator": {
@@ -2622,6 +2740,7 @@
             "compaction_summary": "#/components/schemas/CompactionSummaryMessage",
             "file_undo": "#/components/schemas/FileUndoMessage",
             "notice": "#/components/schemas/NoticeMessage",
+            "task_result": "#/components/schemas/TaskResultMessage",
             "tool_result": "#/components/schemas/ToolResultMessage",
             "user": "#/components/schemas/UserMessage"
           }
@@ -5258,6 +5377,199 @@
         ],
         "title": "StreamedNumber",
         "description": "One streamed value: its position (1-based) and the number."
+      },
+      "TaskKind": {
+        "type": "string",
+        "enum": [
+          "bash",
+          "subagent"
+        ]
+      },
+      "TaskPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TaskKind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "title": "Tool Call Id"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "output_tail": {
+            "type": "string",
+            "title": "Output Tail"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "is_error": {
+            "type": "boolean",
+            "title": "Is Error"
+          },
+          "child_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Session Id"
+          },
+          "delivered": {
+            "type": "boolean",
+            "title": "Delivered"
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "status",
+          "tool_call_id",
+          "started_at",
+          "ended_at",
+          "output_tail",
+          "result",
+          "is_error",
+          "child_session_id",
+          "delivered",
+          "details"
+        ],
+        "title": "TaskPublic",
+        "description": "One background task, as the chat's task panel shows it."
+      },
+      "TaskResultMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "task_result",
+            "title": "Role",
+            "default": "task_result"
+          },
+          "task_id": {
+            "type": "string",
+            "title": "Task Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bash",
+              "subagent"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "failed",
+              "stopped",
+              "timed_out",
+              "interrupted"
+            ],
+            "title": "Status"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "is_error": {
+            "type": "boolean",
+            "title": "Is Error",
+            "default": false
+          },
+          "details": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "task_id",
+          "kind",
+          "label",
+          "status",
+          "text"
+        ],
+        "title": "TaskResultMessage",
+        "description": "A background task's result (ADR-055); the model reads it as a note from the app, after its current turn."
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": [
+          "running",
+          "done",
+          "failed",
+          "stopped",
+          "timed_out",
+          "interrupted"
+        ]
       },
       "TextContent": {
         "properties": {

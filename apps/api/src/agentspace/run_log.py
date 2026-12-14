@@ -42,7 +42,8 @@ ENTRY_ID = re.compile(r"\d+-\d+")
 event_adapter: TypeAdapter[AgentEvent] = TypeAdapter(AgentEvent)
 
 # "approve" carries an `Answer` as JSON, with the tool call it answers (ADR-039).
-type ControlKind = Literal["abort", "steer", "follow_up", "approve"]
+# `stop_task` names a background task (ADR-055) where the others name a run.
+type ControlKind = Literal["abort", "steer", "follow_up", "approve", "stop_task"]
 
 
 @dataclass(frozen=True)

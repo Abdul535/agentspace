@@ -11,7 +11,9 @@ id (ADR-028), or rebuild the run so far as a `RunSnapshot`. Stop, steer and foll
 requests reach the driving worker through its control Stream, or the queued row.
 
 While a run is going, the user can queue messages (ADR-003 step 14): steering goes
-in after the current turn, follow-ups once the run would otherwise stop.
+in after the current turn, follow-ups once the run would otherwise stop. Background tasks' results
+(ADR-055) go in at the same polls, read from Postgres, so a run on any worker gets them; a run queued
+on the session saves the ones waiting before its prompt.
 """
 
 import asyncio
@@ -53,7 +55,7 @@ from agentspace.agent.events import (
     ToolExecutionUpdateEvent,
 )
 from agentspace.agent.loop import Emit
-from agentspace.agent.messages import AgentMessage
+from agentspace.agent.messages import AgentMessage, TaskResultMessage
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
@@ -61,6 +63,7 @@ from agentspace.run_log import Control, Entry, RunLog
 from agentspace.session.db import release
 from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
 from agentspace.session.store import SessionStore
+from agentspace.tasks.store import mark_delivered, pending_results
 from agentspace.tracing import RunTrace, Tracer
 
 log = logging.getLogger(__name__)
@@ -107,6 +110,13 @@ type LoopFn = Callable[[Emit], Awaitable[None]]
 
 # Loads a session's saved transcript, oldest message first.
 type LoadMessages = Callable[[], Awaitable[list[AgentMessage]]]
+
+
+# Reads the session's background results not yet in the transcript (ADR-055).
+type ReadResults = Callable[[], Awaitable[list[TaskResultMessage]]]
+
+# Stops a background task this process drives, asked through its control Stream (ADR-055): its id, and who asked.
+type StopTask = Callable[[str, str], None]
 
 
 # How many queued messages one poll hands over: all of them, or the oldest one (pi's default).
@@ -213,6 +223,8 @@ class ActiveRun:
     """The retry under way now (ADR-049), as a snapshot shows it."""
     tool_progress: dict[str, ToolResult] = field(default_factory=dict)
     """The latest update of each running tool call, as a snapshot shows it."""
+    results: ReadResults | None = None
+    """Background tasks' results waiting for the model (ADR-055); set by `RunManager.start`."""
 
     @property
     def ended(self) -> bool:
@@ -226,13 +238,19 @@ class ActiveRun:
         (self.steering if kind == "steer" else self.follow_ups).messages.append(message)
         return True
 
+    async def waiting_results(self) -> list[AgentMessage]:
+        """Background results for the model, before the user's queued messages: they ended earlier."""
+        return list(await self.results()) if self.results else []
+
     async def take_steering(self) -> list[AgentMessage]:
         """`LoopConfig.get_steering_messages` for this run."""
-        return self.steering.drain()
+        return [*await self.waiting_results(), *self.steering.drain()]
 
     async def take_follow_ups(self) -> list[AgentMessage]:
         """`LoopConfig.get_follow_up_messages` for this run."""
-        taken = self.follow_ups.drain()
+        # Awaited before the drain: a message queued during the read is still in the drain.
+        # A task that ends after the read is delivered by its own run once this one ends (ADR-055 §3).
+        taken = [*await self.waiting_results(), *self.follow_ups.drain()]
         # The loop polls follow-ups only after an empty steering poll, and ends when this is empty too.
         # Neither poll awaits anything, so no message can slip in between: from here, refuse new ones.
         if not taken:
@@ -337,6 +355,8 @@ class RunManager:
         """The runs this server drives, by session."""
         self.background: list[asyncio.Task[None]] = []
         self.finishing: set[asyncio.Task[None]] = set()
+        self.stop_task: StopTask | None = None
+        """Set by the task manager of this process, so other servers' stop requests reach its tasks (ADR-055)."""
 
     def open(self) -> None:
         """Start checking in for this server's runs and reading the requests other servers send it."""
@@ -438,16 +458,22 @@ class RunManager:
                 raise SessionBusyError(session.id) from exc
             # No other run can append now, so this is the full transcript, and it stays so until we commit.
             history = await store.messages(session.id)
-            if refuse is not None and (reason := refuse(history)):
+            # A model run reads the background results that ended before it, ahead of any new prompt (ADR-055).
+            results = await pending_results(db, session.id) if kind == "continue" else []
+            if refuse is not None and (reason := refuse([*history, *results])):
                 raise RunRefusedError(reason)
             if claim is not None and (reason := await claim(db, run_id)):
                 raise RunRefusedError(reason)
             # Written before the commit: once committed, a worker may append, and `begin` clears the Stream.
             start_id = await self.log.begin(session.id, run_id, len(history))
-            if prompt is not None:
-                await store.append(session, prompt)
-                await self.log.append(session.id, run_id, MessageStartEvent(message=prompt))
-                await self.log.append(session.id, run_id, MessageEndEvent(message=prompt), saved=len(history) + 1)
+            saved = len(history)
+            for message in [*results, *([prompt] if prompt is not None else [])]:
+                if isinstance(message, TaskResultMessage):
+                    await mark_delivered(store.db, message.task_id)  # committed with the message, by `append`
+                await store.append(session, message)
+                saved += 1
+                await self.log.append(session.id, run_id, MessageStartEvent(message=message))
+                await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved)
             await self.log.append(session.id, run_id, RunQueuedEvent())
             await db.commit()
         await self.log.ring()
@@ -549,6 +575,7 @@ class RunManager:
 
     def start(self, run: ActiveRun, loop: LoopFn) -> None:
         """Start the claimed run in the background; its events go to the session's Stream from `run.start_id` on."""
+        run.results = lambda: self.read_results(run.session_id)
         run.trace = self.tracer.start_run(run.session_id, run.messages)
         # TS: like starting a promise without awaiting it; the task runs on its own until done or cancelled.
         run.task = asyncio.create_task(self.drive(run, loop), name=f"run:{run.session_id}")
@@ -571,6 +598,9 @@ class RunManager:
                 """Save, track and trace, then write: a client never sees a message that isn't saved."""
                 saved = isinstance(event, MessageEndEvent)
                 if saved:
+                    if isinstance(event.message, TaskResultMessage):
+                        # In the same transaction as the message, so a result is delivered exactly once (ADR-055).
+                        await mark_delivered(store.db, event.message.task_id)
                     await store.append(session, event.message)
                 # TS: isinstance with a tuple is `a instanceof X || a instanceof Y`.
                 if isinstance(event, (ToolApprovalRequestEvent, ToolApprovalEndEvent)):
@@ -587,6 +617,11 @@ class RunManager:
                 )
 
             await loop(emit)
+
+    async def read_results(self, session_id: str) -> list[TaskResultMessage]:
+        """The session's background results not yet in the transcript, on a connection of its own."""
+        async with self.db_factory() as db:
+            return await pending_results(db, session_id)
 
     def finished(self, run: ActiveRun, task: asyncio.Future[None]) -> None:
         """The run's task is done: record that in the background (a done-callback can't await)."""
@@ -854,6 +889,11 @@ class RunManager:
     def handle(self, request: Control) -> None:
         """Stop the run, or queue a message on it; a request for a run that has ended is dropped."""
         # TS: next(...) with a default is `find(...) ?? null`.
+        if request.kind == "stop_task":
+            # `run` names the task here; one this process doesn't drive has ended or was never ours.
+            if self.stop_task is not None:
+                self.stop_task(request.run, request.content)
+            return
         run = next((run for run in self.runs.values() if run.run_id == request.run), None)
         if run is None:
             return

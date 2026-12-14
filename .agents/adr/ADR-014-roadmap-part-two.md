@@ -225,11 +225,23 @@ ADR-003 stays as it is for steps 1–25.
     its past runs, each linking to the session.
 
 ### Phase 9 — Bigger agents
-46. [ ] **Async tasks.** A tool can start slow work (a long `bash` command, a
+46. [x] **Async tasks.** A tool can start slow work (a long `bash` command, a
     subagent) in the background and return at once with a task id. The model
     keeps working and gets the result as a follow-up message (step 14) when it
     finishes; it can also check or stop the task.
     *pi:* durable's "Tools that park". *opencode:* `job.ts`, `job/`.
+    *Built as follows (ADR-055):* `bash` (`background: true`) and `subagent`
+    (`background: true`) hand their work to `tasks/manager.py`'s `TaskManager`,
+    which saves a `tasks` row (running, owner, heartbeat, output tail) and
+    returns a `task_…` id at once; the `task` tool lists, checks or stops them.
+    When a task ends, its result is saved as a `task_result` message: a run in
+    progress picks it up at its next steering or follow-up poll, otherwise the
+    manager starts a run for it. Only the session's run-slot holder saves
+    results, so each is delivered exactly once. A task the user stops starts no
+    run; its result joins the next one. Tasks are capped per session and per
+    user, time out, cap their output, and a dead server's tasks are swept as
+    interrupted and reported. The chat shows a live "Background" panel (status,
+    elapsed time, output tail, Stop) and a marker where each result went in.
 47. [x] **Subagents.** A tool that starts a child session on a task (its own
     model and tool set) and returns the child's answer; stopping the parent stops
     the child. *pi:* durable's "Abort and Subagents",

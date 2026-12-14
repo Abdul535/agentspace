@@ -1,7 +1,7 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, BookOpen, Brain, ChevronRight, RotateCw, Undo2 } from "lucide-react";
+import { AlertCircle, BookOpen, Brain, ChevronRight, CornerDownRight, RotateCw, Undo2 } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
@@ -17,6 +17,7 @@ import type {
   CompactionSummaryMessage,
   FileUndoMessage,
   Message,
+  TaskResultMessage,
   ToolResultMessage,
 } from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
@@ -112,6 +113,9 @@ export function MessageList({
     }
     if (message.role === "file_undo") {
       return <UndoDivider key={index} message={message} />;
+    }
+    if (message.role === "task_result") {
+      return <TaskResultDivider key={index} message={message} />;
     }
     return null;
   };
@@ -231,6 +235,46 @@ function UndoDivider({ message }: { message: FileUndoMessage }) {
             </li>
           ))}
         </ul>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+// How each way a background task ended reads on its marker.
+const TASK_ENDED: Record<TaskResultMessage["status"], string> = {
+  done: "finished",
+  failed: "failed",
+  stopped: "was stopped",
+  timed_out: "ran out of time",
+  interrupted: "was cut off",
+};
+
+// Where a background task's result came back to the agent (ADR-055): not something the user typed, so it is a
+// marked divider, folded open to the output the agent read.
+function TaskResultDivider({ message }: { message: TaskResultMessage }) {
+  const what = message.kind === "subagent" ? "Subagent" : "Background command";
+  const failed = message.status !== "done" && message.status !== "stopped";
+  return (
+    <Collapsible className="flex flex-col gap-2">
+      <CollapsibleTrigger className="group flex items-center gap-3 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground">
+        <div className="h-px flex-1 bg-border" />
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ChevronRight className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
+          <CornerDownRight className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
+          <span className="shrink-0">
+            {what} <span className={failed ? "text-destructive" : undefined}>{TASK_ENDED[message.status]}</span> ·
+          </span>
+          <span className="max-w-64 truncate font-mono" title={message.label}>
+            {message.label}
+          </span>
+          <span className="shrink-0">· sent to the agent</span>
+        </span>
+        <div className="h-px flex-1 bg-border" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <pre className="max-h-72 overflow-auto border border-dashed border-input bg-card px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+          {message.text}
+        </pre>
       </CollapsibleContent>
     </Collapsible>
   );

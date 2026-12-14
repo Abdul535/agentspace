@@ -30,6 +30,7 @@ from agentspace.api.deps import (
     SessionRowDep,
     SettingsDep,
     StoreDep,
+    TasksDep,
     queue_run,
 )
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
@@ -448,14 +449,18 @@ async def follow_up_run(body: PromptCreate, session: SessionRowDep, store: Store
     status_code=status.HTTP_204_NO_CONTENT,
     responses={202: {"description": "The stop is on its way; the run's stream ends when it lands."}},
 )
-async def abort_run(session: SessionRowDep, runs: RunsDep, response: Response) -> None:
-    """Stop the session's run; finished messages are kept. 409 if nothing is running.
+async def abort_run(session: SessionRowDep, runs: RunsDep, tasks: TasksDep, response: Response) -> None:
+    """Stop the session's run and its background tasks (ADR-055); finished messages are kept.
 
-    204 once it has stopped; 202 if the server driving it hasn't confirmed within a few seconds (ADR-029).
+    409 if nothing is running. 204 once it has stopped; 202 if the server driving it hasn't confirmed within a
+    few seconds (ADR-029).
     """
+    # The run first, so it can't start another task while the tasks stop.
+    stopped = await runs.abort(session.id)
+    stopped_tasks = await tasks.stop_session(session.id)
     # TS: `match` is a switch that compares values here: `case None` is `case null`.
-    match await runs.abort(session.id):
-        case None:
+    match stopped:
+        case None if not stopped_tasks:
             raise HTTPException(status.HTTP_409_CONFLICT, "This session has no run in progress.")
         case "stopping":
             response.status_code = status.HTTP_202_ACCEPTED

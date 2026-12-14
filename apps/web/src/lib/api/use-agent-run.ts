@@ -240,6 +240,10 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         const index = queuedRef.current.findIndex((q) => q.content === content);
         if (index !== -1) updateQueued(queuedRef.current.toSpliced(index, 1));
       }
+      // A call that started a background task (ADR-055): show it in the task panel now, not when the run ends.
+      if (event.type === "tool_execution_end" && event.result.details?.task_id) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.tasks(sessionId) });
+      }
       // A failed compaction leaves no message behind, so its reason is kept to show once the run ends.
       if (event.type === "compaction_end" && event.error) error = event.error;
       // The agent hears why its tool failed and replies; the error stays visible once the run ends too.
@@ -291,6 +295,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
           // Any run may have written files (a new undo point) or undone them (ADR-050).
           queryClient.invalidateQueries({ queryKey: queryKeys.snapshots(sessionId) }),
+          // The run may have started background tasks, or brought one's result in (ADR-055).
+          queryClient.invalidateQueries({ queryKey: queryKeys.tasks(sessionId) }),
         ]);
         setState({ ...idle, error });
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.

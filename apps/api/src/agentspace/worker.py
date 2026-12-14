@@ -152,12 +152,13 @@ def recipe_builder(services: Services) -> BuildLoop:
                 search_key=search_key,
                 delegate=subagents.delegate(run, session),
                 snapshot_store=snapshots,
+                background=services.tasks.for_session(session),
             )(emit)
 
         return loop
 
     # TS: `build` is a closure declared above, so the children it starts are built by the same recipe.
-    subagents = Subagents(services.runs, build, services.settings, known_models(services))
+    subagents = Subagents(services.runs, build, services.settings, known_models(services), services.tasks)
     return build
 
 
@@ -258,7 +259,10 @@ class Worker:
             metrics_seconds=settings.worker_metrics_seconds,
             metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
             metrics_namespace=settings.worker_metrics_namespace,
-            guard=from_environment(settings.worker_scale_in_protection, lambda: bool(runs.runs)),
+            # A background task keeps the worker busy too (ADR-055).
+            guard=from_environment(
+                settings.worker_scale_in_protection, lambda: bool(runs.runs) or services.tasks.busy()
+            ),
             scheduler=Scheduler.from_services(services),
         )
 

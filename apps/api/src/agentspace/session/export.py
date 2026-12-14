@@ -17,6 +17,7 @@ from agentspace.agent.messages import (
     CompactionSummaryMessage,
     FileUndoMessage,
     NoticeMessage,
+    TaskResultMessage,
     undo_summary,
 )
 from agentspace.ai.messages import (
@@ -233,6 +234,11 @@ class MarkdownWriter:
                 return f"*{message.text}*\n\n"
             case FileUndoMessage():
                 return f"*{undo_summary(message)}*\n\n"
+            case TaskResultMessage():
+                text, cut = clip(message.text)
+                task = f"{message.task_id} ({message.kind}) {message.status}"
+                head = f"### Background task {task} · {when(message.timestamp)}"
+                return f"{head}\n\n{fenced(message.label)}\n{fenced(text)}" + (f"\n*{cut}*\n" if cut else "") + "\n"
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks as they are (tool output fenced and cut), each image as a note."""
@@ -378,6 +384,12 @@ class HtmlWriter:
                 return f'<p class="notice">{esc(message.text)}</p>\n'
             case FileUndoMessage():
                 return f'<p class="notice">{esc(undo_summary(message))}</p>\n'
+            case TaskResultMessage():
+                text, cut = clip(message.text)
+                body = f"<pre>{esc(message.label)}</pre><pre>{esc(text)}</pre>"
+                body += f'<p class="note">{esc(cut)}</p>' if cut else ""
+                label = f"Background task {message.task_id} ({message.kind}) {message.status}"
+                return self.box(label, when(message.timestamp), body, " summary")
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks escaped (tool output cut), images embedded while the budget lasts."""

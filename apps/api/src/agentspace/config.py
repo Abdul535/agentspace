@@ -74,6 +74,17 @@ class Settings(BaseSettings):
     """Turns a subagent may take before it stops, in place of `max_turns` (ADR-052)."""
     subagent_timeout_seconds: float = Field(default=900, gt=0)
     """How long a subagent may run, approvals waited for included, before it is stopped (ADR-052)."""
+    max_tasks_per_session: int = Field(default=4, ge=1)
+    """Background tasks one session may have running at once (ADR-055)."""
+    max_tasks_per_user: int = Field(default=8, ge=1)
+    """Background tasks one user may have running at once, over all their sessions (ADR-055)."""
+    task_timeout_seconds: float = Field(default=1800, gt=0)
+    """The longest a background command may run before it is stopped (ADR-055)."""
+    task_output_max_bytes: int = Field(default=50 * 1024 * 1024, gt=0)
+    """A background command whose output passes this is stopped, so it can't fill the disk (ADR-055)."""
+    task_delivery_wait_seconds: float = Field(default=3600, gt=0)
+    """How long a finished task waits for a busy session to free up to start its run; after that its result
+    goes in with the session's next run (ADR-055)."""
     tool_search_threshold_tokens: int = Field(default=10_000, ge=0)
     """Above this many tokens of MCP tool definitions in a run, MCP tools are offered on demand through
     `tool_search` instead of on every call (ADR-048). 0 defers them whenever there are any."""

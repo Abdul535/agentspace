@@ -29,6 +29,7 @@ export const queryKeys = {
   schedules: ["schedules"] as const,
   scheduleFires: (id: string) => ["schedules", id, "fires"] as const,
   snapshots: (id: string) => ["sessions", id, "snapshots"] as const,
+  tasks: (id: string) => ["sessions", id, "tasks"] as const,
 };
 
 // The sidebar's session list; polled so a run started or finished elsewhere shows up, faster while one runs.
@@ -66,6 +67,44 @@ export function useSession(id: string) {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
+  });
+}
+
+// The chat's background tasks (ADR-055); polled while one runs. When one ends, the session is refetched so the
+// chat sees (and attaches to) the run that brings its result to the agent.
+export function useTasks(sessionId: string) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: queryKeys.tasks(sessionId),
+    queryFn: async () => {
+      const { data, error } = await api.GET("/sessions/{session_id}/tasks", {
+        params: { path: { session_id: sessionId } },
+      });
+      if (error) throw new Error(errorMessage(error));
+      const before = queryClient.getQueryData<typeof data>(queryKeys.tasks(sessionId));
+      const wasRunning = new Set(before?.filter((t) => t.status === "running").map((t) => t.id));
+      if (data.some((t) => t.status !== "running" && wasRunning.has(t.id))) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true });
+      }
+      return data;
+    },
+    refetchInterval: (query) => (query.state.data?.some((t) => t.status === "running") ? 2000 : false),
+  });
+}
+
+// Stop one background task; the list refetches to show how it ended.
+export function useStopTask(sessionId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (taskId: string) => {
+      const { data, error } = await api.POST("/sessions/{session_id}/tasks/{task_id}/stop", {
+        params: { path: { session_id: sessionId, task_id: taskId } },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.tasks(sessionId) }),
   });
 }
 
