@@ -7,6 +7,7 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  Presentation,
   Globe,
   ListTodo,
   LoaderCircle,
@@ -20,10 +21,11 @@ import {
 
 import { ApprovalCard, ApprovalOutcome, settledFrom } from "@/components/chat/approval-card";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
+import { OutputCards } from "@/components/chat/output-card";
 import { SubagentCallView } from "@/components/chat/subagent-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ApprovalDecision, ApprovalEnd, ApprovalRequest, ToolCall, ToolResultMessage } from "@/lib/api/client";
-import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import { filesOf, imageSrc, imagesOf, textOf } from "@/lib/api/content";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
 import { cn } from "@/lib/utils";
 
@@ -40,6 +42,7 @@ const icons: Record<string, typeof Wrench> = {
   web_fetch: Globe,
   web_search: TextSearch,
   subagent: Bot,
+  show_file: Presentation,
 };
 
 // How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
@@ -93,6 +96,8 @@ export function ToolCallView({
   const loaded = loadedCount(call.name, result);
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
+  // Files the model showed the user (ADR-056) stay outside the fold: they are the point of the call.
+  const files = result ? filesOf(result.content) : [];
   const failed = result?.is_error ?? false;
   // Live while the run streams; afterwards from the saved result, so a reload still says the user skipped it.
   const settled = outcome ?? settledFrom(result?.details);
@@ -128,6 +133,7 @@ export function ToolCallView({
       </CollapsibleTrigger>
       {approval && onAnswer && <ApprovalCard request={approval} onAnswer={onAnswer} />}
       {settled && !approval && <ApprovalOutcome outcome={settled} />}
+      <OutputCards files={files} className="border-t p-2" />
       {pending && liveOutput && (
         // column-reverse keeps the view pinned to the newest line as output grows, with no scroll code.
         <div className="flex max-h-60 flex-col-reverse overflow-auto border-t">

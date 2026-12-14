@@ -2,11 +2,14 @@
 
 `export_session` is the whole interface: a pure function from a session and its
 messages to a file. The HTML runs no script and escapes every string from the
-transcript; huge tool output, images and the file as a whole are capped.
+transcript; huge tool output, images and the file as a whole are capped. Files the model showed
+(ADR-056) are a note in Markdown; in HTML the shown images are embedded from `outputs`, their saved bytes.
 """
 
+import base64
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
@@ -24,6 +27,7 @@ from agentspace.agent.messages import (
 )
 from agentspace.ai.messages import (
     AssistantMessage,
+    FileContent,
     ImageContent,
     TextContent,
     ThinkingContent,
@@ -67,9 +71,10 @@ def export_session(
     now: datetime,
     max_bytes: int = MAX_EXPORT_BYTES,
     image_budget: int = MAX_IMAGE_BASE64,
+    outputs: Mapping[str, bytes] | None = None,
 ) -> ExportFile:
     """The session as a file in `fmt`; `running` says a run was going, so the reply in progress isn't in it."""
-    writer: Writer = MarkdownWriter() if fmt == "markdown" else HtmlWriter(image_budget)
+    writer: Writer = MarkdownWriter() if fmt == "markdown" else HtmlWriter(image_budget, outputs or {})
     head = writer.header(session, messages, running=running, now=now)
     parts = [head]
     size = len(head.encode())
@@ -180,6 +185,23 @@ def image_label(image: ImageContent) -> str:
     return f"{kind}, {f'{kb:,} KB' if kb else 'under 1 KB'}"
 
 
+def file_label(block: FileContent) -> str:
+    """A shown file's name, type and size."""
+    kb = block.size // 1024
+    return f"{block.name}, {block.mime_type}, {f'{kb:,} KB' if kb else 'under 1 KB'}"
+
+
+def shown_images(messages: list[AgentMessage]) -> list[str]:
+    """The ids of the image outputs the transcript shows, whose bytes the HTML export embeds (ADR-056)."""
+    return [
+        block.id
+        for m in messages
+        if isinstance(m, ToolResultMessage)
+        for block in m.content
+        if isinstance(block, FileContent) and block.preview == "image"
+    ]
+
+
 def as_blocks(content: str | list[UserContent]) -> list[UserContent]:
     """User or tool content as a list of blocks."""
     return [TextContent(text=content)] if isinstance(content, str) else content
@@ -250,6 +272,8 @@ class MarkdownWriter:
         for block in as_blocks(content):
             if isinstance(block, ImageContent):
                 out.append(f"*[Image: {image_label(block)}, not included in Markdown]*\n\n")
+            elif isinstance(block, FileContent):
+                out.append(f"*[File: {file_label(block)}, shown to the user, not included in Markdown]*\n\n")
             elif tool:
                 text, cut = clip(block.text)
                 out.append(fenced(text) + (f"\n*{cut}*\n" if cut else "") + "\n")
@@ -338,8 +362,10 @@ class HtmlWriter:
 
     media_type = "text/html; charset=utf-8"
 
-    def __init__(self, image_budget: int) -> None:
+    def __init__(self, image_budget: int, outputs: Mapping[str, bytes]) -> None:
+        """`outputs`: the saved bytes of shown images, by output id; a shown file missing from it is a note."""
         self.image_budget = image_budget
+        self.outputs = outputs
 
     def header(self, session: SessionRow, messages: list[AgentMessage], *, running: bool, now: datetime) -> str:
         """The page's head, then title, model, times, cost and system prompt."""
@@ -404,12 +430,21 @@ class HtmlWriter:
         for block in as_blocks(content):
             if isinstance(block, ImageContent):
                 out.append(self.image(block))
+            elif isinstance(block, FileContent):
+                out.append(self.file(block))
             elif tool:
                 text, cut = clip(block.text)
                 out.append(f"<pre>{esc(text)}</pre>" + (f'<p class="note">{esc(cut)}</p>' if cut else ""))
             else:
                 out.append(f'<p class="text">{esc(block.text)}</p>')
         return "".join(out)
+
+    def file(self, block: FileContent) -> str:
+        """A shown image embedded like any image (the type was sniffed when saved); any other file as a note."""
+        data = self.outputs.get(block.id)
+        if block.preview == "image" and data is not None:
+            return self.image(ImageContent(data=base64.b64encode(data).decode("ascii"), mime_type=block.mime_type))
+        return f'<p class="note">File shown to the user: {esc(file_label(block))}, not included in the export.</p>'
 
     def image(self, image: ImageContent) -> str:
         """The image as a `data:` URL, or a note when its type or data is unsafe or the budget is spent."""

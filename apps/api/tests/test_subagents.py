@@ -134,7 +134,8 @@ def test_the_call_picks_the_childs_model_and_a_smaller_tool_set(tmp_path: Path) 
         child = client.get(f"/sessions/{children(session_id)[0]}").json()
         assert (child["model"], child["tools"]) == ("other/model", ["read"])
         assert provider.models[1] == "other/model"
-        assert tool_names(provider.contexts[1]) == ["read"]
+        # `show_file` comes with every run (ADR-056), a child's too.
+        assert tool_names(provider.contexts[1]) == ["read", "show_file"]
 
 
 def test_a_tool_the_parent_lacks_is_refused_before_any_child_starts(tmp_path: Path) -> None:

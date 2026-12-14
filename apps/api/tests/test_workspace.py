@@ -154,6 +154,13 @@ async def test_read_bytes_round_trips_binary(ws: Workspace) -> None:
     assert await ws.read_bytes("blob.bin") == payload
 
 
+async def test_read_bytes_refuses_a_file_over_max_bytes_and_reads_one_at_the_limit(ws: Workspace) -> None:
+    await ws.update_file("big.bin", lambda _old: (b"x" * 2048, None))
+    assert await ws.read_bytes("big.bin", max_bytes=2048) == b"x" * 2048
+    with pytest.raises(ToolError, match=r"big.bin is 0.0 MB; the limit is 0.0 MB"):
+        await ws.read_bytes("big.bin", max_bytes=2047)
+
+
 async def test_update_file_creates_parents_and_returns_the_change_result(ws: Workspace, tmp_path: Path) -> None:
     seen: list[bytes | None] = []
 

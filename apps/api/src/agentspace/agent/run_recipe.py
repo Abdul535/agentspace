@@ -45,12 +45,14 @@ from agentspace.ai.overflow import is_context_overflow
 from agentspace.ai.provider import Provider
 from agentspace.config import Settings
 from agentspace.mcp.manager import McpManager, ServerConfig
+from agentspace.outputs.store import OutputStore
 from agentspace.playbooks.follow import Follower
 from agentspace.runs import ActiveRun, LoopFn
 from agentspace.session.models import RunKind, SessionRow
 from agentspace.tasks.port import Background
 from agentspace.tools import allows_mcp, build_tools
 from agentspace.tools.bash import BASH
+from agentspace.tools.show_file import ShowFileTool
 from agentspace.tools.subagent import SUBAGENT, Delegate, SubagentTool
 from agentspace.tools.task import TaskTool
 from agentspace.undo.store import SnapshotStore
@@ -189,6 +191,7 @@ def run_recipe(
     delegate: Delegate | None = None,
     snapshot_store: SnapshotStore | None = None,
     background: Background | None = None,
+    output_store: OutputStore | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -205,6 +208,7 @@ def run_recipe(
     child's run takes none, since its writes fall inside its parent's turn, which snapshotted before calling it.
     With `background`, `bash` and `subagent` can start background tasks, and the run gets the `task` tool to check
     on and stop them (ADR-055); never in a child's run, which ends before anyone could read their results.
+    With `output_store`, the run gets `show_file`, which saves files the user should see there (ADR-056).
     """
     session = run.session
     active = run.active
@@ -411,6 +415,9 @@ def run_recipe(
         # Offered with the tools that can start tasks; not stored on sessions, so existing ones get it too.
         if tasks is not None and any(tool.name in (BASH, SUBAGENT) for tool in tools):
             tools.append(TaskTool(tasks))
+        # Every run gets it, like `task`: it only reads, and sessions made before it existed get it too (ADR-056).
+        if output_store is not None:
+            tools.append(ShowFileTool(output_store, session_id=session.id, user_id=session.user_id))
         # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)

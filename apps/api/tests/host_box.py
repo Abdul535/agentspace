@@ -51,6 +51,10 @@ class HostBox:
         except OSError as exc:
             raise ToolError(f"The sandbox failed (download): {exc}") from exc
 
+    async def size(self, path: str) -> int:
+        """The file's size."""
+        return Path(path).stat().st_size
+
     async def upload(self, path: str, data: bytes) -> None:
         """Write, creating parent folders."""
         Path(path).parent.mkdir(parents=True, exist_ok=True)

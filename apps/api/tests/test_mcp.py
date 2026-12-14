@@ -395,7 +395,9 @@ def test_a_read_only_session_gets_no_mcp_tools(client: TestClient, fake: FakePro
     session_id = client.post("/sessions", json={"tool_set": "read_only"}).json()["id"]
     fake.replies = [text_reply("ok")]
     client.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
-    assert [t.name for t in fake.contexts[0].tools] == ["read", "grep", "find", "ls", "todo", "subagent", "task"]
+    assert [t.name for t in fake.contexts[0].tools] == [
+        *("read", "grep", "find", "ls", "todo", "subagent", "task", "show_file")
+    ]
 
 
 def test_saving_or_starting_a_command_needs_the_admin_token(tmp_path: Path) -> None:

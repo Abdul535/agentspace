@@ -23,3 +23,12 @@ export function imagesOf(content: Content): ImageContent[] {
 export function imageSrc(image: ImageContent): string {
   return `data:${image.mime_type};base64,${image.data}`;
 }
+
+/** A file the model showed the user (ADR-056): a reference to its saved copy, served by `GET /outputs/{id}`. */
+export type FileContent = components["schemas"]["FileContent"];
+
+/** The file blocks of a message's content, in order. */
+export function filesOf(content: Content): FileContent[] {
+  if (typeof content === "string") return [];
+  return content.filter((block): block is FileContent => block.type === "file");
+}
