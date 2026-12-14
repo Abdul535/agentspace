@@ -882,6 +882,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/playbooks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Playbooks
+         * @description The caller's playbooks, sorted by name.
+         */
+        get: operations["list_playbooks_playbooks_get"];
+        put?: never;
+        /**
+         * Create Playbook
+         * @description Save a new playbook; 409 when the name is taken or the user is at the limit, 422 when it can't run.
+         */
+        post: operations["create_playbook_playbooks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/playbooks/{playbook_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Playbook
+         * @description One of the caller's playbooks.
+         */
+        get: operations["get_playbook_playbooks__playbook_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Playbook
+         * @description Delete a playbook; 409 while another of the user's playbooks embeds it.
+         */
+        delete: operations["delete_playbook_playbooks__playbook_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Playbook
+         * @description Save a new version; 409 when another tab saved first or the new name is taken, 422 when it can't run.
+         */
+        patch: operations["update_playbook_playbooks__playbook_id__patch"];
+        trace?: never;
+    };
+    "/sessions/{session_id}/playbook": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Playbook
+         * @description Start one of the caller's playbooks in this chat and stream its run like `POST .../messages`.
+         *
+         *     404 for a playbook that isn't the caller's, 422 for missing or unknown inputs or a broken embed, 409 busy.
+         */
+        post: operations["start_playbook_sessions__session_id__playbook_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/playbook/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Playbook
+         * @description Resume the chat's stopped playbook: its failed or stopped step again, or the next one; streams the run.
+         *
+         *     422 when the playbook finished or the user wrote after its last step.
+         */
+        post: operations["resume_playbook_sessions__session_id__playbook_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -901,7 +997,7 @@ export interface components {
             new_messages: components["schemas"]["AgentMessage"][];
         };
         AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"];
         /**
          * AgentStartEvent
          * @description A run started.
@@ -1176,6 +1272,19 @@ export interface components {
         };
         /** @enum {string} */
         Decision: "once" | "always" | "deny";
+        /**
+         * EmbedStep
+         * @description A step that runs another of the user's playbooks here, by id so a rename never breaks it.
+         */
+        EmbedStep: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "playbook";
+            /** Playbook Id */
+            playbook_id: string;
+        };
         /** @enum {string} */
         EndReason: "done" | "max_turns" | "error" | "aborted" | "terminated" | "finish_turn" | "interrupted";
         /**
@@ -1610,12 +1719,148 @@ export interface components {
             id: string;
         };
         /**
+         * PlaybookCreate
+         * @description A new playbook.
+         */
+        PlaybookCreate: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Inputs */
+            inputs?: components["schemas"]["PlaybookInput"][];
+            /** Steps */
+            steps: components["schemas"]["Step"][];
+        };
+        /**
+         * PlaybookInput
+         * @description A named value the prompts use as `{{name}}`; one with no default must be given at start.
+         */
+        PlaybookInput: {
+            /** Name */
+            name: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Default */
+            default?: string | null;
+        };
+        /**
+         * PlaybookPublic
+         * @description A playbook as the API returns it.
+         */
+        PlaybookPublic: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Inputs */
+            inputs: components["schemas"]["PlaybookInput"][];
+            /** Steps */
+            steps: components["schemas"]["Step"][];
+            /** Version */
+            version: number;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /**
+         * PlaybookStart
+         * @description Which playbook to start in this chat, and its input values.
+         */
+        PlaybookStart: {
+            /** Playbook Id */
+            playbook_id: string;
+            /** Inputs */
+            inputs?: {
+                [key: string]: string;
+            };
+        };
+        /**
+         * PlaybookStepMessage
+         * @description One step of a playbook run (ADR-057 §2); the model reads it as the user's message, with its place in the plan.
+         */
+        PlaybookStepMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "playbook_step";
+            /** Run */
+            run: string;
+            /** Playbook Id */
+            playbook_id: string;
+            /** Playbook */
+            playbook: string;
+            /** Version */
+            version: number;
+            /** Index */
+            index: number;
+            /** Total */
+            total: number;
+            /** Title */
+            title: string;
+            /** Prompt */
+            prompt: string;
+            /** Tools */
+            tools?: string[] | null;
+            /** Source */
+            source: string;
+            /** Plan */
+            plan?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Timestamp */
+            timestamp?: number;
+        };
+        /**
+         * PlaybookUpdate
+         * @description Fields to change, and the version they were edited from; unset fields stay.
+         */
+        PlaybookUpdate: {
+            /** Version */
+            version: number;
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Inputs */
+            inputs?: components["schemas"]["PlaybookInput"][] | null;
+            /** Steps */
+            steps?: components["schemas"]["Step"][] | null;
+        };
+        /**
          * PromptCreate
          * @description A text message for a run: steering or a follow-up.
          */
         PromptCreate: {
             /** Content */
             content: string;
+        };
+        /**
+         * PromptStep
+         * @description A step that sends one prompt, optionally limited to some of the session's tools.
+         */
+        PromptStep: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "prompt";
+            /** Title */
+            title: string;
+            /** Prompt */
+            prompt: string;
+            /** Tools */
+            tools?: string[] | null;
         };
         /**
          * PromptTemplateCreate
@@ -2023,6 +2268,7 @@ export interface components {
         };
         /** @enum {string} */
         SnapshotStatus: "recording" | "ready" | "unavailable" | "undone";
+        Step: components["schemas"]["PromptStep"] | components["schemas"]["EmbedStep"];
         /** @enum {string} */
         StopReason: "stop" | "length" | "tool_use" | "error" | "aborted";
         /**
@@ -4134,6 +4380,220 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirePage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_playbooks_playbooks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybookPublic"][];
+                };
+            };
+        };
+    };
+    create_playbook_playbooks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaybookCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybookPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_playbook_playbooks__playbook_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                playbook_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybookPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_playbook_playbooks__playbook_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                playbook_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_playbook_playbooks__playbook_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                playbook_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaybookUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlaybookPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_playbook_sessions__session_id__playbook_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlaybookStart"];
+            };
+        };
+        responses: {
+            /** @description The run's events, as SSE. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AgentEvent"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_playbook_sessions__session_id__playbook_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run's events, as SSE. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AgentEvent"];
                 };
             };
             /** @description Validation Error */

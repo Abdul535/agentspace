@@ -64,6 +64,7 @@ select = ["E", "F", "I", "UP", "B", "FAST"]
 "src/agentspace/api/snapshots.py" = ["FAST003"]
 "src/agentspace/api/branches.py" = ["FAST003"]
 "src/agentspace/api/tasks.py" = ["FAST003"]
+"src/agentspace/api/playbooks.py" = ["FAST003"]
 
 [tool.ty.src]
 # A one-off spike that needs the Daytona SDK, which isn't a project dependency.

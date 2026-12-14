@@ -17,7 +17,9 @@ from agentspace.agent.messages import (
     CompactionSummaryMessage,
     FileUndoMessage,
     NoticeMessage,
+    PlaybookStepMessage,
     TaskResultMessage,
+    step_note,
     undo_summary,
 )
 from agentspace.ai.messages import (
@@ -239,6 +241,8 @@ class MarkdownWriter:
                 task = f"{message.task_id} ({message.kind}) {message.status}"
                 head = f"### Background task {task} · {when(message.timestamp)}"
                 return f"{head}\n\n{fenced(message.label)}\n{fenced(text)}" + (f"\n*{cut}*\n" if cut else "") + "\n"
+            case PlaybookStepMessage():
+                return f"### User · {when(message.timestamp)}\n\n{step_note(message)}\n\n"
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks as they are (tool output fenced and cut), each image as a note."""
@@ -390,6 +394,9 @@ class HtmlWriter:
                 body += f'<p class="note">{esc(cut)}</p>' if cut else ""
                 label = f"Background task {message.task_id} ({message.kind}) {message.status}"
                 return self.box(label, when(message.timestamp), body, " summary")
+            case PlaybookStepMessage():
+                body = f'<p class="text">{esc(step_note(message))}</p>'
+                return self.box("User", when(message.timestamp), body)
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks escaped (tool output cut), images embedded while the budget lasts."""

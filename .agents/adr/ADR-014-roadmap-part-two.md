@@ -271,6 +271,23 @@ ADR-003 stays as it is for steps 1–25.
     a run follows (and can embed in another run). Skills written by chatting
     with the agent, and imported or exported as packages. Needs step 23.
     *pi:* `docs/skills.md`, `docs/packages.md`.
+    *Partly built (ADR-057): playbooks.* Skill authoring (a `skill_write` tool
+    with preview and approval) and skill import/export as zip packages are
+    decided in ADR-057 §8–§9 and come on a follow-up branch.
+    *Built as follows (ADR-057):* a `playbooks` row per user (name, inputs,
+    1–20 steps, an integer `version`; a stale save gets a 409, a duplicate
+    name a 409, someone else's playbook a 404). A step is a prompt (with an
+    optional tool limit) or another playbook, embedded by id and flattened at
+    start: at most 3 levels deep and 40 steps, and a loop is refused on save
+    and on start. `{{name}}` inputs are filled once, at start. A run of kind
+    `playbook` sends each step as a `playbook_step` message through the
+    loop's follow-up hook when the agent would stop, so `loop.py` is
+    unchanged; the transcript is the progress record (`Follower.resume`).
+    A failed step, Stop, or a step that uses up its turns stops the playbook;
+    Resume picks up from that step, Continue and a typed message never
+    advance it. `/playbooks` lists, creates, edits and runs them; the chat's
+    **Playbook** button runs one there, with a live progress strip and a
+    header on each step.
 50. [x] **MCP authorization.** Sign in to MCP servers that need OAuth, store
     their tokens per user, and refresh them. Needs step 24.
     *pi:* `packages/mcp/src/oauth/`, `auth-provider.ts`.

@@ -21,6 +21,8 @@ import {
   type RunStreamItem,
   streamCompact,
   streamContinue,
+  streamPlaybook,
+  streamPlaybookResume,
   streamPrompt,
   streamUndo,
   watchRun,
@@ -334,6 +336,16 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     void listen((signal) => streamContinue(sessionId, signal));
   }
 
+  // Start a saved playbook in this chat (ADR-057); its steps follow one another inside this one run.
+  function runPlaybook(playbookId: string, inputs: Record<string, string>) {
+    void listen((signal) => streamPlaybook(sessionId, playbookId, inputs, signal));
+  }
+
+  // Pick a stopped playbook up again: its failed or stopped step, or the next one (ADR-057 §3).
+  function resumePlaybook() {
+    void listen((signal) => streamPlaybookResume(sessionId, signal));
+  }
+
   // Summarize the older part of the transcript now, instead of waiting for it to near the window.
   function compact() {
     void listen((signal) => streamCompact(sessionId, signal));
@@ -383,5 +395,5 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     throw new Error(errorMessage(error));
   }
 
-  return { ...state, queued, send, queue, stop, resume, compact, undo, answer };
+  return { ...state, queued, send, queue, stop, resume, compact, undo, answer, runPlaybook, resumePlaybook };
 }

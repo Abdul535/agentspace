@@ -2593,6 +2593,367 @@
           }
         }
       }
+    },
+    "/playbooks": {
+      "get": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "List Playbooks",
+        "description": "The caller's playbooks, sorted by name.",
+        "operationId": "list_playbooks_playbooks_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PlaybookPublic"
+                  },
+                  "type": "array",
+                  "title": "Response List Playbooks Playbooks Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Create Playbook",
+        "description": "Save a new playbook; 409 when the name is taken or the user is at the limit, 422 when it can't run.",
+        "operationId": "create_playbook_playbooks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybookCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybookPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/playbooks/{playbook_id}": {
+      "get": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Get Playbook",
+        "description": "One of the caller's playbooks.",
+        "operationId": "get_playbook_playbooks__playbook_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "playbook_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Playbook Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybookPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Update Playbook",
+        "description": "Save a new version; 409 when another tab saved first or the new name is taken, 422 when it can't run.",
+        "operationId": "update_playbook_playbooks__playbook_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "playbook_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Playbook Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybookUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaybookPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Delete Playbook",
+        "description": "Delete a playbook; 409 while another of the user's playbooks embeds it.",
+        "operationId": "delete_playbook_playbooks__playbook_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "playbook_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Playbook Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/playbook": {
+      "post": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Start Playbook",
+        "description": "Start one of the caller's playbooks in this chat and stream its run like `POST .../messages`.\n\n404 for a playbook that isn't the caller's, 422 for missing or unknown inputs or a broken embed, 409 busy.",
+        "operationId": "start_playbook_sessions__session_id__playbook_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaybookStart"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The run's events, as SSE.",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/playbook/resume": {
+      "post": {
+        "tags": [
+          "playbooks"
+        ],
+        "summary": "Resume Playbook",
+        "description": "Resume the chat's stopped playbook: its failed or stopped step again, or the next one; streams the run.\n\n422 when the playbook finished or the user wrote after its last step.",
+        "operationId": "resume_playbook_sessions__session_id__playbook_resume_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run's events, as SSE.",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2731,6 +3092,9 @@
           },
           {
             "$ref": "#/components/schemas/TaskResultMessage"
+          },
+          {
+            "$ref": "#/components/schemas/PlaybookStepMessage"
           }
         ],
         "discriminator": {
@@ -2740,6 +3104,7 @@
             "compaction_summary": "#/components/schemas/CompactionSummaryMessage",
             "file_undo": "#/components/schemas/FileUndoMessage",
             "notice": "#/components/schemas/NoticeMessage",
+            "playbook_step": "#/components/schemas/PlaybookStepMessage",
             "task_result": "#/components/schemas/TaskResultMessage",
             "tool_result": "#/components/schemas/ToolResultMessage",
             "user": "#/components/schemas/UserMessage"
@@ -3261,6 +3626,26 @@
           "always",
           "deny"
         ]
+      },
+      "EmbedStep": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "playbook",
+            "title": "Kind",
+            "default": "playbook"
+          },
+          "playbook_id": {
+            "type": "string",
+            "title": "Playbook Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "playbook_id"
+        ],
+        "title": "EmbedStep",
+        "description": "A step that runs another of the user's playbooks here, by id so a rename never breaks it."
       },
       "EndReason": {
         "type": "string",
@@ -4295,6 +4680,320 @@
         "title": "NumberStreamCreated",
         "description": "The new Stream's id, for `GET /quicktest/streams/{stream_id}/events`."
       },
+      "PlaybookCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 40,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Description",
+            "default": ""
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PlaybookInput"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Inputs"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "steps"
+        ],
+        "title": "PlaybookCreate",
+        "description": "A new playbook."
+      },
+      "PlaybookInput": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Description",
+            "default": ""
+          },
+          "default": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PlaybookInput",
+        "description": "A named value the prompts use as `{{name}}`; one with no default must be given at start."
+      },
+      "PlaybookPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PlaybookInput"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/Step"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "inputs",
+          "steps",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PlaybookPublic",
+        "description": "A playbook as the API returns it."
+      },
+      "PlaybookStart": {
+        "properties": {
+          "playbook_id": {
+            "type": "string",
+            "title": "Playbook Id"
+          },
+          "inputs": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "title": "Inputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "playbook_id"
+        ],
+        "title": "PlaybookStart",
+        "description": "Which playbook to start in this chat, and its input values."
+      },
+      "PlaybookStepMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "playbook_step",
+            "title": "Role",
+            "default": "playbook_step"
+          },
+          "run": {
+            "type": "string",
+            "title": "Run"
+          },
+          "playbook_id": {
+            "type": "string",
+            "title": "Playbook Id"
+          },
+          "playbook": {
+            "type": "string",
+            "title": "Playbook"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run",
+          "playbook_id",
+          "playbook",
+          "version",
+          "index",
+          "total",
+          "title",
+          "prompt",
+          "source"
+        ],
+        "title": "PlaybookStepMessage",
+        "description": "One step of a playbook run (ADR-057 \u00a72); the model reads it as the user's message, with its place in the plan."
+      },
+      "PlaybookUpdate": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PlaybookInput"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputs"
+          },
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Step"
+                },
+                "type": "array",
+                "maxItems": 20,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "PlaybookUpdate",
+        "description": "Fields to change, and the version they were edited from; unset fields stay."
+      },
       "PromptCreate": {
         "properties": {
           "content": {
@@ -4309,6 +5008,49 @@
         ],
         "title": "PromptCreate",
         "description": "A text message for a run: steering or a follow-up."
+      },
+      "PromptStep": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "prompt",
+            "title": "Kind",
+            "default": "prompt"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "prompt"
+        ],
+        "title": "PromptStep",
+        "description": "A step that sends one prompt, optionally limited to some of the session's tools."
       },
       "PromptTemplateCreate": {
         "properties": {
@@ -5348,6 +6090,23 @@
           "unavailable",
           "undone"
         ]
+      },
+      "Step": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PromptStep"
+          },
+          {
+            "$ref": "#/components/schemas/EmbedStep"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "playbook": "#/components/schemas/EmbedStep",
+            "prompt": "#/components/schemas/PromptStep"
+          }
+        }
       },
       "StopReason": {
         "type": "string",

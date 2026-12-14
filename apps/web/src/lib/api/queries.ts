@@ -7,6 +7,8 @@ import {
   errorMessage,
   type McpServerCreate,
   type McpServerUpdate,
+  type PlaybookCreate,
+  type PlaybookUpdate,
   type PromptTemplateCreate,
   type PromptTemplateUpdate,
   type ScheduleCreate,
@@ -27,6 +29,7 @@ export const queryKeys = {
   promptTemplates: ["prompt-templates"] as const,
   commands: ["commands"] as const,
   schedules: ["schedules"] as const,
+  playbooks: ["playbooks"] as const,
   scheduleFires: (id: string) => ["schedules", id, "fires"] as const,
   snapshots: (id: string) => ["sessions", id, "snapshots"] as const,
   tasks: (id: string) => ["sessions", id, "tasks"] as const,
@@ -541,5 +544,58 @@ export function useCreateBranch(sessionId: string) {
         queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
         queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true }),
       ]),
+  });
+}
+
+// The user's playbooks (ADR-057), sorted by name.
+export function usePlaybooks(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.playbooks,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/playbooks");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    enabled,
+  });
+}
+
+export function useCreatePlaybook() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: PlaybookCreate) => {
+      const { data, error } = await api.POST("/playbooks", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.playbooks, exact: true }),
+  });
+}
+
+// Saves a new version; a 409 means another tab saved first (its message says to reload).
+export function useUpdatePlaybook() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, change }: { id: string; change: PlaybookUpdate }) => {
+      const { data, error } = await api.PATCH("/playbooks/{playbook_id}", {
+        params: { path: { playbook_id: id } },
+        body: change,
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.playbooks, exact: true }),
+  });
+}
+
+// Deletes a playbook; refused (409) while another embeds it.
+export function useDeletePlaybook() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/playbooks/{playbook_id}", { params: { path: { playbook_id: id } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.playbooks, exact: true }),
   });
 }

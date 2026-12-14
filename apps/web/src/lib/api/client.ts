@@ -67,6 +67,13 @@ export type PromptTemplate = Schemas["PromptTemplatePublic"];
 export type PromptTemplateCreate = Schemas["PromptTemplateCreate"];
 export type PromptTemplateUpdate = Schemas["PromptTemplateUpdate"];
 export type CommandInfo = Schemas["CommandInfo"];
+// Playbooks (ADR-057): saved steps a run sends one at a time, and a step as the transcript keeps it.
+export type Playbook = Schemas["PlaybookPublic"];
+export type PlaybookCreate = Schemas["PlaybookCreate"];
+export type PlaybookUpdate = Schemas["PlaybookUpdate"];
+export type PlaybookInput = Schemas["PlaybookInput"];
+export type PlaybookStep = Playbook["steps"][number];
+export type PlaybookStepMessage = Schemas["PlaybookStepMessage"];
 // Scheduled runs (ADR-046): a schedule, the body that makes one, and each time one fired.
 export type Schedule = Schemas["SchedulePublic"];
 export type ScheduleCreate = Schemas["ScheduleCreate"];

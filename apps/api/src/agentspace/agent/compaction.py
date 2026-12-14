@@ -21,8 +21,10 @@ from agentspace.agent.messages import (
     CompactionSummaryMessage,
     FileUndoMessage,
     NoticeMessage,
+    PlaybookStepMessage,
     TaskResultMessage,
     convert_to_llm,
+    step_note,
     task_note,
     undo_note,
 )
@@ -135,6 +137,8 @@ def estimate_tokens(message: AgentMessage) -> int:
             chars = len(undo_note(message))
         case TaskResultMessage():
             chars = len(task_note(message))
+        case PlaybookStepMessage():
+            chars = len(step_note(message))
         case NoticeMessage():
             chars = 0
     return chars // 4

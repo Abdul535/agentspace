@@ -69,6 +69,38 @@ class TaskResultMessage(BaseModel):
     timestamp: int = Field(default_factory=now_ms)
 
 
+class PlaybookStepMessage(BaseModel):
+    """One step of a playbook run (ADR-057 §2); the model reads it as the user's message, with its place in the plan."""
+
+    role: Literal["playbook_step"] = "playbook_step"
+    run: str
+    """Shared by the steps of one start, so a resume finds the plan this step belongs to."""
+    playbook_id: str
+    playbook: str
+    """The started playbook's name."""
+    version: int
+    index: int
+    """From 0."""
+    total: int
+    title: str
+    prompt: str
+    tools: list[str] | None = None
+    """The tools this step may use; None means all of the session's."""
+    source: str
+    """The playbook holding the step: the started one, or one it embeds."""
+    plan: list[dict[str, Any]] | None = None
+    """Every step of the run as `PlanStep` JSON; only on the first step's message."""
+    timestamp: int = Field(default_factory=now_ms)
+
+
+def step_note(message: PlaybookStepMessage) -> str:
+    """What the model reads for a step: where it is in the playbook, then the user's saved prompt."""
+    return (
+        f'Playbook "{message.playbook}", step {message.index + 1} of {message.total}: {message.title}\n\n'
+        f"{message.prompt}"
+    )
+
+
 # Any message a transcript can hold; `role` tells them apart when parsing JSON.
 # TS: type AgentMessage = Message | NoticeMessage | ..., one flat union narrowed by `role`.
 type AgentMessage = Annotated[
@@ -78,7 +110,8 @@ type AgentMessage = Annotated[
     | NoticeMessage
     | CompactionSummaryMessage
     | FileUndoMessage
-    | TaskResultMessage,
+    | TaskResultMessage
+    | PlaybookStepMessage,
     Field(discriminator="role"),
 ]
 
@@ -177,6 +210,9 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
                     out.append(UserMessage(content=undo_note(m), timestamp=m.timestamp))
             case TaskResultMessage():
                 out.append(UserMessage(content=task_note(m), timestamp=m.timestamp))
+            case PlaybookStepMessage():
+                # The user's own saved words, so it goes in as theirs (ADR-057 §2).
+                out.append(UserMessage(content=step_note(m), timestamp=m.timestamp))
             case NoticeMessage():
                 pass
     return out
