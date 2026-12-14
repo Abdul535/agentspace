@@ -6,6 +6,10 @@ admin token is asked for; with `local` it runs on this server, behind both (ADR-
 
 A remote server is a URL plus headers, both encrypted. It is reached from this server only, through
 the address guard, and the API never sends a header's value back: only which names are set (§3).
+
+A remote server that wants OAuth is signed in to from here: `POST /{id}/sign-in` returns the provider's page,
+and the provider sends the browser back to `GET /mcp-oauth/callback` (`callback_router`, no login needed:
+the `state` is the proof). Tokens stay on this server (ADR-047).
 """
 
 import asyncio
@@ -17,6 +21,7 @@ from typing import Annotated, Literal, Self
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
+from fastapi.responses import RedirectResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ColumnElement
@@ -29,9 +34,10 @@ from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
 from agentspace.mcp.client import McpClient, McpError, StdioClient
 from agentspace.mcp.egress import BlockedAddressError
-from agentspace.mcp.http import HttpClient
+from agentspace.mcp.http import HttpClient, SignInRequiredError
 from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioServer
-from agentspace.session.models import McpServerRow, UserRow, utcnow
+from agentspace.mcp.sign_in import McpSignIn, SignInError
+from agentspace.session.models import McpServerRow, SignInStatus, UserRow, utcnow
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import SandboxWorkspace
@@ -44,6 +50,8 @@ from agentspace.workspace.sandboxes import (
 )
 
 router = APIRouter(prefix="/mcp-servers", tags=["mcp"])
+# Reached by the browser coming back from a provider's sign-in page, which carries no login token.
+callback_router = APIRouter(tags=["mcp"])
 
 # Letters, digits, `_` and `-`, as pi allows; it becomes part of every tool name.
 NAME_PATTERN = r"^[A-Za-z0-9_-]{1,32}$"
@@ -99,6 +107,14 @@ def get_mcp(request: Request) -> McpManager:
 
 
 McpDep = Annotated[McpManager, Depends(get_mcp)]
+
+
+def get_sign_in(request: Request) -> McpSignIn:
+    """The app-wide MCP sign-in module (ADR-047)."""
+    return request.app.state.services.mcp_sign_in
+
+
+SignInDep = Annotated[McpSignIn, Depends(get_sign_in)]
 
 # Read by hand below (auto_error=False), so a missing header gets our own message.
 admin_token_header = APIKeyHeader(name="X-MCP-Admin-Token", auto_error=False)
@@ -187,6 +203,15 @@ class McpServerUpdate(BaseModel):
         return None if headers is None else check_headers(headers)
 
 
+class McpSignInPublic(BaseModel):
+    """A remote server's OAuth sign-in as the MCP page shows it; tokens never leave the API (ADR-047)."""
+
+    status: SignInStatus
+    """`needs_sign_in`: the server asked for one. `connected`: runs send its token. `expired`: the provider
+    refused a refresh or revoked it. `error`: the last sign-in failed, `error` says why."""
+    error: str | None
+
+
 class McpServerPublic(BaseModel):
     """A server as the API returns it."""
 
@@ -199,6 +224,8 @@ class McpServerPublic(BaseModel):
     url: str | None
     header_names: list[str]
     """Which headers a remote server has saved; their values never leave the API."""
+    sign_in: McpSignInPublic | None = None
+    """A remote server's OAuth sign-in; None while it never asked for one."""
     enabled: bool
     created_at: datetime
     updated_at: datetime
@@ -230,6 +257,8 @@ class McpServerTest(BaseModel):
     error: str | None = None
     blocked: bool = False
     """The URL leads to a private address, so nothing was sent (ADR-036 §3); the page says so on its own."""
+    needs_sign_in: bool = False
+    """The server wants an OAuth sign-in (or a new one); the page offers its Sign in button (ADR-047)."""
     server_name: str | None = None
     server_version: str | None = None
     instructions: str | None = None
@@ -255,7 +284,7 @@ def plain_url(row: McpServerRow, box: SecretBox) -> str | None:
     return None if url is None else decrypted(row, lambda: box.decrypt(row.user_id, url))
 
 
-def public(row: McpServerRow, box: SecretBox) -> McpServerPublic:
+def public(row: McpServerRow, box: SecretBox, sign_in: McpSignInPublic | None = None) -> McpServerPublic:
     """The server as the API returns it, to its owner only: env and URL readable for the edit form, no header values."""
     # TS: `a | b` on dicts is `{ ...a, ...b }`: the row's fields with the secret ones swapped for what may be shown.
     shown = {
@@ -263,6 +292,7 @@ def public(row: McpServerRow, box: SecretBox) -> McpServerPublic:
         "env": plain_env(row, box),
         "url": plain_url(row, box),
         "header_names": sorted(row.headers),
+        "sign_in": sign_in,
     }
     return McpServerPublic.model_validate(row.model_dump(exclude={"headers"}) | shown)
 
@@ -320,10 +350,14 @@ async def check_name_free(db: DBDep, user: UserDep, name: str, except_id: str | 
 
 
 @router.get("")
-async def list_servers(db: DBDep, settings: SettingsDep, user: UserDep, box: SecretBoxDep) -> McpServerList:
-    """The caller's saved servers, by name."""
+async def list_servers(
+    db: DBDep, settings: SettingsDep, user: UserDep, box: SecretBoxDep, sign_in: SignInDep
+) -> McpServerList:
+    """The caller's saved servers, by name, each remote one with its sign-in state."""
     rows = await db.exec(select(McpServerRow).where(owned_by(user)).order_by(col(McpServerRow.name)))
-    servers = [public(row, box) for row in rows]
+    states = await sign_in.states(db, user.id)
+    shown = {sid: McpSignInPublic(status=st.status, error=st.error) for sid, st in states.items()}
+    servers = [public(row, box, shown.get(row.id)) for row in rows]
     return McpServerList(
         mcp_enabled=settings.mcp_on,
         runs_in_sandbox=settings.workspace_backend != "local",
@@ -353,7 +387,13 @@ async def create_server(body: McpServerCreate, db: DBDep, user: UserDep, box: Se
 
 @router.patch("/{server_id}", dependencies=AdminOnly)
 async def update_server(
-    body: McpServerUpdate, row: ServerRowDep, db: DBDep, user: UserDep, box: SecretBoxDep, mcp: McpDep
+    body: McpServerUpdate,
+    row: ServerRowDep,
+    db: DBDep,
+    user: UserDep,
+    box: SecretBoxDep,
+    mcp: McpDep,
+    sign_in: SignInDep,
 ) -> McpServerPublic:
     """Change a server; its running connections stop now and start again with the new settings when next needed."""
     if body.name is not None:
@@ -377,6 +417,9 @@ async def update_server(
                 "The URL now points at another site, so its saved headers aren't sent there: type their values "
                 "again (or remove them).",
             )
+    if "url" in changes and changes["url"] != plain_url(row, box):
+        # The tokens were issued for the old address; a new one signs in again (ADR-047 §3).
+        await sign_in.forget(db, row.id)
     for key, value in changes.items():
         if key == "env":
             value = box.encrypt_dict(user.id, value)
@@ -462,13 +505,17 @@ def test_result(client: McpClient, tools: list) -> McpServerTest:
 
 async def test_remote(config: HttpServer, mcp: McpManager) -> McpServerTest:
     """Connect to a remote server from this server (never a sandbox), list its tools and disconnect."""
-    client = HttpClient(config.url, dict(config.headers), config.name, mcp.make_http_transport())
+    client = HttpClient(
+        config.url, dict(config.headers), config.name, mcp.make_http_transport(), mcp.auth_for(config.id)
+    )
     try:
         async with asyncio.timeout(REMOTE_TEST_TIMEOUT_S):
             await client.start()
             tools = await client.list_tools()
     except BlockedAddressError as exc:
         return McpServerTest(ok=False, blocked=True, error=str(exc))
+    except SignInRequiredError as exc:
+        return McpServerTest(ok=False, needs_sign_in=True, error=str(exc))
     except (McpError, TimeoutError) as exc:
         return McpServerTest(ok=False, error=str(exc) or f"No answer within {REMOTE_TEST_TIMEOUT_S} s.")
     finally:
@@ -509,3 +556,70 @@ async def test_server(
     finally:
         await client.close()
     return test_result(client, tools)
+
+
+class SignInStart(BaseModel):
+    """Where to send the browser to sign in."""
+
+    authorization_url: str
+
+
+def web_url_for(request: Request, settings: Settings) -> str:
+    """The web app's address for the redirect URI: the setting, or (local) the page the request came from."""
+    if settings.public_web_url:
+        return settings.public_web_url.rstrip("/")
+    origin = request.headers.get("origin")
+    if origin and origin.startswith(("http://", "https://")):
+        return origin.rstrip("/")
+    raise HTTPException(
+        status.HTTP_400_BAD_REQUEST,
+        "Set AGENTSPACE_PUBLIC_WEB_URL to the web app's address, so the sign-in knows where to come back to.",
+    )
+
+
+@router.post("/{server_id}/sign-in")
+async def start_sign_in(
+    row: ServerRowDep, request: Request, settings: SettingsDep, box: SecretBoxDep, sign_in: SignInDep
+) -> SignInStart:
+    """Start an OAuth sign-in to a remote server: the provider's page to send the browser to (ADR-047 §1).
+
+    422 for a stdio server; 502 with the reason when the server can't be signed in to (no OAuth, no dynamic
+    registration, unreachable), which the page shows next to the server.
+    """
+    url = plain_url(row, box)
+    if url is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Only a remote (URL) server can be signed in to.")
+    try:
+        authorization_url = await sign_in.start(row.user_id, row.id, url, web_url_for(request, settings))
+    except SignInError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return SignInStart(authorization_url=authorization_url)
+
+
+@router.delete("/{server_id}/sign-in", status_code=status.HTTP_204_NO_CONTENT)
+async def disconnect(row: ServerRowDep, sign_in: SignInDep, mcp: McpDep) -> None:
+    """Sign out of a remote server: its tokens are revoked (best effort) and forgotten; it needs a sign-in again."""
+    await sign_in.disconnect(row.user_id, row.id)
+    await mcp.close_server(row.id)
+
+
+@callback_router.get("/mcp-oauth/callback", include_in_schema=False)
+async def sign_in_callback(
+    request: Request,
+    settings: SettingsDep,
+    sign_in: SignInDep,
+    mcp: McpDep,
+    state: str | None = None,
+    code: str | None = None,
+    error: str | None = None,
+    iss: str | None = None,
+) -> RedirectResponse:
+    """The provider sends the browser back here; we finish the sign-in and return it to the MCP page."""
+    done = await sign_in.finish(state, code, error, iss)
+    if done.result == "signed_in" and done.server_id is not None:
+        # Connections made before the sign-in hold no token; the next run connects with it.
+        await mcp.close_server(done.server_id)
+    web = done.web_url or (settings.public_web_url or "").rstrip("/")
+    query = {"sign_in": done.result} if done.server_id is None else {"server": done.server_id, "sign_in": done.result}
+    target = httpx.URL(f"{web}/mcp").copy_merge_params(query)
+    return RedirectResponse(str(target), status_code=status.HTTP_303_SEE_OTHER)

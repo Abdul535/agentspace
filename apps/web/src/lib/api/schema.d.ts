@@ -385,7 +385,7 @@ export interface paths {
         };
         /**
          * List Servers
-         * @description The caller's saved servers, by name.
+         * @description The caller's saved servers, by name, each remote one with its sign-in state.
          */
         get: operations["list_servers_mcp_servers_get"];
         put?: never;
@@ -442,6 +442,33 @@ export interface paths {
          */
         post: operations["test_server_mcp_servers__server_id__test_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-servers/{server_id}/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Sign In
+         * @description Start an OAuth sign-in to a remote server: the provider's page to send the browser to (ADR-047 §1).
+         *
+         *     422 for a stdio server; 502 with the reason when the server can't be signed in to (no OAuth, no dynamic
+         *     registration, unreachable), which the page shows next to the server.
+         */
+        post: operations["start_sign_in_mcp_servers__server_id__sign_in_post"];
+        /**
+         * Disconnect
+         * @description Sign out of a remote server: its tokens are revoked (best effort) and forgotten; it needs a sign-in again.
+         */
+        delete: operations["disconnect_mcp_servers__server_id__sign_in_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1006,6 +1033,7 @@ export interface components {
             url: string | null;
             /** Header Names */
             header_names: string[];
+            sign_in?: components["schemas"]["McpSignInPublic"] | null;
             /** Enabled */
             enabled: boolean;
             /**
@@ -1033,6 +1061,11 @@ export interface components {
              * @default false
              */
             blocked: boolean;
+            /**
+             * Needs Sign In
+             * @default false
+             */
+            needs_sign_in: boolean;
             /** Server Name */
             server_name?: string | null;
             /** Server Version */
@@ -1068,6 +1101,15 @@ export interface components {
             } | null;
             /** Enabled */
             enabled?: boolean | null;
+        };
+        /**
+         * McpSignInPublic
+         * @description A remote server's OAuth sign-in as the MCP page shows it; tokens never leave the API (ADR-047).
+         */
+        McpSignInPublic: {
+            status: components["schemas"]["SignInStatus"];
+            /** Error */
+            error: string | null;
         };
         /**
          * McpToolSummary
@@ -1461,6 +1503,16 @@ export interface components {
             /** Allowed Tools */
             allowed_tools?: string[] | null;
         };
+        /**
+         * SignInStart
+         * @description Where to send the browser to sign in.
+         */
+        SignInStart: {
+            /** Authorization Url */
+            authorization_url: string;
+        };
+        /** @enum {string} */
+        SignInStatus: "needs_sign_in" | "connected" | "expired" | "error";
         /**
          * SkillDetail
          * @description One skill with its instructions and what else its folder holds.
@@ -2639,6 +2691,66 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["McpServerTest"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_sign_in_mcp_servers__server_id__sign_in_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignInStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_mcp_servers__server_id__sign_in_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                server_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

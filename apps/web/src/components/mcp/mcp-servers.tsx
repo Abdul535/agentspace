@@ -4,6 +4,7 @@ import { CircleCheck, CircleX, Globe, KeyRound, Loader2, Pencil, Plug, Plus, Shi
 import { useState, useSyncExternalStore } from "react";
 
 import { McpServerForm } from "@/components/mcp/mcp-server-form";
+import { SignInPanel, SignInResultBanner } from "@/components/mcp/mcp-sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,6 +60,8 @@ export function McpServers() {
           Add server
         </Button>
       </header>
+
+      <SignInResultBanner servers={servers.data?.servers} />
 
       {servers.data && !servers.data.mcp_enabled && (
         <Alert>
@@ -138,6 +141,8 @@ function ServerCard({
   const remote = server.transport === "http";
   const envCount = Object.keys(server.env).length;
   const headerCount = server.header_names.length;
+  // A server that wants OAuth (ADR-047): saved on its row, or just found by a test before the list refetched.
+  const signIn = server.sign_in ?? (test.data?.needs_sign_in ? { status: "needs_sign_in" as const, error: null } : null);
   // Why Test can't be pressed right now, shown on hover and focus; undefined when it can.
   const testBlocked = !canTest
     ? "MCP is off: set AGENTSPACE_ENABLE_MCP=true in the API to start servers."
@@ -218,6 +223,7 @@ function ServerCard({
           Delete
         </Button>
       </div>
+      {remote && signIn && <SignInPanel server={server} signIn={signIn} />}
       {test.isPending && (remote ? <TestConnecting /> : <TestStarting sandboxed={sandboxed} />)}
       {!test.isPending && test.error && (
         <p className="text-sm text-pretty text-destructive">Couldn&apos;t run the test: {test.error.message}</p>
@@ -268,6 +274,8 @@ function splitError(error: string): { message: string; output?: string } {
 
 // What a test found: the tools the server offers, or why it failed to start or connect.
 function TestResult({ result, remote }: { result: McpServerTest; remote: boolean }) {
+  // The sign-in panel above already says what's needed and has the button.
+  if (result.needs_sign_in) return null;
   if (result.blocked) {
     return (
       <div role="alert" className="flex flex-col gap-2 border border-destructive/40 bg-destructive/5 p-3">

@@ -5,8 +5,11 @@ POST; the server answers with one JSON body or an event stream (SSE) that ends w
 `Mcp-Session-Id` from `initialize` goes on every later request. It runs on our server only: the URL and its
 headers (bearer tokens) never reach a sandbox, and every request goes through the address guard (`egress.py`).
 
-Not built yet (pi has them): the GET stream for messages the server starts on its own, resuming a broken
-event stream with `Last-Event-ID`, and OAuth sign-in (ADR-017 stage 3).
+A server that needs an OAuth sign-in gets its bearer token from an `HttpAuth` (ADR-047): a 401 asks it for a
+fresh token (refreshed under a lock, `sign_in.py`) and the request is sent once more.
+
+Not built yet (pi has them): the GET stream for messages the server starts on its own, and resuming a broken
+event stream with `Last-Event-ID`.
 """
 
 import asyncio
@@ -17,7 +20,7 @@ import json
 import logging
 import re
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
@@ -46,6 +49,26 @@ class RetryableError(McpError):
 
 class SessionExpiredError(McpError):
     """The server no longer knows our session (it restarted, or the session timed out)."""
+
+
+class SignInRequiredError(McpError):
+    """The server wants an OAuth sign-in, and there is no usable one: the user signs in on the MCP page."""
+
+
+# TS: like an interface — any class with these two methods fits, no "implements" needed.
+class HttpAuth(Protocol):
+    """Where a remote server's OAuth bearer token comes from (ADR-047)."""
+
+    async def token(self) -> str | None:
+        """The access token to send, refreshed first if it's about to expire; None when not signed in."""
+        ...
+
+    async def rejected(self, token: str | None, challenge: str | None) -> str:
+        """The server answered 401 to `token` (with this `WWW-Authenticate`): a token to try instead.
+
+        Raises `SignInRequiredError` when only the user can fix it, or `McpError` for a passing failure.
+        """
+        ...
 
 
 def snippet(text: str) -> str:
@@ -121,11 +144,24 @@ async def sse_messages(response: httpx.Response, limit: int = MAX_MESSAGE_BYTES)
 class HttpClient(McpClient):
     """The session with one remote MCP server, one POST per message."""
 
-    def __init__(self, url: str, headers: dict[str, str], label: str, transport: httpx.AsyncBaseTransport) -> None:
-        """`headers` go on every request (e.g. `Authorization`); `transport` is the guarded network."""
+    def __init__(
+        self,
+        url: str,
+        headers: dict[str, str],
+        label: str,
+        transport: httpx.AsyncBaseTransport,
+        auth: HttpAuth | None = None,
+    ) -> None:
+        """`headers` go on every request (e.g. `Authorization`); `transport` is the guarded network.
+
+        With `auth`, its token replaces any saved `Authorization` header once the user signed in.
+        """
         super().__init__(label)
         self.url = httpx.URL(url)
         self.headers = headers
+        self.auth = auth
+        self.token: str | None = None
+        """The OAuth access token sent last, so a 401 can say which one was refused."""
         # trust_env=False: a proxy from the environment would connect to the name itself, around the guard's
         # checked address. No timeout on reads: an event stream can be quiet for long; `request` has the limit.
         self.http = httpx.AsyncClient(
@@ -250,6 +286,10 @@ class HttpClient(McpClient):
     def _headers(self) -> dict[str, str]:
         """The user's headers plus the protocol's own, which always win."""
         headers = {**self.headers, "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        if self.token is not None:
+            # Case-insensitively: a saved `authorization` header must not be sent next to ours.
+            headers = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+            headers["Authorization"] = f"Bearer {self.token}"
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
         if self.protocol_version:
@@ -260,12 +300,26 @@ class HttpClient(McpClient):
         """POST `message`; the open (streaming) response once its status is OK. Follows same-site redirects."""
         body = json.dumps(message, separators=(",", ":"))
         url = self.url
-        for _ in range(MAX_REDIRECTS + 1):
+        if self.auth is not None:
+            self.token = await self.auth.token()
+        refreshed = False
+        redirects = 0
+        while redirects <= MAX_REDIRECTS:
             try:
                 request = self.http.build_request("POST", url, headers=self._headers(), content=body)
                 response = await self.http.send(request, stream=True)
             except httpx.TransportError as exc:
                 raise RetryableError(f"Couldn't reach {url.host}: {exc}") from exc
+            if response.status_code == 401 and self.auth is not None:
+                # A 401 means the server didn't act, so sending it again is safe, even for a tool call. A second
+                # 401, to the fresh token, tells the auth the grant was revoked: it raises "sign in again".
+                challenge = response.headers.get("www-authenticate")
+                await response.aclose()
+                token = await self.auth.rejected(self.token, challenge)
+                if refreshed:
+                    raise McpError("The MCP server refused a fresh sign-in token twice. Try again in a moment.")
+                self.token, refreshed = token, True
+                continue
             if response.status_code not in REDIRECT_STATUSES:
                 await self._check_status(response)
                 self._keep_session(response)
@@ -274,6 +328,7 @@ class HttpClient(McpClient):
             url = self._redirect_target(url, response)
             # Later requests go straight to where the server moved.
             self.url = url
+            redirects += 1
         raise McpError(f"The MCP server at {self.shown_url} redirected more than {MAX_REDIRECTS} times.")
 
     def _redirect_target(self, url: httpx.URL, response: httpx.Response) -> httpx.URL:
@@ -304,7 +359,7 @@ class HttpClient(McpClient):
         if status in (401, 403):
             raise McpError(
                 f"The MCP server refused the request (HTTP {status}){text}. Check the headers, for example the "
-                "Authorization token. Servers that need you to sign in (OAuth) aren't supported yet."
+                "Authorization token."
             )
         if status == 408 or status == 429 or status >= 500:
             raise RetryableError(f"The MCP server is busy or failing (HTTP {status}){text}")

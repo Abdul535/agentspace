@@ -197,9 +197,21 @@ ADR-003 stays as it is for steps 1–25.
     a run follows (and can embed in another run). Skills written by chatting
     with the agent, and imported or exported as packages. Needs step 23.
     *pi:* `docs/skills.md`, `docs/packages.md`.
-50. [ ] **MCP authorization.** Sign in to MCP servers that need OAuth, store
+50. [x] **MCP authorization.** Sign in to MCP servers that need OAuth, store
     their tokens per user, and refresh them. Needs step 24.
     *pi:* `packages/mcp/src/oauth/`, `auth-provider.ts`.
+    *Built as follows (ADR-047):* a remote server's 401 marks it "sign-in
+    needed"; **Sign in** on `/mcp` discovers its authorization server
+    (protected resource + RFC 8414 metadata), registers us dynamically, and
+    sends the tab there with PKCE and a `state`; the provider returns to
+    `<web>/api/mcp-oauth/callback`, which takes the pending sign-in once (by
+    the hash of `state`) and saves the tokens encrypted per user
+    (`mcp_oauth`). Runs get a token source (`mcp/sign_in.py`) that refreshes
+    60 s ahead or after a 401 under a `FOR UPDATE` row lock, so two workers
+    never spend one refresh token; a refused refresh or a revoked token makes
+    the server "expired" and the call a "sign in again" tool error. Every
+    OAuth request goes through the address guard. Disconnect revokes and
+    forgets. Not built: pasted client ids, step-up scopes.
 51. [x] **Tool search.** (built, ADR-048) Offer large tool sets (MCP, step 24) only on demand: the
     model searches "deferred" tools and loads the ones it needs. Needs step 24.
     *pi:* `durable/src/tool-search/`.

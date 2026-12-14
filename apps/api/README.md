@@ -42,7 +42,8 @@ refuses a request whose cap is above what the key's remaining credit covers), `A
 `LANGFUSE_BASE_URL` defaults to the EU cloud, `https://us.cloud.langfuse.com` for the US one),
 `AGENTSPACE_SUPABASE_URL` (set: every route but `/health` needs a Supabase sign-in token, ADR-024),
 `AGENTSPACE_SECRET_KEY` (encrypts MCP env values, ADR-025; at least 32 characters, e.g. `openssl rand -base64 32`;
-unset, one is generated into `<data_dir>/secret.key`), `AGENTSPACE_SHUTDOWN_GRACE_SECONDS` (default `0`; how long
+unset, one is generated into `<data_dir>/secret.key`), `AGENTSPACE_PUBLIC_WEB_URL` (the web app's address, for the
+MCP sign-in redirect `<it>/api/mcp-oauth/callback`, ADR-047; unset, the browser's own origin), `AGENTSPACE_SHUTDOWN_GRACE_SECONDS` (default `0`; how long
 running replies may finish on shutdown before they end as interrupted, ADR-030). See
 `src/agentspace/config.py`.
 

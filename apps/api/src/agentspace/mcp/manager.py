@@ -20,7 +20,7 @@ import httpx
 from agentspace.agent.tool import Tool, ToolError
 from agentspace.mcp.client import McpClient, McpError, McpToolInfo, StdioClient
 from agentspace.mcp.egress import GuardedTransport
-from agentspace.mcp.http import HttpClient
+from agentspace.mcp.http import HttpAuth, HttpClient
 from agentspace.mcp.tools import GetClient, McpTool, mcp_tool_name
 from agentspace.workspace import Workspace
 
@@ -54,10 +54,20 @@ type ServerConfig = StdioServer | HttpServer
 
 # Makes the network a remote server is reached through: the guarded real one, or a fake in tests.
 type MakeTransport = Callable[[], httpx.AsyncBaseTransport]
+# A remote server's OAuth token source, by server id (ADR-047); None where sign-in isn't wired (tests).
+type AuthFor = Callable[[str], HttpAuth | None]
+
+
+def no_auth(_server_id: str) -> HttpAuth | None:
+    """No OAuth: a remote server gets only its saved headers."""
+    return None
 
 
 async def connect(
-    workspace: Workspace, config: ServerConfig, make_transport: MakeTransport = GuardedTransport
+    workspace: Workspace,
+    config: ServerConfig,
+    make_transport: MakeTransport = GuardedTransport,
+    auth_for: AuthFor = no_auth,
 ) -> McpClient:
     """Connect and run the handshake; an `McpError` saying why if it fails.
 
@@ -65,7 +75,8 @@ async def connect(
     """
     match config:
         case HttpServer():
-            client: McpClient = HttpClient(config.url, dict(config.headers), config.name, make_transport())
+            auth = auth_for(config.id)
+            client: McpClient = HttpClient(config.url, dict(config.headers), config.name, make_transport(), auth)
         case StdioServer():
             try:
                 process = await workspace.spawn(config.command, config.args, env=dict(config.env), name=config.id)
@@ -80,10 +91,16 @@ class Connection:
     """One server for one session: its client, connected on demand and again after it dies."""
 
     def __init__(
-        self, config: ServerConfig, workspace: Workspace, connect_timeout: float, make_transport: MakeTransport
+        self,
+        config: ServerConfig,
+        workspace: Workspace,
+        connect_timeout: float,
+        make_transport: MakeTransport,
+        auth_for: AuthFor = no_auth,
     ) -> None:
         self.config = config
         self.make_transport = make_transport
+        self.auth_for = auth_for
         self.workspace = workspace
         """The latest run's workspace: a reconnect starts the server there (and wakes its sandbox if asleep)."""
         self.connect_timeout = connect_timeout
@@ -107,7 +124,7 @@ class Connection:
     async def _connect(self) -> McpClient:
         """Start the process and handshake, within the connect timeout (long, for `npx` downloads)."""
         async with asyncio.timeout(self.connect_timeout):
-            client = await connect(self.workspace, self.config, self.make_transport)
+            client = await connect(self.workspace, self.config, self.make_transport, self.auth_for)
         self.client = client
         return client
 
@@ -147,6 +164,7 @@ class McpManager:
         idle_timeout: float = 600,
         is_busy: Callable[[str], bool] = lambda _session_id: False,
         make_http_transport: MakeTransport = GuardedTransport,
+        auth_for: AuthFor = no_auth,
     ) -> None:
         self.wait_timeout = wait_timeout
         """How long a run waits for its servers before going on without the slow ones."""
@@ -158,6 +176,8 @@ class McpManager:
         """Whether a session is running; its servers are never reaped mid-run, however long since a call."""
         self.make_http_transport = make_http_transport
         """The network remote servers are reached through: one guarded transport per connection (ADR-036 §3)."""
+        self.auth_for = auth_for
+        """Each remote server's OAuth token source (ADR-047), so a signed-in server gets its bearer token."""
         self.sessions: dict[str, SessionConnections] = {}
         self.reaper: asyncio.Task[None] | None = None
 
@@ -181,7 +201,7 @@ class McpManager:
         for config in configs:
             if config.id not in session.servers:
                 session.servers[config.id] = Connection(
-                    config, workspace, self.connect_timeout, self.make_http_transport
+                    config, workspace, self.connect_timeout, self.make_http_transport, self.auth_for
                 )
             # A server kept from an earlier run reconnects through this run's workspace, never a finished run's.
             session.servers[config.id].workspace = workspace

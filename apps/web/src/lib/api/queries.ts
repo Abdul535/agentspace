@@ -215,6 +215,7 @@ export function useDeleteMcpServer() {
 
 // Starts a server once and lists its tools; a server that fails still answers 200 with `ok: false`.
 export function useTestMcpServer() {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (id: string) => {
       const { data, error } = await api.POST("/mcp-servers/{server_id}/test", {
@@ -224,6 +225,38 @@ export function useTestMcpServer() {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
+    // A test can find that a server wants a sign-in, or that one expired (ADR-047): the list shows it.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers }),
+  });
+}
+
+// Starts an OAuth sign-in to a remote server and sends this tab to the provider's page (ADR-047).
+// The provider sends it back to /mcp with the result, so success has no callback here.
+export function useStartMcpSignIn() {
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { data, error } = await api.POST("/mcp-servers/{server_id}/sign-in", {
+        params: { path: { server_id: id } },
+      });
+      if (error) throw new Error(errorMessage(error));
+      window.location.assign(data.authorization_url);
+      // Stay pending while the browser leaves, so the button keeps its spinner instead of flashing back.
+      await new Promise(() => {});
+    },
+  });
+}
+
+// Signs out of a remote server: its tokens are revoked and forgotten.
+export function useDisconnectMcpServer() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/mcp-servers/{server_id}/sign-in", {
+        params: { path: { server_id: id } },
+      });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers }),
   });
 }
 

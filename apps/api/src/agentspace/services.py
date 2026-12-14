@@ -19,6 +19,7 @@ from agentspace.ai.providers import get_provider
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.manager import McpManager
+from agentspace.mcp.sign_in import McpSignIn
 from agentspace.run_log import SOCKET_TIMEOUT_SECONDS
 from agentspace.runs import RunManager
 from agentspace.session.db import create_engine, session_factory
@@ -67,6 +68,7 @@ class Services:
     db_factory: async_sessionmaker[AsyncSession]
     runs: RunManager
     mcp: McpManager
+    mcp_sign_in: McpSignIn
     catalog: OpenRouterCatalog
     sandboxes: Sandboxes | None
     """None with the local workspace backend (ADR-035)."""
@@ -129,6 +131,9 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         is_busy=runs.owns,
     )
     mcp.start()
+    # Sign-ins to remote MCP servers (ADR-047); through the manager's network, so a test's fake covers both.
+    mcp_sign_in = McpSignIn(db_factory, box, make_transport=lambda: mcp.make_http_transport())
+    mcp.auth_for = mcp_sign_in.auth_for
     # One Daytona client for every session's sandbox (ADR-035); None keeps workspaces on this machine.
     daytona = None
     sandboxes: Sandboxes | None = None
@@ -148,6 +153,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             db_factory=db_factory,
             runs=runs,
             mcp=mcp,
+            mcp_sign_in=mcp_sign_in,
             catalog=OpenRouterCatalog(settings.openrouter_base_url),
             sandboxes=sandboxes,
             providers=keyed_providers(settings, box),

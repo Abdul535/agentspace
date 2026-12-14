@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
 
 from agentspace.api.export import router as export_router
+from agentspace.api.mcp_servers import callback_router as mcp_callback_router
 from agentspace.api.mcp_servers import router as mcp_router
 from agentspace.api.models import router as models_router
 from agentspace.api.prompt_templates import commands_router, templates_router
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(models_router, dependencies=signed_in)
     app.include_router(skills_router, dependencies=signed_in)
     app.include_router(mcp_router, dependencies=signed_in)
+    app.include_router(mcp_callback_router)
     app.include_router(provider_keys_router, dependencies=signed_in)
     app.include_router(quicktest_router, dependencies=signed_in)
     app.include_router(templates_router, dependencies=signed_in)
