@@ -548,19 +548,36 @@ def test_the_cap_on_runs_counts_every_server(tmp_path: Path, provider: GatedProv
         post["thread"].join(5)
 
 
-def test_a_run_whose_server_went_silent_ends_as_interrupted(tmp_path: Path, provider: GatedProvider) -> None:
-    # B checks often and gives up on a silent server quickly, so the test doesn't wait 30 s.
+def test_a_run_whose_server_went_silent_ends_as_interrupted(
+    tmp_path: Path, provider: GatedProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A checks in often, so its run looks alive until the test silences it; B gives up on a silent server
+    # quickly (still 20 of A's beats), so the test doesn't wait 30 s.
     with (
-        make_client(tmp_path, provider) as a,
-        make_client(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3) as b,
+        make_client(tmp_path, provider, run_heartbeat_seconds=0.05) as a,
+        make_client(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=1) as b,
     ):
         session_id = a.post("/sessions", json={}).json()["id"]
         post = in_background(lambda: a.post(f"/sessions/{session_id}/messages", json={"content": "hi"}))
         assert provider.waiting.wait(5)
+        # B's watcher attaches while the run is alive: its snapshot is sent and it follows the events after it.
+        # Without this, a slow machine could open it after B had already ended the run, and get only the
+        # final transcript (correct for a late client, but not what this test is about).
+        following = threading.Event()
+        real_follow = runs_of(b).follow
+
+        def follow(session: str, run: str, after: str):
+            following.set()
+            return real_follow(session, run, after)
+
+        monkeypatch.setattr(runs_of(b), "follow", follow)
+        watch = in_background(lambda: b.get(f"/sessions/{session_id}/events"))
+        assert following.wait(5)
         # A stops checking in, as if it froze or lost its network; its run stays parked at the gate.
         portal(a).call(lambda: runs_of(a).background[0].cancel())
 
-        events = sse_events(b.get(f"/sessions/{session_id}/events").text)
+        watch["thread"].join(10)
+        events = sse_events(watch["result"].text)
         # Every open stream ends with a cue, A's own too, and the slot is free again.
         assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "interrupted"
         post["thread"].join(5)
