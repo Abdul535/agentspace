@@ -197,10 +197,21 @@ ADR-003 stays as it is for steps 1–25.
     need `AGENTSPACE_ENABLE_WEB_TOOLS` and are in the `all` preset only.
 42. [ ] **Browser automation.** A tool that drives a real browser (open, click,
     type, read, screenshot) inside the sandbox. Needs step 28.
-43. [ ] **Multimodal output.** Tools and the model can return files and images
+43. [x] **Multimodal output.** (built, ADR-056) Tools and the model can return files and images
     the chat shows and the user can download (charts, slides, generated images),
     not only text. Builds on step 21 (images in).
     *pi:* `ai/src/images.ts`, `durable/src/images/`. *opencode:* `artifact.ts`.
+    Built as follows (ADR-056): every run gets `show_file(path)` (`tools/show_file.py`), which
+    copies a workspace file (at most 25 MB, refused from its size before reading; 200 MB per chat,
+    checked under a lock) into `output_files` and returns a `FileContent` block (`id`, name,
+    type, size, preview). The type comes from the bytes (`outputs/sniff.py`), never the name.
+    `GET /outputs/{id}` serves it to its owner only (another user's is a 404) as an attachment with
+    `nosniff`, a `sandbox` CSP and `no-store`. Later edits, deletes, undo and branches never change
+    an output; the model is told in words and never sent the bytes. Export notes outputs in
+    Markdown and embeds shown images in HTML. The chat shows an output card under the call:
+    images and SVG through `<img>`, PDF in the browser viewer, HTML in an `<iframe sandbox="">`,
+    CSV as a table, Markdown rendered, with Open full size, Download, and designed loading,
+    error, too-big and "no longer exists" states. Images from image-generation models are not built.
 44. [x] **Session export.** (built, ADR-043) Download a session as Markdown or HTML.
     *pi:* `session-export.ts`, `export-html/`.
     Built as follows (ADR-043): `GET /sessions/{id}/export?format=markdown|html`

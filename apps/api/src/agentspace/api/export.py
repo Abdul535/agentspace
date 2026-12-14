@@ -7,7 +7,8 @@ from asyncer import asyncify
 from fastapi import APIRouter, Query, Response
 
 from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep
-from agentspace.session.export import ExportFormat, export_session
+from agentspace.outputs.store import owned_bytes
+from agentspace.session.export import ExportFormat, export_session, shown_images
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -30,9 +31,13 @@ async def export_session_file(
 ) -> Response:
     """The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress."""
     messages = await store.messages(session.id)
+    # The bytes of the images the model showed (ADR-056), for the HTML page to embed.
+    outputs = await owned_bytes(store.db, store.user_id, shown_images(messages)) if format == "html" else {}
     running = await runs.active(store.db, session.id) is not None
     # Rendering a long transcript is CPU work, so it runs on a worker thread, off the event loop.
-    file = await asyncify(export_session)(session, messages, format, running=running, now=datetime.now(UTC))
+    file = await asyncify(export_session)(
+        session, messages, format, running=running, now=datetime.now(UTC), outputs=outputs
+    )
     return Response(
         content=file.body,
         media_type=file.media_type,

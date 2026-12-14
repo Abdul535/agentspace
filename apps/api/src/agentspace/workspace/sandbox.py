@@ -19,7 +19,7 @@ from typing import Protocol
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, PathKind
+from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, PathKind, too_big
 from agentspace.workspace.file_lock import key_lock
 
 log = logging.getLogger(__name__)
@@ -80,6 +80,10 @@ class Box(Protocol):
 
     async def download(self, path: str) -> bytes:
         """The whole file at `path`, which must exist and be a file."""
+        ...
+
+    async def size(self, path: str) -> int:
+        """The size in bytes of the file at `path`, which must exist and be a file."""
         ...
 
     async def upload(self, path: str, data: bytes) -> None:
@@ -178,8 +182,8 @@ class SandboxWorkspace:
         target = self._readable(path)
         return await (await self._get_box()).kind(target)
 
-    async def read_bytes(self, path: str) -> bytes:
-        """The whole file, or the same `ToolError`s as `LocalWorkspace`."""
+    async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        """The whole file, or the same `ToolError`s as `LocalWorkspace`; over `max_bytes` it is never downloaded."""
         target = self._readable(path)
         box = await self._get_box()
         match await box.kind(target):  # TS: `match` is a switch that compares values (and shapes)
@@ -188,6 +192,8 @@ class SandboxWorkspace:
             case "dir":
                 raise ToolError(f"{path} is a directory, not a file.")
             case "file":
+                if max_bytes is not None and (size := await box.size(target)) > max_bytes:
+                    raise too_big(path, size, max_bytes)
                 return await box.download(target)
 
     async def list_dir(self, path: str) -> list[DirEntry]:

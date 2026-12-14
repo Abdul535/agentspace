@@ -77,7 +77,7 @@ async def test_two_files_share_one_budget(tmp_path: Path) -> None:
 class BrokenWorkspace(LocalWorkspace):
     """A workspace whose reads fail, as a sandbox the vendor can't reach does."""
 
-    async def read_bytes(self, path: str) -> bytes:
+    async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         """Fail like `SandboxWorkspace` does when the vendor call fails."""
         raise ToolError("The sandbox failed (download file): DaytonaError. Try again.")
 

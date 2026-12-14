@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
+from agentspace.agent.tool import ToolError
+
 # One stdout line of a spawned program may hold a large tool result or an image (asyncio's default limit is 64 KB).
 MAX_LINE_BYTES = 32 * 1024 * 1024
 # A spawned program's `name`: it names its stderr log file in a sandbox, so nothing that could leave the folder.
@@ -66,6 +68,11 @@ class Process(Protocol):
 
 
 # TS: like an interface — any class with these methods fits, no "implements" needed.
+def too_big(shown_path: str, size: int, max_bytes: int) -> ToolError:
+    """The error for a file over a read's `max_bytes`, in MB, naming the path as given."""
+    return ToolError(f"{shown_path} is {size / 1024 / 1024:.1f} MB; the limit is {max_bytes / 1024 / 1024:.1f} MB.")
+
+
 class Workspace(Protocol):
     """A session's files and commands, wherever they live.
 
@@ -80,8 +87,11 @@ class Workspace(Protocol):
         """Whether `path` is a file or a folder (following symlinks), or None if nothing is there."""
         ...
 
-    async def read_bytes(self, path: str) -> bytes:
-        """The whole file. Raises `ToolError` "File not found: …" or "… is a directory, not a file."."""
+    async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        """The whole file. Raises `ToolError` "File not found: …" or "… is a directory, not a file.".
+
+        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read.
+        """
         ...
 
     async def list_dir(self, path: str) -> list[DirEntry]:

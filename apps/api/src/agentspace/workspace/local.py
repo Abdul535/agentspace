@@ -16,7 +16,7 @@ from pathlib import Path
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import MAX_LINE_BYTES, DirEntry, PathKind
+from agentspace.workspace import MAX_LINE_BYTES, DirEntry, PathKind, too_big
 from agentspace.workspace.file_lock import file_lock
 from agentspace.workspace.paths import resolve_in_workspace, resolve_readable
 
@@ -49,9 +49,9 @@ class LocalWorkspace:
         # TS: these checks block (like fs.statSync); asyncify runs them on a worker thread.
         return await asyncify(_kind)(target)
 
-    async def read_bytes(self, path: str) -> bytes:
-        """The whole file, read off the event loop."""
-        return await asyncify(_read)(self._readable(path), path)
+    async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
+        """The whole file, read off the event loop; over `max_bytes` it is refused from its size."""
+        return await asyncify(_read)(self._readable(path), path, max_bytes)
 
     async def list_dir(self, path: str) -> list[DirEntry]:
         """The folder's entries, read off the event loop."""
@@ -232,12 +232,14 @@ def _kind(target: Path) -> PathKind | None:
     return "file" if target.exists() else None
 
 
-def _read(target: Path, shown_path: str) -> bytes:
+def _read(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
     """The file's bytes, or a `ToolError` the model can act on."""
     if not target.exists():
         raise ToolError(f"File not found: {shown_path}")
     if target.is_dir():
         raise ToolError(f"{shown_path} is a directory, not a file.")
+    if max_bytes is not None and (size := target.stat().st_size) > max_bytes:
+        raise too_big(shown_path, size, max_bytes)
     return target.read_bytes()
 
 

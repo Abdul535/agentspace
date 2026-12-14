@@ -102,6 +102,12 @@ class DaytonaBox:
             data = await self._sandbox.fs.download_file(path)
         return data or b""  # the SDK types an empty file's body as None
 
+    async def size(self, path: str) -> int:
+        """From the file's info."""
+        async with _vendor_call("file info"):
+            info = await self._sandbox.fs.get_file_info(path)
+        return info.size
+
     async def upload(self, path: str, data: bytes) -> None:
         """Daytona creates the parent folders (spike question 3)."""
         async with _vendor_call("upload", TRANSFER_TIMEOUT_SECONDS):

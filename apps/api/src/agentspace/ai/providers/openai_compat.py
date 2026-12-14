@@ -420,8 +420,14 @@ def wire_user_content(content: str | list[UserContent]) -> str | list[dict[str, 
     if not images_of(content):
         return joined_text(content)
     assert isinstance(content, list)  # images_of() found blocks, so it's the list form
-    # TS: a ternary inside .map(): text blocks become text parts, images become image_url parts.
-    return [{"type": "text", "text": b.text} if isinstance(b, TextContent) else image_part(b) for b in content]
+    parts: list[dict[str, Any]] = []
+    for block in content:
+        if isinstance(block, TextContent):
+            parts.append({"type": "text", "text": block.text})
+        elif isinstance(block, ImageContent):
+            parts.append(image_part(block))
+        # A file block is a card for the user (ADR-056); the model was told about it in words.
+    return parts
 
 
 def image_part(image: ImageContent) -> dict[str, Any]:

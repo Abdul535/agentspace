@@ -48,9 +48,29 @@ class ImageContent(BaseModel):
     """One of `image/png`, `image/jpeg`, `image/gif`, `image/webp`."""
 
 
+# How the chat previews an output (ADR-056 §4), decided from its bytes when it is saved.
+type OutputPreview = Literal["image", "svg", "pdf", "text", "html", "none"]
+
+
+class FileContent(BaseModel):
+    """A file the model showed the user (ADR-056): a reference to its saved copy, never the bytes."""
+
+    type: Literal["file"] = "file"
+    id: str
+    """The output's id: `GET /outputs/{id}` serves the bytes to its owner."""
+    name: str
+    """The file name, shown on the card and used for the download."""
+    mime_type: str
+    """Sniffed from the bytes, not the name."""
+    size: int
+    """Bytes."""
+    preview: OutputPreview
+    """What the chat may render inline; `none` is download-only."""
+
+
 # What a user message or a tool result can hold; `type` tells the blocks apart when parsing JSON.
-# TS: (TextContent | ImageContent), narrowed by `type`.
-type UserContent = Annotated[TextContent | ImageContent, Field(discriminator="type")]
+# TS: (TextContent | ImageContent | FileContent), narrowed by `type`.
+type UserContent = Annotated[TextContent | ImageContent | FileContent, Field(discriminator="type")]
 
 
 # Stands in for each image when the model can't see images (ADR-015), after pi's `blockImages`.

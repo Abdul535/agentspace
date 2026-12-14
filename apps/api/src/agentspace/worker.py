@@ -27,6 +27,7 @@ from agentspace.api.mcp_servers import enabled_server_configs
 from agentspace.branching.copy import copy_branch_files
 from agentspace.config import get_settings
 from agentspace.encryption import SecretError
+from agentspace.outputs.store import OutputStore
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
 from agentspace.schedules.scheduler import Scheduler
@@ -71,6 +72,7 @@ def recipe_builder(services: Services) -> BuildLoop:
     """
 
     snapshots = SnapshotStore(services.db_factory)
+    outputs = OutputStore(services.db_factory)
 
     def build(run: ActiveRun) -> LoopFn:
         """The run's loop; it reads the session and the user's key when it starts, not when it was queued."""
@@ -153,6 +155,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 delegate=subagents.delegate(run, session),
                 snapshot_store=snapshots,
                 background=services.tasks.for_session(session),
+                output_store=outputs,
             )(emit)
 
         return loop

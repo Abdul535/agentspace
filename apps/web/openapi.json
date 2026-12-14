@@ -836,6 +836,58 @@
         }
       }
     },
+    "/outputs/{output_id}": {
+      "get": {
+        "tags": [
+          "outputs"
+        ],
+        "summary": "Download Output",
+        "description": "The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.",
+        "operationId": "download_output_outputs__output_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "output_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Output Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's bytes, as an attachment, typed from its content.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such output, or it is someone else's."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/snapshots": {
       "get": {
         "tags": [
@@ -3724,6 +3776,45 @@
         "title": "FileChange",
         "description": "One path that differs between two snapshots, seen from the earlier one."
       },
+      "FileContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "file",
+            "title": "Type",
+            "default": "file"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "mime_type": {
+            "type": "string",
+            "title": "Mime Type"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "preview": {
+            "$ref": "#/components/schemas/OutputPreview"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "mime_type",
+          "size",
+          "preview"
+        ],
+        "title": "FileContent",
+        "description": "A file the model showed the user (ADR-056): a reference to its saved copy, never the bytes."
+      },
       "FileUndoMessage": {
         "properties": {
           "role": {
@@ -4679,6 +4770,17 @@
         ],
         "title": "NumberStreamCreated",
         "description": "The new Stream's id, for `GET /quicktest/streams/{stream_id}/events`."
+      },
+      "OutputPreview": {
+        "type": "string",
+        "enum": [
+          "image",
+          "svg",
+          "pdf",
+          "text",
+          "html",
+          "none"
+        ]
       },
       "PlaybookCreate": {
         "properties": {
@@ -7032,11 +7134,15 @@
           },
           {
             "$ref": "#/components/schemas/ImageContent"
+          },
+          {
+            "$ref": "#/components/schemas/FileContent"
           }
         ],
         "discriminator": {
           "propertyName": "type",
           "mapping": {
+            "file": "#/components/schemas/FileContent",
             "image": "#/components/schemas/ImageContent",
             "text": "#/components/schemas/TextContent"
           }

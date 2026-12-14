@@ -142,7 +142,8 @@ def test_tool_sets_are_stored_as_names_and_limit_what_the_model_gets(client: Tes
         "todo",
         "subagent",
         "task",
-    ]  # `task` comes with `subagent` (ADR-055)
+        "show_file",
+    ]  # `task` comes with `subagent` (ADR-055); every run gets `show_file` (ADR-056)
     # The system prompt is the stored preamble plus sections for exactly those tools.
     prompt = fake.contexts[-1].system_prompt
     assert prompt.startswith(read_only["system_prompt"]) and "- grep: " in prompt and "- edit: " not in prompt

@@ -297,6 +297,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/outputs/{output_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Output
+         * @description The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.
+         */
+        get: operations["download_output_outputs__output_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/snapshots": {
         parameters: {
             query?: never;
@@ -1321,6 +1341,26 @@ export interface components {
             change: "added" | "modified" | "deleted";
         };
         /**
+         * FileContent
+         * @description A file the model showed the user (ADR-056): a reference to its saved copy, never the bytes.
+         */
+        FileContent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "file";
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Mime Type */
+            mime_type: string;
+            /** Size */
+            size: number;
+            preview: components["schemas"]["OutputPreview"];
+        };
+        /**
          * FileUndoMessage
          * @description The user undid the file changes of one or more turns (ADR-050); the model reads it before the next prompt.
          */
@@ -1718,6 +1758,8 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** @enum {string} */
+        OutputPreview: "image" | "svg" | "pdf" | "text" | "html" | "none";
         /**
          * PlaybookCreate
          * @description A new playbook.
@@ -2733,7 +2775,7 @@ export interface components {
              */
             cost: components["schemas"]["Cost"];
         };
-        UserContent: components["schemas"]["TextContent"] | components["schemas"]["ImageContent"];
+        UserContent: components["schemas"]["TextContent"] | components["schemas"]["ImageContent"] | components["schemas"]["FileContent"];
         /**
          * UserMessage
          * @description A prompt from the person using the session.
@@ -3262,6 +3304,44 @@ export interface operations {
                     "text/markdown": string;
                     "text/html": string;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_output_outputs__output_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                output_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file's bytes, as an attachment, typed from its content. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description No such output, or it is someone else's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
