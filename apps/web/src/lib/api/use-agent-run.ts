@@ -25,6 +25,9 @@ import {
   watchRun,
 } from "./stream";
 
+/** The `details` of a tool's live update, as the tool sent them. */
+export type ToolDetails = Record<string, unknown>;
+
 /** Where a message typed during a run goes: after the current turn, or once the run would stop. */
 export type QueueKind = "steer" | "follow_up";
 
@@ -45,6 +48,8 @@ type RunState = {
   pendingTools: Set<string>;
   /** Latest live output of running tool calls (e.g. bash so far), by call id. Each update replaces the last. */
   toolOutput: Map<string, string>;
+  /** The facts behind that output, by call id: a subagent's progress (ADR-052). Each update replaces the last. */
+  toolDetails: Map<string, ToolDetails>;
   /** The run is summarizing older messages (ADR-009). */
   compacting: boolean;
   /** The session's sandbox is being created or woken, so the first tool call waits (ADR-035). */
@@ -72,6 +77,7 @@ const idle: RunState = {
   draftThinking: null,
   pendingTools: new Set(),
   toolOutput: new Map(),
+  toolDetails: new Map(),
   compacting: false,
   workspaceStarting: false,
   waitingForWorker: false,
@@ -112,6 +118,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         ? content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("")
         : null;
       const thinking = content.flatMap((block) => (block.type === "thinking" ? [block.thinking] : [])).join("");
+      // Each running call's latest update, so a reload shows a subagent's progress at once (ADR-052).
+      const progress = Object.entries(event.tool_progress ?? {});
       return {
         ...s,
         base: event.messages,
@@ -119,6 +127,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         draft,
         draftThinking: thinking || null,
         pendingTools: new Set(event.pending_tools),
+        toolOutput: new Map(progress.map(([id, partial]) => [id, textOf(partial.content)])),
+        toolDetails: new Map(progress.flatMap(([id, partial]) => (partial.details ? [[id, partial.details]] : []))),
         waitingForWorker: event.queued ?? false,
         approval: event.approval ?? null,
         retry: event.retry ?? null,
@@ -138,7 +148,9 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       return { ...s, pendingTools: new Set(s.pendingTools).add(event.tool_call_id) };
     case "tool_execution_update": {
       const text = textOf(event.partial.content);
-      return { ...s, toolOutput: new Map(s.toolOutput).set(event.tool_call_id, text) };
+      const toolDetails = new Map(s.toolDetails);
+      if (event.partial.details) toolDetails.set(event.tool_call_id, event.partial.details);
+      return { ...s, toolOutput: new Map(s.toolOutput).set(event.tool_call_id, text), toolDetails };
     }
     case "tool_execution_end": {
       const pendingTools = new Set(s.pendingTools);
@@ -146,7 +158,9 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       // The result message replaces the live output.
       const toolOutput = new Map(s.toolOutput);
       toolOutput.delete(event.result.tool_call_id);
-      return { ...s, pendingTools, toolOutput };
+      const toolDetails = new Map(s.toolDetails);
+      toolDetails.delete(event.result.tool_call_id);
+      return { ...s, pendingTools, toolOutput, toolDetails };
     }
     case "compaction_start":
       return { ...s, compacting: true };

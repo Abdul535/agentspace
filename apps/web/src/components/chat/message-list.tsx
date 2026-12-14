@@ -18,6 +18,7 @@ import type {
   ToolResultMessage,
 } from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import type { ToolDetails } from "@/lib/api/use-agent-run";
 
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
 const plugins = { code };
@@ -39,6 +40,7 @@ export function MessageList({
   draftThinking,
   pendingTools,
   toolOutput,
+  toolDetails,
   approvals,
   running,
 }: {
@@ -47,6 +49,7 @@ export function MessageList({
   draftThinking: string | null;
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
+  toolDetails: Map<string, ToolDetails>;
   approvals: Approvals;
   /** A run is going, so a discarded try at the end is waiting for its retry rather than stopped. */
   running: boolean;
@@ -85,6 +88,7 @@ export function MessageList({
               results={results}
               pendingTools={pendingTools}
               toolOutput={toolOutput}
+              toolDetails={toolDetails}
               approvals={approvals}
             />
           );
@@ -236,6 +240,7 @@ function AssistantReply({
   results,
   pendingTools,
   toolOutput,
+  toolDetails,
   approvals,
 }: {
   message: AssistantMessage;
@@ -244,6 +249,7 @@ function AssistantReply({
   results: Map<string, ToolResultMessage>;
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
+  toolDetails: Map<string, ToolDetails>;
   approvals: Approvals;
 }) {
   if (message.stop_reason === "error" || message.stop_reason === "aborted") {
@@ -286,6 +292,7 @@ function AssistantReply({
             result={results.get(block.id)}
             pending={pendingTools.has(block.id)}
             liveOutput={toolOutput.get(block.id)}
+            liveDetails={toolDetails.get(block.id)}
             approval={approvals.open?.tool_call_id === block.id ? approvals.open : undefined}
             outcome={approvals.outcomes.get(block.id)}
             onAnswer={(decision, note) => approvals.answer(block.id, decision, note)}

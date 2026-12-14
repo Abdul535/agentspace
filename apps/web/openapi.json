@@ -4163,6 +4163,14 @@
                 "type": "null"
               }
             ]
+          },
+          "tool_progress": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ToolResult"
+            },
+            "type": "object",
+            "title": "Tool Progress",
+            "default": {}
           }
         },
         "type": "object",
@@ -4477,6 +4485,17 @@
             "title": "Awaiting Approval",
             "default": false
           },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/AgentMessage"
@@ -4572,6 +4591,17 @@
             "type": "boolean",
             "title": "Awaiting Approval",
             "default": false
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
           }
         },
         "type": "object",

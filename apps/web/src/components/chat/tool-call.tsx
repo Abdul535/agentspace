@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Bot,
   ChevronRight,
   FilePen,
   FileSearch,
@@ -19,9 +20,11 @@ import {
 
 import { ApprovalCard, ApprovalOutcome, settledFrom } from "@/components/chat/approval-card";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
+import { SubagentCallView } from "@/components/chat/subagent-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ApprovalDecision, ApprovalEnd, ApprovalRequest, ToolCall, ToolResultMessage } from "@/lib/api/client";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import type { ToolDetails } from "@/lib/api/use-agent-run";
 import { cn } from "@/lib/utils";
 
 const icons: Record<string, typeof Wrench> = {
@@ -36,6 +39,7 @@ const icons: Record<string, typeof Wrench> = {
   tool_search: PackageSearch,
   web_fetch: Globe,
   web_search: TextSearch,
+  subagent: Bot,
 };
 
 // How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
@@ -56,6 +60,7 @@ export function ToolCallView({
   result,
   pending,
   liveOutput,
+  liveDetails,
   approval,
   outcome,
   onAnswer,
@@ -64,12 +69,18 @@ export function ToolCallView({
   result: ToolResultMessage | undefined;
   pending: boolean;
   liveOutput?: string;
+  /** The facts of the latest live update, e.g. a subagent's progress (ADR-052). */
+  liveDetails?: ToolDetails;
   /** The open question, when it is this call's. */
   approval?: ApprovalRequest;
   /** How this call's question was settled in this run. */
   outcome?: ApprovalEnd;
   onAnswer?: (decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
+  // A subagent's card shows the child's progress and links to its chat (ADR-052); it never asks the user itself.
+  if (call.name === "subagent") {
+    return <SubagentCallView call={call} result={result} pending={pending} liveDetails={liveDetails} />;
+  }
   // What a call is about, shown next to the tool's name: the file, the page `web_fetch` opens (ADR-045),
   // or what `tool_search` or `web_search` looked for.
   const path = typeof call.arguments.path === "string" ? call.arguments.path : null;

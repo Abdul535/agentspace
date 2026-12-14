@@ -50,9 +50,11 @@ from agentspace.agent.events import (
     ToolApprovalRequestEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
 )
 from agentspace.agent.loop import Emit
 from agentspace.agent.messages import AgentMessage
+from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
 from agentspace.run_log import Control, Entry, RunLog
@@ -95,6 +97,8 @@ class RunSnapshot(BaseModel):
     """The tool call waiting for the user to allow or deny it (ADR-039), if any."""
     retry: AutoRetryStartEvent | None = None
     """The failed reply being tried again (ADR-049), until that call answers or fails for good."""
+    tool_progress: dict[str, ToolResult] = {}
+    """The latest update of each tool call still executing, by call id: a subagent's progress (ADR-052), bash so far."""
 
 
 # The loop with everything bound except `emit`, which the manager supplies.
@@ -154,6 +158,10 @@ class QueueStats:
     """How long the oldest queued run has waited; 0 with none."""
 
 
+CHILD_REFUSAL = "This is a subagent's chat: it only runs for its parent chat's call. Talk to the parent chat instead."
+"""Why a run of a subagent's session can't be queued (ADR-052)."""
+
+
 class TooManyRunsError(Exception):
     """The user already has as many runs going as they may (ADR-026)."""
 
@@ -201,6 +209,8 @@ class ActiveRun:
     """The question open now, as a snapshot shows it."""
     retry: AutoRetryStartEvent | None = None
     """The retry under way now (ADR-049), as a snapshot shows it."""
+    tool_progress: dict[str, ToolResult] = field(default_factory=dict)
+    """The latest update of each running tool call, as a snapshot shows it."""
 
     @property
     def ended(self) -> bool:
@@ -237,6 +247,7 @@ class ActiveRun:
             queued=self.queued,
             approval=self.approval,
             retry=self.retry,
+            tool_progress=dict(self.tool_progress),
         )
 
     def track(self, event: AgentEvent) -> None:
@@ -267,9 +278,12 @@ class ActiveRun:
                     self.streaming = None
             case ToolExecutionStartEvent(tool_call_id=call_id):
                 self.pending_tools.append(call_id)
+            case ToolExecutionUpdateEvent(tool_call_id=call_id, partial=partial):
+                self.tool_progress[call_id] = partial
             case ToolExecutionEndEvent(result=result):
                 with contextlib.suppress(ValueError):
                     self.pending_tools.remove(result.tool_call_id)
+                self.tool_progress.pop(result.tool_call_id, None)
             case ToolApprovalRequestEvent() as request:
                 self.approval = request
             case ToolApprovalEndEvent(tool_call_id=call_id) if self.approval and self.approval.tool_call_id == call_id:
@@ -385,8 +399,12 @@ class RunManager:
         """Queue a run of the session for a worker, saving `prompt` first; one transaction (ADR-037 §3).
 
         Raises `SessionBusyError` if the session has a run, `TooManyRunsError` if the user is at their cap,
-        and `RunRefusedError` if `refuse` finds nothing for the run to do. Nothing is queued or saved then.
+        and `RunRefusedError` if `refuse` finds nothing for the run to do, or the session is a subagent's.
+        Nothing is queued or saved then.
         """
+        # A subagent's session exists to answer its parent's call; it only runs inside that call (ADR-052).
+        if session.parent_session_id is not None:
+            raise RunRefusedError(CHILD_REFUSAL)
         run_id = uuid.uuid4().hex
         user_id = session.user_id
         # TS: `async with` opens the DB session and closes it when the block ends, like `await using`.
@@ -397,14 +415,7 @@ class RunManager:
             await db.exec(select(UserRow).where(col(UserRow.id) == user_id).with_for_update())
             if await self.active(db, session.id) is not None:
                 raise SessionBusyError(session.id)
-            if self.max_per_user is not None:
-                mine = (
-                    await db.exec(
-                        select(func.count()).select_from(RunRow).where(col(RunRow.user_id) == user_id, ACTIVE)
-                    )
-                ).one()
-                if mine >= self.max_per_user:
-                    raise TooManyRunsError(self.max_per_user)
+            await self.check_cap(db, user_id)
             try:
                 # Not committed yet, so no worker can take it, but its index entry already holds the session's slot.
                 await db.exec(
@@ -435,6 +446,53 @@ class RunManager:
             await db.commit()
         await self.log.ring()
         return QueuedRun(run_id=run_id, start_id=start_id)
+
+    async def check_cap(self, db: AsyncSession, user_id: str) -> None:
+        """Raise `TooManyRunsError` if the user has as many runs going as they may; call it under their row lock."""
+        if self.max_per_user is None:
+            return
+        mine = (
+            await db.exec(select(func.count()).select_from(RunRow).where(col(RunRow.user_id) == user_id, ACTIVE))
+        ).one()
+        if mine >= self.max_per_user:
+            raise TooManyRunsError(self.max_per_user)
+
+    async def start_child(self, child: SessionRow, task: UserMessage) -> ActiveRun:
+        """Save a subagent's session and its task, and claim its run for this process: one transaction (ADR-052).
+
+        Never queued: the parent's worker drives it inside the parent's tool call, so it can't wait for a slot
+        that the parent holds. It counts against the user's cap like any run, and raises `TooManyRunsError`
+        there, with nothing saved. The caller starts it with `start` and owns it until it is done.
+        """
+        run_id = uuid.uuid4().hex
+        user_id = child.user_id
+        async with self.db_factory() as db:
+            await self.sweep(db, col(RunRow.user_id) == user_id)
+            # The same line as `enqueue`'s, so a prompt and a child can't both take the user's last slot.
+            await db.exec(select(UserRow).where(col(UserRow.id) == user_id).with_for_update())
+            await self.check_cap(db, user_id)
+            db.add(child)
+            await db.flush()  # the session row first: the run row and the message point at it
+            await db.exec(
+                insert(RunRow).values(
+                    id=run_id,
+                    session_id=child.id,
+                    user_id=user_id,
+                    status="running",
+                    owner=self.owner,
+                    heartbeat_at=func.now(),
+                    queued_at=func.now(),
+                    started_at=func.now(),
+                )
+            )
+            # Before the commit, as in `enqueue`, so the Stream is ready before anything else can write to it.
+            await self.log.begin(child.id, run_id, 0)
+            await SessionStore(db, user_id).append(child, task)  # commits the session, the run and the task
+        await self.log.append(child.id, run_id, MessageStartEvent(message=task))
+        await self.log.append(child.id, run_id, MessageEndEvent(message=task), saved=1)
+        run = ActiveRun(session_id=child.id, messages=[task], history_size=1, user_id=user_id, run_id=run_id)
+        self.runs[child.id] = run
+        return run
 
     async def take(self) -> ActiveRun | None:
         """Take the oldest queued run for this process to drive, with its transcript; None if the queue is empty.

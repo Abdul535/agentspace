@@ -73,6 +73,8 @@ class SessionPublic(BaseModel):
     """Whether a run is in progress; a client that just loaded can attach to it at `GET .../events`."""
     awaiting_approval: bool = False
     """Whether that run waits for the user to allow or deny a tool call (ADR-039)."""
+    parent_session_id: str | None = None
+    """The chat whose `subagent` call started this one (ADR-052); None for a chat the user started."""
 
 
 # TS: interface SessionDetail extends SessionPublic

@@ -211,10 +211,26 @@ ADR-003 stays as it is for steps 1–25.
     keeps working and gets the result as a follow-up message (step 14) when it
     finishes; it can also check or stop the task.
     *pi:* durable's "Tools that park". *opencode:* `job.ts`, `job/`.
-47. [ ] **Subagents.** A tool that starts a child session on a task (its own
+47. [x] **Subagents.** A tool that starts a child session on a task (its own
     model and tool set) and returns the child's answer; stopping the parent stops
     the child. *pi:* durable's "Abort and Subagents",
     `test/examples/21-subagent-*.ts`.
+    *Built as follows (ADR-052):* `subagents.py` and the `subagent` tool. A child
+    is a real session (`parent_session_id`), hidden from the sidebar, with its own
+    `runs` row that `RunManager.start_child` claims for the parent's worker in one
+    transaction with the session and the task: never queued, so a parent can't
+    deadlock waiting for a slot it holds, but it counts against the user's cap
+    (at the cap the call fails and the parent goes on). The child shares the
+    parent's workspace, gets the parent's tools or a named subset (never
+    `subagent`, no MCP), the parent's model or one the call names, 20 turns and
+    15 minutes. Stopping the parent stops the child first; stopping the child
+    alone hands the parent an error result; a dead worker leaves both
+    `interrupted`. Its question for approval shows on the parent's card (answered
+    there or in its chat) and marks the parent as waiting in the sidebar. Only
+    the last reply goes back, cut to 20,000 characters, with the child's turns
+    and cost, which the parent's total includes. The card shows live progress
+    (kept in snapshots for reloads) and links to the child's chat, which can be
+    watched, answered and stopped but not prompted. Foreground only.
 48. [ ] **Nested agents, in full.** Background children (with step 46), several
     children whose answers are gathered into one result (fan-in), choosing what
     context and tools a child inherits, files a child leaves behind as artifacts,

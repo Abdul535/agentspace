@@ -58,11 +58,15 @@ class SessionStore:
         return result.first()
 
     async def list_all(self) -> list[SessionRow]:
-        """The user's sessions not archived, most recently active first."""
+        """The user's sessions not archived, most recently active first; subagents' sessions are left out (ADR-052)."""
         # TS: a query builder, like Drizzle's db.select().from(sessions).where(isNull(...)).orderBy(desc(...)).
         result = await self.db.exec(
             select(SessionRow)
-            .where(SessionRow.user_id == self.user_id, col(SessionRow.archived_at).is_(None))
+            .where(
+                SessionRow.user_id == self.user_id,
+                col(SessionRow.archived_at).is_(None),
+                col(SessionRow.parent_session_id).is_(None),
+            )
             .order_by(col(SessionRow.updated_at).desc())
         )
         return list(result.all())
