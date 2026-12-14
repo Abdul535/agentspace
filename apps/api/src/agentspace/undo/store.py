@@ -77,13 +77,13 @@ class SnapshotStore:
             query = select(TurnSnapshotRow).where(col(TurnSnapshotRow.undo_run_id) == undo_run_id).order_by(*IN_ORDER)
             return list(await db.exec(query))
 
-    async def mark_undone(self, undo_run_id: str) -> None:
-        """Mark what the undo run claimed as undone, once its files are back."""
+    async def mark_undone(self, undo_run_id: str, at_index: int) -> None:
+        """Mark what the undo run claimed as undone, once its files are back; `at_index` is its message's position."""
         async with self.db_factory() as db:
             await db.exec(
                 update(TurnSnapshotRow)
                 .where(col(TurnSnapshotRow.undo_run_id) == undo_run_id, STANDING)
-                .values(status="undone", undone_at=func.now())
+                .values(status="undone", undone_at=func.now(), undo_index=at_index)
             )
             await db.commit()
 

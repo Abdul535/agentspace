@@ -46,6 +46,8 @@ export function MessageList({
   approvals,
   running,
   afterMessage,
+  actionsFor,
+  replaced,
 }: {
   messages: Message[];
   draft: string | null;
@@ -56,8 +58,12 @@ export function MessageList({
   approvals: Approvals;
   /** A run is going: a discarded try at the end awaits its retry, and a call with no result is still running rather than unfinished. */
   running: boolean;
-  /** Extra controls placed after a message, by its index: each turn's undo (ADR-050). */
+  /** Extra controls placed after a message, by its index: each turn's undo (ADR-050), branch markers (ADR-054). */
   afterMessage?: Map<number, ReactNode>;
+  /** Actions under a prompt or a reply, by index: "Branch from here" and "Edit and resend" (ADR-054). */
+  actionsFor?: (index: number, role: "user" | "assistant") => ReactNode;
+  /** What shows in place of a message, by index: a prompt being edited. */
+  replaced?: Map<number, ReactNode>;
 }) {
   const results = new Map<string, ToolResultMessage>();
   for (const message of messages) {
@@ -112,12 +118,28 @@ export function MessageList({
 
   return (
     <div className="flex flex-col gap-6">
-      {messages.map((message, index) => (
-        <Fragment key={index}>
-          {renderMessage(message, index)}
-          {afterMessage?.get(index)}
-        </Fragment>
-      ))}
+      {messages.map((message, index) => {
+        const swap = replaced?.get(index);
+        // Prompts and kept replies can be branched from; discarded tries and failed requests can't.
+        const actionable =
+          message.role === "user" ||
+          (message.role === "assistant" && !message.retried && !["error", "aborted"].includes(message.stop_reason));
+        const actions = !swap && actionable ? actionsFor?.(index, message.role === "user" ? "user" : "assistant") : null;
+        return (
+          <Fragment key={index}>
+            {swap ??
+              (actions ? (
+                <div className="group/message flex flex-col gap-1">
+                  {renderMessage(message, index)}
+                  {actions}
+                </div>
+              ) : (
+                renderMessage(message, index)
+              ))}
+            {afterMessage?.get(index)}
+          </Fragment>
+        );
+      })}
       {draftThinking && <Thinking text={draftThinking} streaming={!draft} />}
       {draft !== null && (
         <Streamdown plugins={plugins} isAnimating animated={streamAnimation}>

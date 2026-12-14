@@ -164,7 +164,7 @@ def undo_recipe(
         _, _, snapshots = session_workspace(
             session, folder, settings=settings, sandboxes=sandboxes, skills=[], on_status=on_status
         )
-        await undo_files(snapshots, store, run_id=active.run_id, emit=emit)
+        await undo_files(snapshots, store, run_id=active.run_id, at_index=active.history_size, emit=emit)
 
     return undo
 

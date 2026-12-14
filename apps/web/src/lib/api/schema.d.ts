@@ -341,6 +341,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Branch
+         * @description Make a new chat with this one's first `keep` messages and the files they had (ADR-054).
+         *
+         *     If there are files to copy, or a `prompt`, the new chat starts a run that copies the files and then answers
+         *     the prompt: open it and watch `GET .../events`. 409 while this chat runs, 422 for a bad `keep`.
+         */
+        post: operations["create_branch_sessions__session_id__branches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models": {
         parameters: {
             query?: never;
@@ -948,6 +971,27 @@ export interface components {
             retry_at: string;
             /** Error Message */
             error_message: string;
+        };
+        /**
+         * BranchCreate
+         * @description Where to branch: how many messages to copy, and for "edit and resend" the message to send instead.
+         */
+        BranchCreate: {
+            /** Keep */
+            keep: number;
+            prompt?: components["schemas"]["MessageCreate"] | null;
+        };
+        /**
+         * BranchPublic
+         * @description A chat branched from this one (ADR-054), as the source shows it on the message it came from.
+         */
+        BranchPublic: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string | null;
+            /** At */
+            at: number;
         };
         /**
          * CommandInfo
@@ -1784,10 +1828,26 @@ export interface components {
             awaiting_approval: boolean;
             /** Parent Session Id */
             parent_session_id?: string | null;
+            /** Branched From Session Id */
+            branched_from_session_id?: string | null;
+            /** Branched At */
+            branched_at?: number | null;
             /** Messages */
             messages: components["schemas"]["AgentMessage"][];
             /** Can Continue */
             can_continue: boolean;
+            /** Branched From Title */
+            branched_from_title?: string | null;
+            /**
+             * Branches
+             * @default []
+             */
+            branches: components["schemas"]["BranchPublic"][];
+            /**
+             * Branch Has Files
+             * @default false
+             */
+            branch_has_files: boolean;
         };
         /**
          * SessionPublic
@@ -1834,6 +1894,10 @@ export interface components {
             awaiting_approval: boolean;
             /** Parent Session Id */
             parent_session_id?: string | null;
+            /** Branched From Session Id */
+            branched_from_session_id?: string | null;
+            /** Branched At */
+            branched_at?: number | null;
         };
         /**
          * SessionUpdate
@@ -2897,6 +2961,48 @@ export interface operations {
                 };
             };
             /** @description A run is going; wait for it to finish, then undo. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_branch_sessions__session_id__branches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BranchCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPublic"];
+                };
+            };
+            /** @description A run is going on the chat (or no API key, with `prompt`). */
             409: {
                 headers: {
                     [name: string]: unknown;
