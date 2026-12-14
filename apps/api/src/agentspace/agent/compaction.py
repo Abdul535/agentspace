@@ -16,7 +16,16 @@ from agentspace.agent.events import (
     MessageStartEvent,
 )
 from agentspace.agent.loop import Emit
-from agentspace.agent.messages import AgentMessage, CompactionSummaryMessage, NoticeMessage, convert_to_llm
+from agentspace.agent.messages import (
+    AgentMessage,
+    CompactionSummaryMessage,
+    FileUndoMessage,
+    NoticeMessage,
+    TaskResultMessage,
+    convert_to_llm,
+    task_note,
+    undo_note,
+)
 from agentspace.ai.messages import (
     AssistantMessage,
     Message,
@@ -121,6 +130,11 @@ def estimate_tokens(message: AgentMessage) -> int:
             chars = content_chars(message.content)
         case CompactionSummaryMessage():
             chars = len(message.summary)
+        # App notes reach the model as the text `convert_to_llm` gives them.
+        case FileUndoMessage():
+            chars = len(undo_note(message))
+        case TaskResultMessage():
+            chars = len(task_note(message))
         case NoticeMessage():
             chars = 0
     return chars // 4

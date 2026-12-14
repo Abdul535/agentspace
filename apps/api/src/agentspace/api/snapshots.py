@@ -8,7 +8,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep, queue_run
+from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep, TasksDep, queue_run
 from agentspace.api.sessions import RUN_EVENTS, no_transform, stream
 from agentspace.runs import QueuedRun
 from agentspace.session.db import release
@@ -69,11 +69,16 @@ async def list_snapshots(session: SessionRowDep, store: StoreDep) -> list[TurnSn
     return [public(rows, row) for row in rows]
 
 
-async def queue_undo(snapshot_id: str, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> QueuedRun:
+async def queue_undo(
+    snapshot_id: str, session: SessionRowDep, store: StoreDep, runs: RunsDep, tasks: TasksDep
+) -> QueuedRun:
     """Queue an undo run claiming the snapshot; 409 while a run is going, 422 if it can't be undone, 404 unknown."""
 
     async def claim(db: AsyncSession, run_id: str) -> str | None:
         """Claim the turn (and the later ones) for this run, in the transaction that queues it."""
+        # A background command could write again right after the files went back (ADR-055 §9).
+        if await tasks.running(db, session.id):
+            return "A background task is still running in this chat. Wait for it to finish, or stop it, then undo."
         return await claim_undo(db, session_id=session.id, snapshot_id=snapshot_id, undo_run_id=run_id)
 
     return await queue_run(runs, session, store, "undo", claim=claim)

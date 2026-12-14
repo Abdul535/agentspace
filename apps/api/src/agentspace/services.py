@@ -1,5 +1,6 @@
 """What a process needs to queue, take and drive runs, opened the same way by the API and the worker (ADR-037)."""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -25,6 +26,7 @@ from agentspace.runs import RunManager
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.keys import list_keys, seed_local_key
 from agentspace.session.migrate import upgrade_to_head
+from agentspace.tasks.manager import TaskManager
 from agentspace.tracing import Tracer
 from agentspace.workspace.daytona import DaytonaSandboxes
 from agentspace.workspace.sandboxes import Sandboxes, SandboxSpec
@@ -75,6 +77,8 @@ class Services:
     providers: ProviderSource
     redis: Redis
     """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
+    tasks: TaskManager
+    """Background tasks started by this process's runs, and the sweep of dead servers' tasks (ADR-055)."""
 
 
 @asynccontextmanager
@@ -123,6 +127,8 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         stale_seconds=settings.run_stale_seconds,
     )
     runs.open()
+    tasks = TaskManager(runs, settings)
+    tasks.open()
     # Each session's MCP server processes (ADR-017); a running session's are never stopped as idle.
     mcp = McpManager(
         wait_timeout=settings.mcp_wait_seconds,
@@ -158,10 +164,14 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             sandboxes=sandboxes,
             providers=keyed_providers(settings, box),
             redis=redis,
+            tasks=tasks,
         )
     finally:
         # The drain (ADR-030 §3): runs finish for the grace period, then the rest end as interrupted.
-        await runs.shutdown(settings.shutdown_grace_seconds)
+        # Tasks too (ADR-055), at the same time, so the grace period isn't spent twice.
+        await asyncio.gather(
+            runs.shutdown(settings.shutdown_grace_seconds), tasks.shutdown(settings.shutdown_grace_seconds)
+        )
         await mcp.shutdown()
         if daytona is not None:
             await daytona.close()  # after the runs, which use it until they stop

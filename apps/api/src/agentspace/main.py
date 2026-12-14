@@ -18,6 +18,7 @@ from agentspace.api.schedules import router as schedules_router
 from agentspace.api.sessions import router as sessions_router
 from agentspace.api.skills import router as skills_router
 from agentspace.api.snapshots import router as snapshots_router
+from agentspace.api.tasks import router as tasks_router
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
 from agentspace.services import open_services
@@ -43,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.db_factory = services.db_factory
             app.state.secret_box = services.secret_box
             app.state.runs = services.runs
+            app.state.tasks = services.tasks
             app.state.mcp = services.mcp
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
             worker = Worker.from_services(services) if settings.embedded_worker else None
@@ -70,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(export_router, dependencies=signed_in)
     app.include_router(snapshots_router, dependencies=signed_in)
     app.include_router(branches_router, dependencies=signed_in)
+    app.include_router(tasks_router, dependencies=signed_in)
     app.include_router(models_router, dependencies=signed_in)
     app.include_router(skills_router, dependencies=signed_in)
     app.include_router(mcp_router, dependencies=signed_in)

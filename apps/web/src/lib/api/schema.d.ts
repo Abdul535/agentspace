@@ -245,9 +245,10 @@ export interface paths {
         put?: never;
         /**
          * Abort Run
-         * @description Stop the session's run; finished messages are kept. 409 if nothing is running.
+         * @description Stop the session's run and its background tasks (ADR-055); finished messages are kept.
          *
-         *     204 once it has stopped; 202 if the server driving it hasn't confirmed within a few seconds (ADR-029).
+         *     409 if nothing is running. 204 once it has stopped; 202 if the server driving it hasn't confirmed within a
+         *     few seconds (ADR-029).
          */
         post: operations["abort_run_sessions__session_id__abort_post"];
         delete?: never;
@@ -358,6 +359,48 @@ export interface paths {
          *     the prompt: open it and watch `GET .../events`. 409 while this chat runs, 422 for a bad `keep`.
          */
         post: operations["create_branch_sessions__session_id__branches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tasks
+         * @description The session's most recent background tasks, newest first; poll it while one runs.
+         */
+        get: operations["list_tasks_sessions__session_id__tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/tasks/{task_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Task
+         * @description Stop one background task for the user, on whichever server runs it; its result goes in with the next run.
+         *
+         *     Answers with the task as it is then: `stopped`, or still `running` if its server hasn't confirmed in time.
+         */
+        post: operations["stop_task_sessions__session_id__tasks__task_id__stop_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -858,7 +901,7 @@ export interface components {
             new_messages: components["schemas"]["AgentMessage"][];
         };
         AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"];
         /**
          * AgentStartEvent
          * @description A run started.
@@ -1992,6 +2035,83 @@ export interface components {
             /** Value */
             value: number;
         };
+        /** @enum {string} */
+        TaskKind: "bash" | "subagent";
+        /**
+         * TaskPublic
+         * @description One background task, as the chat's task panel shows it.
+         */
+        TaskPublic: {
+            /** Id */
+            id: string;
+            kind: components["schemas"]["TaskKind"];
+            /** Label */
+            label: string;
+            status: components["schemas"]["TaskStatus"];
+            /** Tool Call Id */
+            tool_call_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Ended At */
+            ended_at: string | null;
+            /** Output Tail */
+            output_tail: string;
+            /** Result */
+            result: string | null;
+            /** Is Error */
+            is_error: boolean;
+            /** Child Session Id */
+            child_session_id: string | null;
+            /** Delivered */
+            delivered: boolean;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /**
+         * TaskResultMessage
+         * @description A background task's result (ADR-055); the model reads it as a note from the app, after its current turn.
+         */
+        TaskResultMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "task_result";
+            /** Task Id */
+            task_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "bash" | "subagent";
+            /** Label */
+            label: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "done" | "failed" | "stopped" | "timed_out" | "interrupted";
+            /** Text */
+            text: string;
+            /**
+             * Is Error
+             * @default false
+             */
+            is_error: boolean;
+            /** Details */
+            details?: {
+                [key: string]: unknown;
+            } | null;
+            /** Timestamp */
+            timestamp?: number;
+        };
+        /** @enum {string} */
+        TaskStatus: "running" | "done" | "failed" | "stopped" | "timed_out" | "interrupted";
         /**
          * TextContent
          * @description A block of plain text in a message.
@@ -3003,6 +3123,83 @@ export interface operations {
                 };
             };
             /** @description A run is going on the chat (or no API key, with `prompt`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_sessions__session_id__tasks_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPublic"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_task_sessions__session_id__tasks__task_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskPublic"];
+                };
+            };
+            /** @description The session has no such task. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The task had already ended. */
             409: {
                 headers: {
                     [name: string]: unknown;

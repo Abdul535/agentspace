@@ -18,6 +18,7 @@ from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
 from agentspace.session.models import LOCAL_USER_ID, RunKind, SessionRow, UserRow
 from agentspace.session.store import SessionStore
+from agentspace.tasks.manager import TaskManager
 from agentspace.workspace.sandboxes import Sandboxes
 
 
@@ -140,6 +141,14 @@ def get_runs(request: Request) -> RunManager:
 
 
 RunsDep = Annotated[RunManager, Depends(get_runs)]
+
+
+def get_tasks(request: Request) -> TaskManager:
+    """The app-wide background task manager (ADR-055)."""
+    return request.app.state.tasks
+
+
+TasksDep = Annotated[TaskManager, Depends(get_tasks)]
 
 
 def runnable_session(session: SessionRowDep, lookup: ProviderLookupDep) -> SessionRow:

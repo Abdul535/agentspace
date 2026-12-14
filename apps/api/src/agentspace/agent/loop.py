@@ -516,7 +516,7 @@ async def execute_prepared(prepared: PreparedCall, ctx: ToolContext, emit: Emit)
             await emit(event)
 
     # TS: dataclasses.replace is `{ ...ctx, onUpdate }` for a frozen dataclass: a copy with one field changed.
-    call_ctx = dataclasses.replace(ctx, on_update=on_update)
+    call_ctx = dataclasses.replace(ctx, on_update=on_update, tool_call_id=prepared.call.id)
     try:
         return await prepared.tool.execute(prepared.args, call_ctx)
     except ToolError as exc:

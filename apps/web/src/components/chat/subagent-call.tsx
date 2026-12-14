@@ -30,6 +30,7 @@ type Status =
   | "timed_out"
   | "max_turns"
   | "interrupted"
+  | "background"
   | "refused";
 
 // The mono label on the card's right for each status.
@@ -43,6 +44,7 @@ const labels: Record<Status, string> = {
   timed_out: "Out of time",
   max_turns: "Out of turns",
   interrupted: "Interrupted",
+  background: "In background",
   refused: "Not started",
 };
 

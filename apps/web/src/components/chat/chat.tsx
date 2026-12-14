@@ -33,6 +33,7 @@ import { ModelPicker } from "@/components/chat/model-picker";
 import { RetryCue } from "@/components/chat/retry-cue";
 import { SessionCost } from "@/components/chat/session-cost";
 import { ThinkingPicker } from "@/components/chat/thinking-picker";
+import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -371,6 +372,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </div>
           )}
           <TodoPanel messages={messages} running={run.running} />
+          {!parentId && <TaskPanel sessionId={sessionId} />}
           {parentId ? (
             <SubagentFooter parentId={parentId} running={run.running} onStop={run.stop} />
           ) : (

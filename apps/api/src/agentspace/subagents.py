@@ -4,7 +4,9 @@ The child is a real session (`parent_session_id`) with its own `runs` row, claim
 and driven inside the parent's tool call, so it never waits in the queue for a slot its parent holds.
 It shares the parent's workspace, gets at most the parent's tools (never `subagent`), and is limited in
 turns and time. Stopping the parent stops it; stopping it alone hands the parent an error result.
-While it runs, the parent's card gets its progress, its open approval question included.
+While it runs, the parent's card gets its progress, its open approval question included. With `background`, the
+child is owned by a background task instead of the call (ADR-055): the call returns at once, the parent's run can
+end, and the answer comes back as the task's result.
 """
 
 import asyncio
@@ -23,11 +25,14 @@ from agentspace.agent.events import (
     TurnStartEvent,
 )
 from agentspace.agent.loop import Emit
-from agentspace.agent.tool import OnUpdate, ToolResult
+from agentspace.agent.tool import OnUpdate, ToolContext, ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage
 from agentspace.config import Settings
 from agentspace.runs import ActiveRun, LoopFn, RunManager, TooManyRunsError
 from agentspace.session.models import SessionRow
+from agentspace.tasks.manager import TaskManager
+from agentspace.tasks.port import TaskHandle, TaskLimitError
+from agentspace.tools.bash import BACKGROUND_NOTE
 from agentspace.tools.subagent import SUBAGENT, Delegate, SubagentArgs
 
 log = logging.getLogger(__name__)
@@ -153,28 +158,37 @@ class Progress:
 class Subagents:
     """Starts, watches, limits and stops the children of one process's runs."""
 
-    def __init__(self, runs: RunManager, build: BuildLoop, settings: Settings, known_models: KnownModels) -> None:
+    def __init__(
+        self,
+        runs: RunManager,
+        build: BuildLoop,
+        settings: Settings,
+        known_models: KnownModels,
+        tasks: TaskManager | None = None,
+    ) -> None:
         self.runs = runs
         self.build = build
         self.settings = settings
         self.known_models = known_models
+        self.tasks = tasks
+        """Where background children run (ADR-055); None leaves `background` refused."""
 
     def delegate(self, parent: ActiveRun, session: SessionRow) -> Delegate:
         """The `subagent` tool's port for one parent run of `session`."""
 
-        async def run_child(args: SubagentArgs, on_update: OnUpdate | None) -> ToolResult:
-            """One call: a child for `args`, its answer back."""
-            return await self.run(parent, session, args, on_update)
+        async def run_child(args: SubagentArgs, ctx: ToolContext) -> ToolResult:
+            """One call: a child for `args`, its answer back (or, in the background, its task's id)."""
+            return await self.run(parent, session, args, ctx)
 
         return run_child
 
-    async def run(
-        self, parent: ActiveRun, session: SessionRow, args: SubagentArgs, on_update: OnUpdate | None
-    ) -> ToolResult:
+    async def run(self, parent: ActiveRun, session: SessionRow, args: SubagentArgs, ctx: ToolContext) -> ToolResult:
         """Start a child for the call, wait for it within the time limit, and return what it said."""
         # Never offered to a child; checked here too, so a grandchild can't start even if it were.
         if session.parent_session_id is not None:
             return refused("A subagent can't start subagents of its own.")
+        if args.background and self.tasks is None:
+            return refused("Background subagents aren't available here. Leave out `background`.")
         child = await self.child_session(session, args)
         if isinstance(child, ToolResult):
             return child
@@ -187,11 +201,54 @@ class Subagents:
                 "Do the task yourself, or tell the user."
             )
 
+        if args.background:
+            return await self.start_background(session, run, args, ctx)
+
         async def flag_parent(waiting: bool) -> None:
             """Show the parent's chat as waiting for the user too: the child isn't in the sidebar."""
             await self.runs.mark_awaiting(parent.run_id, waiting)
 
-        progress = Progress(child.id, on_update, flag_parent)
+        progress = Progress(child.id, ctx.on_update, flag_parent)
+        return await self.wait_for(run, progress, lambda: parent.stop_reason)
+
+    async def start_background(
+        self, session: SessionRow, run: ActiveRun, args: SubagentArgs, ctx: ToolContext
+    ) -> ToolResult:
+        """Hand the claimed child to a background task, and tell the model its id; an error result at a cap."""
+        assert self.tasks is not None  # checked by `run` before the child was claimed
+
+        async def work(task: TaskHandle) -> ToolResult:
+            """The child, its progress on the task list; stopping the task stops it."""
+
+            async def report(partial: ToolResult) -> None:
+                """The card's progress line, as the task's progress text."""
+                await task.report("".join(c.text for c in partial.content if isinstance(c, TextContent)))
+
+            async def no_flag(_waiting: bool) -> None:
+                """The parent's run may be over: the task card shows the child's question instead."""
+
+            return await self.wait_for(run, Progress(run.session_id, report, no_flag), lambda: "aborted")
+
+        try:
+            row = await self.tasks.start(
+                session,
+                kind="subagent",
+                label=args.description,
+                tool_call_id=ctx.tool_call_id or "",
+                work=work,
+                child_session_id=run.session_id,
+            )
+        except TaskLimitError as exc:
+            await self.runs.fail(run)  # claimed but never started: its row ends, so it holds no slot
+            return refused(str(exc))
+        details = {"session_id": run.session_id, "status": "background", "task_id": row.id, "turns": 0}
+        return ToolResult.text(f"Started the subagent in the background as task {row.id}. {BACKGROUND_NOTE}", details)
+
+    async def wait_for(self, run: ActiveRun, progress: Progress, stop_reason: Callable[[], EndReason]) -> ToolResult:
+        """Start the claimed child, wait for it within the time limit, and return what it said.
+
+        Cancelled (its parent or its task stopped), it stops the child first, as `stop_reason` says.
+        """
         self.runs.start(run, self.watched(self.build(run), progress))
         timed_out = False
         try:
@@ -204,7 +261,7 @@ class Subagents:
             await self.stop(run, "aborted")
         except asyncio.CancelledError:
             # The parent was stopped, or its server is shutting down: the child ends the same way, first.
-            await self.stop(run, parent.stop_reason)
+            await self.stop(run, stop_reason())
             raise
         finally:
             await progress.close()

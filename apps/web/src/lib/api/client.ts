@@ -28,6 +28,9 @@ export type Message = Schemas["AgentMessage"];
 export type NoticeMessage = Schemas["NoticeMessage"];
 export type CompactionSummaryMessage = Schemas["CompactionSummaryMessage"];
 export type FileUndoMessage = Schemas["FileUndoMessage"];
+// Background tasks (ADR-055): one as the task panel lists it, and its result as the transcript keeps it.
+export type Task = Schemas["TaskPublic"];
+export type TaskResultMessage = Schemas["TaskResultMessage"];
 // A turn that wrote files and how undoing it would change them (ADR-050).
 export type TurnSnapshot = Schemas["TurnSnapshotPublic"];
 export type FileChange = Schemas["FileChange"];

@@ -134,7 +134,15 @@ def test_tool_sets_are_stored_as_names_and_limit_what_the_model_gets(client: Tes
     # The model is offered only the session's tools, and never bash while the server keeps it off.
     fake.replies = [text_reply("ok")]
     client.post(f"/sessions/{read_only['id']}/messages", json={"content": "hi"})
-    assert [t.name for t in fake.contexts[-1].tools] == ["read", "grep", "find", "ls", "todo", "subagent"]
+    assert [t.name for t in fake.contexts[-1].tools] == [
+        "read",
+        "grep",
+        "find",
+        "ls",
+        "todo",
+        "subagent",
+        "task",
+    ]  # `task` comes with `subagent` (ADR-055)
     # The system prompt is the stored preamble plus sections for exactly those tools.
     prompt = fake.contexts[-1].system_prompt
     assert prompt.startswith(read_only["system_prompt"]) and "- grep: " in prompt and "- edit: " not in prompt

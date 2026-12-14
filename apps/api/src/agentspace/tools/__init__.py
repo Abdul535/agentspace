@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 from agentspace.agent.tool import Tool
+from agentspace.tasks.port import Background
 from agentspace.tools.bash import BashTool
 from agentspace.tools.edit import EditTool
 from agentspace.tools.find import FindTool
@@ -53,17 +54,30 @@ def allows_mcp(names: Sequence[str]) -> bool:
     return not WRITE_TOOLS.isdisjoint(names)  # TS: names.some((n) => WRITE_TOOLS.has(n))
 
 
-def build_tools(names: Sequence[str], *, bash: bool, web: bool = False, search_key: str | None = None) -> list[Tool]:
+def build_tools(
+    names: Sequence[str],
+    *,
+    bash: bool,
+    web: bool = False,
+    search_key: str | None = None,
+    background: Background | None = None,
+) -> list[Tool]:
     """Instances of the named tools, in order.
 
     `bash` is dropped unless enabled: the server setting overrides what a session stores,
     since the tool runs unsandboxed. The web tools likewise unless `web` (ADR-045); `web_search`
     gets the user's `search_key`. Unknown names (a tool removed since) are skipped, and so is `subagent`,
-    which the run recipe adds itself since it needs the run (ADR-052).
+    which the run recipe adds itself since it needs the run (ADR-052). `bash` starts background commands in
+    `background` (ADR-055); without it, it refuses them.
     """
     tools: list[Tool] = []
     for name in names:
         if name not in TOOL_CLASSES or (name == "bash" and not bash) or (name in WEB_TOOLS and not web):
             continue
-        tools.append(WebSearchTool(search_key) if name == "web_search" else TOOL_CLASSES[name]())
+        if name == "web_search":
+            tools.append(WebSearchTool(search_key))
+        elif name == "bash":
+            tools.append(BashTool(background))
+        else:
+            tools.append(TOOL_CLASSES[name]())
     return tools

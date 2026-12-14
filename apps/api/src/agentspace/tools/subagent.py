@@ -9,7 +9,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
-from agentspace.agent.tool import ExecutionMode, OnUpdate, Tool, ToolContext, ToolResult
+from agentspace.agent.tool import ExecutionMode, Tool, ToolContext, ToolResult
 
 SUBAGENT = "subagent"
 """The tool's name, as session tool lists store it."""
@@ -37,11 +37,17 @@ class SubagentArgs(BaseModel):
         max_length=50,
         description="The tools the subagent may use, a subset of yours. Leave out to give it all of yours.",
     )
+    background: bool = Field(
+        default=False,
+        description="Run it as a background task and return at once with its task id, so you can keep working; "
+        "its answer arrives as a message when it ends (ADR-055).",
+    )
 
 
-# Runs one child for this call and returns what the parent's model reads; `on_update` reports its progress.
-# TS: type Delegate = (args: SubagentArgs, onUpdate: OnUpdate | null) => Promise<ToolResult>
-type Delegate = Callable[[SubagentArgs, OnUpdate | None], Awaitable[ToolResult]]
+# Runs one child for this call and returns what the parent's model reads; the context's `on_update` reports
+# its progress, and its `tool_call_id` names the call a background child's task belongs to.
+# TS: type Delegate = (args: SubagentArgs, ctx: ToolContext) => Promise<ToolResult>
+type Delegate = Callable[[SubagentArgs, ToolContext], Awaitable[ToolResult]]
 
 
 class SubagentTool(Tool[SubagentArgs]):
@@ -52,7 +58,8 @@ class SubagentTool(Tool[SubagentArgs]):
         "Start a subagent: a fresh agent in its own chat that does one self-contained task in this workspace "
         "and returns only its final answer. Use it for work that would fill this conversation with detail you "
         "don't need afterwards (searching many files, reading long output). It sees none of this conversation, "
-        "so put everything it needs in `task`, and ask for the exact answer you want back. You wait for it to finish."
+        "so put everything it needs in `task`, and ask for the exact answer you want back. You wait for it to finish, "
+        "unless you set `background`."
     )
     snippet = "Hand a self-contained task to a subagent and get its answer back"
     guidelines = (
@@ -68,4 +75,4 @@ class SubagentTool(Tool[SubagentArgs]):
 
     async def execute(self, args: SubagentArgs, ctx: ToolContext) -> ToolResult:
         """Run the child and return its answer, or an error result saying why there is none."""
-        return await self.delegate(args, ctx.on_update)
+        return await self.delegate(args, ctx)

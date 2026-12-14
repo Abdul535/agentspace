@@ -36,6 +36,8 @@ class ToolContext:
     on_update: OnUpdate | None = None
     """Set by the loop for each call. Send a snapshot of the output so far (not a delta); the UI shows the latest.
     Calls after `execute` returns are ignored. Updates are never sent to the model or saved."""
+    tool_call_id: str | None = None
+    """The call being run, set by the loop for each call; a background task records which call started it."""
 
 
 # TS: class ToolError extends Error {}
