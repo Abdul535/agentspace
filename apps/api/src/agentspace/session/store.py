@@ -1,7 +1,7 @@
 """Session and transcript persistence on top of the SQLModel tables."""
 
 from pydantic import TypeAdapter
-from sqlalchemy import cast, update
+from sqlalchemy import cast, delete, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -147,3 +147,68 @@ class SessionStore:
         self.db.add(session)
         await self.db.commit()
         return row
+
+    async def branch(self, source: SessionRow, keep: int, *, files_tree: str | None) -> SessionRow:
+        """Save a new session with the source's settings and a copy of its first `keep` messages (ADR-054).
+
+        The copies are new rows with a fresh `parent_id` chain and the same positions and JSON, so the branch
+        never depends on the source again. One commit: the branch appears whole or not at all.
+        """
+        rows = (
+            await self.db.exec(
+                select(MessageRow)
+                .where(MessageRow.session_id == source.id, col(MessageRow.seq) < keep)
+                .order_by(col(MessageRow.seq))
+            )
+        ).all()
+        title = f"Branch of {source.title or 'Untitled'}"
+        branch = SessionRow(
+            user_id=self.user_id,
+            title=title[:80],
+            provider=source.provider,
+            model=source.model,
+            system_prompt=source.system_prompt,
+            tools=list(source.tools),
+            thinking_level=source.thinking_level,
+            branched_from_session_id=source.id,
+            branched_from_message_id=rows[-1].id if rows else None,
+            branched_at=keep,
+            branch_files_tree=files_tree,
+        )
+        self.db.add(branch)
+        # The session first: its row and its messages' rows point at each other's tables.
+        await self.db.flush()
+        parent: str | None = None
+        for row in rows:
+            copy = MessageRow(
+                session_id=branch.id,
+                parent_id=parent,
+                seq=row.seq,
+                role=row.role,
+                data=row.data,
+                created_at=row.created_at,
+            )
+            self.db.add(copy)
+            parent = copy.id
+        await self.db.commit()
+        return branch
+
+    async def branches(self, session_id: str) -> list[SessionRow]:
+        """The user's chats branched from this one and not archived, oldest first."""
+        result = await self.db.exec(
+            select(SessionRow)
+            .where(
+                SessionRow.user_id == self.user_id,
+                SessionRow.branched_from_session_id == session_id,
+                col(SessionRow.archived_at).is_(None),
+            )
+            .order_by(col(SessionRow.created_at))
+        )
+        return list(result.all())
+
+    async def delete(self, session: SessionRow) -> None:
+        """Delete the session and its transcript; only for a branch whose making failed halfway (ADR-054)."""
+        await self.db.exec(
+            delete(SessionRow).where(col(SessionRow.id) == session.id, col(SessionRow.user_id) == self.user_id)
+        )
+        await self.db.commit()

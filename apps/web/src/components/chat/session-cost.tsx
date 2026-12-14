@@ -64,9 +64,16 @@ function cacheLine(read: number, write: number, saved: number): string | null {
 }
 
 /** The session's running cost in the chat header; hidden until the model has replied once. */
-export function SessionCost({ messages }: { messages: Message[] }) {
-  const { total, replies, retried, subagents, estimated, cacheRead, cacheWrite, cacheSaved } = sessionCost(messages);
+// A branch (ADR-054) counts only its own replies: the `copied` ones before them were paid for in the original chat.
+export function SessionCost({ messages, copied = 0 }: { messages: Message[]; copied?: number }) {
+  const { total, replies, retried, subagents, estimated, cacheRead, cacheWrite, cacheSaved } = sessionCost(
+    messages.slice(copied),
+  );
   if (replies + retried === 0) return null;
+  const inherited = copied ? sessionCost(messages.slice(0, copied)).replies : 0;
+  const note = inherited
+    ? `. Not counting the ${inherited} copied ${inherited === 1 ? "reply" : "replies"}, paid for in the original chat`
+    : "";
   const source = estimated ? "some replies estimated from list prices" : "as billed by OpenRouter";
   const tries = retried ? ` and ${retried} failed ${retried === 1 ? "try" : "tries"} that were retried` : "";
   const helpers = subagents ? ` and ${subagents} ${subagents === 1 ? "subagent" : "subagents"}` : "";
@@ -89,7 +96,8 @@ export function SessionCost({ messages }: { messages: Message[] }) {
         <span>
           {replies} {replies === 1 ? "reply" : "replies"}
           {tries}
-          {helpers}, {source}.
+          {helpers}, {source}
+          {note}.
         </span>
         {cache && <span>{cache}</span>}
       </TooltipContent>

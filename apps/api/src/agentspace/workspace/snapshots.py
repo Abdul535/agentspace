@@ -5,6 +5,8 @@ read or written. Every git command runs as a shell script in the workspace, the 
 sandbox, so nothing here reads the files directly. What a snapshot holds and leaves out is in ADR-050.
 """
 
+import base64
+import binascii
 import contextlib
 import os
 import re
@@ -172,6 +174,31 @@ echo "{MARK} restored"
         if _marked(output, "restored") is None:
             raise SnapshotError(f"Restoring the files failed: {_tail(output)}")
         return changed
+
+    async def archive(self, tree: str) -> bytes:
+        """Tree `tree` as a tar of its files (modes and symlinks kept), to copy into another workspace (ADR-054).
+
+        Sent through the command's output as base64, the one channel a sandbox's `exec` has. Raises
+        `SnapshotError` when the tree is gone (its repository was lost) or the step fails.
+        """
+        output = await self._run(
+            f"""
+g archive --format=tar {_tree(tree)} > "$GIT_DIR/agentspace-archive.tar" || fail "archive"
+echo "{MARK} archive"
+base64 < "$GIT_DIR/agentspace-archive.tar"
+echo
+echo "{MARK} end"
+rm -f "$GIT_DIR/agentspace-archive.tar"
+"""
+        )
+        start, end = f"{MARK} archive\n", f"\n{MARK} end"
+        if start not in output or end not in output:
+            raise SnapshotError(f"Reading the files failed: {_tail(output)}")
+        encoded = output.split(start, 1)[1].rsplit(end, 1)[0]
+        try:
+            return base64.b64decode("".join(encoded.split()), validate=True)
+        except binascii.Error as exc:
+            raise SnapshotError("Reading the files failed: the archive came back damaged.") from exc
 
     async def _run(self, body: str) -> str:
         """Run `body` with git pointed at the shadow repository, and return its output (stdout and stderr).

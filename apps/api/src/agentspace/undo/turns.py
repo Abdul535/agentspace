@@ -91,8 +91,12 @@ class TurnRecorder:
             log.exception("Couldn't save the end of run %s's snapshot", self.run_id)
 
 
-async def undo_files(snapshots: WorkspaceSnapshots, store: SnapshotStore, *, run_id: str, emit: Emit) -> None:
+async def undo_files(
+    snapshots: WorkspaceSnapshots, store: SnapshotStore, *, run_id: str, at_index: int, emit: Emit
+) -> None:
     """The undo run: put the files back to before the claimed turns, and say what happened in the chat.
+
+    `at_index` is where its message lands in the transcript, so a branch can tell which files came after it.
 
     Success saves a `file_undo` message (the model reads it before the next prompt); a failure saves a notice
     only the user sees. A restore that fails halfway can be retried: the next one diffs the files as they are.
@@ -112,7 +116,7 @@ async def undo_files(snapshots: WorkspaceSnapshots, store: SnapshotStore, *, run
             text = f"Couldn't undo the file changes: {exc} Some files may already be back; you can try again."
             message, failed = NoticeMessage(text=text), True
         else:
-            await store.mark_undone(run_id)
+            await store.mark_undone(run_id, at_index)
             undone = [UndoneFile(path=c.path, change=c.change) for c in changed]
             message = FileUndoMessage(files=undone, turns=len(claimed))
     await emit(MessageStartEvent(message=message))

@@ -966,6 +966,67 @@
         }
       }
     },
+    "/sessions/{session_id}/branches": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Create Branch",
+        "description": "Make a new chat with this one's first `keep` messages and the files they had (ADR-054).\n\nIf there are files to copy, or a `prompt`, the new chat starts a run that copies the files and then answers\nthe prompt: open it and watch `GET .../events`. 409 while this chat runs, 422 for a bad `keep`.",
+        "operationId": "create_branch_sessions__session_id__branches_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BranchCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionPublic"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A run is going on the chat (or no API key, with `prompt`)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/models": {
       "get": {
         "tags": [
@@ -2782,6 +2843,62 @@
         ],
         "title": "AutoRetryStartEvent",
         "description": "A reply failed for a passing reason and is tried again after a wait (ADR-049); the failed try came as a\n`message_end` with `retried` set."
+      },
+      "BranchCreate": {
+        "properties": {
+          "keep": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Keep"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageCreate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "keep"
+        ],
+        "title": "BranchCreate",
+        "description": "Where to branch: how many messages to copy, and for \"edit and resend\" the message to send instead."
+      },
+      "BranchPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "at": {
+            "type": "integer",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "at"
+        ],
+        "title": "BranchPublic",
+        "description": "A chat branched from this one (ADR-054), as the source shows it on the message it came from."
       },
       "CommandInfo": {
         "properties": {
@@ -4716,6 +4833,28 @@
             ],
             "title": "Parent Session Id"
           },
+          "branched_from_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Session Id"
+          },
+          "branched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched At"
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/AgentMessage"
@@ -4726,6 +4865,30 @@
           "can_continue": {
             "type": "boolean",
             "title": "Can Continue"
+          },
+          "branched_from_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Title"
+          },
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/BranchPublic"
+            },
+            "type": "array",
+            "title": "Branches",
+            "default": []
+          },
+          "branch_has_files": {
+            "type": "boolean",
+            "title": "Branch Has Files",
+            "default": false
           }
         },
         "type": "object",
@@ -4822,6 +4985,28 @@
               }
             ],
             "title": "Parent Session Id"
+          },
+          "branched_from_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Session Id"
+          },
+          "branched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched At"
           }
         },
         "type": "object",

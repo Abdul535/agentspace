@@ -16,13 +16,15 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 
+from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
-from agentspace.agent.loop import Emit
+from agentspace.agent.loop import Emit, can_continue
 from agentspace.agent.run_recipe import Run, model_lookup, run_recipe, undo_recipe
 from agentspace.ai.catalog import CatalogError
-from agentspace.ai.messages import AssistantMessage
+from agentspace.ai.messages import AssistantMessage, UserMessage
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
 from agentspace.api.mcp_servers import enabled_server_configs
+from agentspace.branching.copy import copy_branch_files
 from agentspace.config import get_settings
 from agentspace.encryption import SecretError
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
@@ -90,6 +92,23 @@ def recipe_builder(services: Services) -> BuildLoop:
                     )
                     await undo(emit)
                     return
+                if run.kind == "branch":
+                    # A new branch's files first (ADR-054); then its first prompt, if it came with one.
+                    await release(db)
+                    await emit(AgentStartEvent())
+                    copied = await copy_branch_files(
+                        session,
+                        settings=settings,
+                        sandboxes=services.sandboxes,
+                        db_factory=services.db_factory,
+                        emit=emit,
+                    )
+                    # Only a resent prompt is answered: a branch from a tool call waits for the user's Continue.
+                    resent = any(isinstance(m, UserMessage) for m in run.messages[session.branched_at or 0 :])
+                    if not (resent and can_continue(build_context(run.messages))):
+                        reason = "done" if copied else "error"
+                        await emit(AgentEndEvent(reason=reason, new_messages=run.messages[run.history_size :]))
+                        return
                 try:
                     provider = (await services.providers(db, session.user_id))(session.provider)
                 except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:

@@ -75,6 +75,19 @@ class SessionPublic(BaseModel):
     """Whether that run waits for the user to allow or deny a tool call (ADR-039)."""
     parent_session_id: str | None = None
     """The chat whose `subagent` call started this one (ADR-052); None for a chat the user started."""
+    branched_from_session_id: str | None = None
+    """The chat this one was branched from (ADR-054); None if it isn't a branch, or that chat was deleted."""
+    branched_at: int | None = None
+    """How many messages were copied into this branch; its own messages start here. None if it isn't a branch."""
+
+
+class BranchPublic(BaseModel):
+    """A chat branched from this one (ADR-054), as the source shows it on the message it came from."""
+
+    id: str
+    title: str | None
+    at: int
+    """How many of this chat's messages it copied: it branched from message `at - 1`."""
 
 
 # TS: interface SessionDetail extends SessionPublic
@@ -84,6 +97,12 @@ class SessionDetail(SessionPublic):
     messages: list[AgentMessage]
     can_continue: bool
     """Whether `POST .../continue` can run: the transcript ends with the model still owing a reply."""
+    branched_from_title: str | None = None
+    """The title of the chat this one was branched from, when it still exists (archived or not)."""
+    branches: list[BranchPublic] = []
+    """The chats branched from this one and not archived, oldest first (ADR-054)."""
+    branch_has_files: bool = False
+    """Whether this branch got files to copy from its source; its first run copies them before anything else."""
 
 
 class SessionUpdate(BaseModel):
@@ -188,7 +207,16 @@ async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) ->
     messages = await store.messages(session.id)
     row = await runs.active(store.db, session.id)
     out = public(session, row is not None, row is not None and row.awaiting_approval)
-    return SessionDetail(**out.model_dump(), messages=messages, can_continue=can_continue(build_context(messages)))
+    source = await store.get(session.branched_from_session_id) if session.branched_from_session_id else None
+    branches = [BranchPublic(id=b.id, title=b.title, at=b.branched_at or 0) for b in await store.branches(session.id)]
+    return SessionDetail(
+        **out.model_dump(),
+        messages=messages,
+        can_continue=can_continue(build_context(messages)),
+        branched_from_title=source.title if source else None,
+        branches=branches,
+        branch_has_files=session.branch_files_tree is not None,
+    )
 
 
 @router.patch("/{session_id}")

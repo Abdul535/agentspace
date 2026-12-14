@@ -480,3 +480,27 @@ export function useTurnSnapshots(sessionId: string) {
     },
   });
 }
+
+/** Where a branch starts (ADR-054): how many messages to copy, and for "edit and resend" the message to send. */
+export type BranchRequest = { keep: number; prompt?: { content: string; images: { data: string }[] } };
+
+// Makes a new chat from this one's first `keep` messages; the caller opens it, where the file copy (and any resent prompt) runs.
+export function useCreateBranch(sessionId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (request: BranchRequest) => {
+      const { data, error } = await api.POST("/sessions/{session_id}/branches", {
+        params: { path: { session_id: sessionId } },
+        body: request,
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    // The sidebar lists the new chat, and the source lists it under the message it came from.
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true }),
+      ]),
+  });
+}

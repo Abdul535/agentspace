@@ -12,10 +12,19 @@ import {
   Square,
 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
 import { AllowedTools } from "@/components/chat/allowed-tools";
+import {
+  BranchDivider,
+  BranchLinks,
+  BranchOrigin,
+  EditAndResend,
+  MessageActions,
+  branchBlocked,
+} from "@/components/chat/branching";
 import { Composer } from "@/components/chat/composer";
 import { ContextFilesNote } from "@/components/chat/context-files-note";
 import { ExportSession } from "@/components/chat/export-session";
@@ -29,7 +38,9 @@ import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
+import type { BranchPublic } from "@/lib/api/client";
+import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
 
 export function Chat({ sessionId }: { sessionId: string }) {
@@ -71,6 +82,91 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const missingKey = providerKey && providerKey.last4 === null ? providerKey.label : null;
   // A subagent's chat (ADR-052): watched, answered and stopped here, but only its parent's call runs it.
   const parentId = session.data?.parent_session_id ?? null;
+
+  // Branching (ADR-054): which message is being branched from or edited, and where a branch's own messages start.
+  const router = useRouter();
+  const makeBranch = useCreateBranch(sessionId);
+  const [branchingAt, setBranchingAt] = useState<number | null>(null);
+  const [editing, setEditing] = useState<number | null>(null);
+  const branchedAt = session.data?.branched_at ?? null;
+  const sourceId = session.data?.branched_from_session_id ?? null;
+  const sourceTitle = session.data?.branched_from_title ?? null;
+  const branchError = (index: number) => (makeBranch.isError && branchingAt === index ? makeBranch.error.message : null);
+  const blocked = branchBlocked(run.running || (session.data?.running ?? false), makeBranch.isPending);
+
+  function branchFrom(index: number, prompt?: { content: string; images: { data: string }[] }) {
+    setBranchingAt(index);
+    // Branching from message i keeps it; resending an edit of prompt i keeps only what came before it.
+    const keep = prompt ? index : index + 1;
+    makeBranch.mutate(
+      { keep, prompt },
+      {
+        onSuccess: (branch) => {
+          setEditing(null);
+          if (branch) router.push(`/sessions/${branch.id}`);
+        },
+      },
+    );
+  }
+
+  // The branch's first run copies its files before anything else; its notice (copied, or why not) ends the wait.
+  const copyingFiles =
+    run.running &&
+    !run.waitingForWorker &&
+    branchedAt !== null &&
+    (session.data?.branch_has_files ?? false) &&
+    !messages.slice(branchedAt).some((m) => m.role === "notice");
+
+  // After a message: its turn's undo, "Branched here" on a branch, and links to the branches made from it.
+  const afterMessage = new Map<number, ReactNode>(undoControls);
+  function addAfter(index: number, node: ReactNode) {
+    afterMessage.set(index, [afterMessage.get(index), node]);
+  }
+  if (branchedAt !== null && branchedAt > 0 && branchedAt <= messages.length) {
+    addAfter(branchedAt - 1, <BranchDivider key="branched-here" sourceId={sourceId} sourceTitle={sourceTitle} />);
+  }
+  const branchesAt = new Map<number, BranchPublic[]>();
+  for (const b of session.data?.branches ?? []) branchesAt.set(b.at, [...(branchesAt.get(b.at) ?? []), b]);
+  for (const [at, branches] of branchesAt) {
+    if (at > 0 && at <= messages.length) addAfter(at - 1, <BranchLinks key={`branches-${at}`} branches={branches} />);
+  }
+
+  // "Edit and resend": the prompt being edited shows as an editor in its place.
+  const replaced = new Map<number, ReactNode>();
+  const original = editing !== null ? messages[editing] : undefined;
+  if (editing !== null && original?.role === "user") {
+    const images = imagesOf(original.content).map(imageSrc);
+    replaced.set(
+      editing,
+      <EditAndResend
+        key={`edit-${editing}`}
+        initial={textOf(original.content)}
+        hasImages={images.length > 0}
+        busy={makeBranch.isPending && branchingAt === editing}
+        blocked={(missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null) ?? blocked}
+        error={branchError(editing)}
+        onSend={(text) => branchFrom(editing, { content: text, images: images.map((data) => ({ data })) })}
+        onCancel={() => setEditing(null)}
+      />,
+    );
+  }
+  const actionsFor = (index: number, role: "user" | "assistant") => (
+    <MessageActions
+      align={role === "user" ? "end" : "start"}
+      blocked={blocked}
+      busy={makeBranch.isPending && branchingAt === index && editing === null}
+      error={editing === null ? branchError(index) : null}
+      onBranch={() => branchFrom(index)}
+      onEdit={
+        role === "user"
+          ? () => {
+              makeBranch.reset();
+              setEditing(index);
+            }
+          : undefined
+      }
+    />
+  );
 
   // Keep the newest output in view while it streams, unless the reader scrolled up.
   const scroller = useRef<HTMLDivElement>(null);
@@ -139,7 +235,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   />
                 </>
               )}
-              <SessionCost messages={messages} />
+              <SessionCost messages={messages} copied={branchedAt ?? 0} />
               {!parentId && (
                 <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
               )}
@@ -174,6 +270,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
           </Button>
         </header>
 
+        {session.data && branchedAt !== null && (
+          <BranchOrigin sourceId={sourceId} sourceTitle={sourceTitle} at={branchedAt} />
+        )}
         <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl px-6 py-8">
             {session.isPending ? (
@@ -195,7 +294,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 toolDetails={run.toolDetails}
                 running={run.running}
                 approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
-                afterMessage={undoControls}
+                afterMessage={afterMessage}
+                actionsFor={parentId ? undefined : actionsFor}
+                replaced={replaced}
               />
             )}
           </div>
@@ -232,6 +333,12 @@ export function Chat({ sessionId }: { sessionId: string }) {
               <Loader2 className="size-4 shrink-0 animate-spin" />
               Starting this session&apos;s computer… Its tools wait for it, usually a few seconds. Files you made
               before are kept.
+            </p>
+          )}
+          {copyingFiles && (
+            <p role="status" className="mb-3 flex items-center gap-2 text-sm text-pretty text-muted-foreground">
+              <Loader2 className="size-4 shrink-0 animate-spin" />
+              Copying the files from the chat this branched from…
             </p>
           )}
           {run.running && <ContextFilesNote files={run.contextFiles} />}

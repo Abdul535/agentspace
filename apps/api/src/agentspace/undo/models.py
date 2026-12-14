@@ -45,5 +45,7 @@ class TurnSnapshotRow(SQLModel, table=True):
     """The changed paths as `FileChange`s (`{"path", "change"}`); None until the "after" tree is taken."""
     undo_run_id: str | None = None
     """The undo run that claimed this snapshot (the turn it targets, or an earlier one); set as the run is queued."""
+    undo_index: int | None = None
+    """The transcript position of the undo's `file_undo` message, once undone; branching reads it (ADR-054)."""
     created_at: datetime = Field(default_factory=utcnow)
     undone_at: datetime | None = None

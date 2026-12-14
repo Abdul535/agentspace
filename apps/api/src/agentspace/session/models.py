@@ -1,9 +1,9 @@
 """Database tables for sessions.
 
 A session's transcript is an append-only list of `messages` rows. Each row
-links to the previous one through `parent_id` (as pi's session entries do), so
-branching can be added later without a schema change; today the chain is linear
-and `seq` orders it.
+links to the previous one through `parent_id` (as pi's session entries do); the
+chain is linear and `seq` orders it. A branch (ADR-054) is a new session that
+copies a prefix of another's chain and records where it came from.
 """
 
 import secrets
@@ -11,7 +11,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import Boolean, CheckConstraint, Column, Index, String, UniqueConstraint, func, text
+from sqlalchemy import Boolean, CheckConstraint, Column, ForeignKey, Index, String, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
@@ -75,6 +75,28 @@ class SessionRow(SQLModel, table=True):
     A child is left out of the sidebar, works in its parent's workspace and is never offered `subagent`."""
 
     # TS: a getter; Pydantic leaves properties out of the row's fields, so it is never a column.
+    # Branching (ADR-054): set once when the branch is made, never changed after.
+    branched_from_session_id: str | None = Field(
+        default=None, foreign_key="sessions.id", ondelete="SET NULL", index=True
+    )
+    """The chat this one was branched from; None for a chat that isn't a branch, or whose source was deleted."""
+    # `use_alter`: sessions and messages point at each other, so this key is added after both tables exist.
+    branched_from_message_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            String,
+            ForeignKey(
+                "messages.id", ondelete="SET NULL", use_alter=True, name="sessions_branched_from_message_id_fkey"
+            ),
+            nullable=True,
+        ),
+    )
+    """The source's last copied message, a node of its `parent_id` chain; None when nothing was copied or it's gone."""
+    branched_at: int | None = None
+    """How many messages were copied: the branch's own messages start at this position. Not None means a branch."""
+    branch_files_tree: str | None = None
+    """The source's snapshot tree (ADR-050) the branch's files were copied from; None when there was none to copy."""
+
     @property
     def workspace_session_id(self) -> str:
         """The session whose workspace folder or sandbox this session's tools use: a child shares its parent's."""
@@ -225,8 +247,8 @@ class TodoRow(SQLModel, table=True):
 type RunStatus = Literal["queued", "running", "done", "aborted", "error", "interrupted"]
 
 # What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), a compaction,
-# or an undo of file changes (ADR-050).
-type RunKind = Literal["continue", "compact", "undo"]
+# an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054).
+type RunKind = Literal["continue", "compact", "undo", "branch"]
 
 # A run that holds its session's slot: waiting for a worker or driven by one.
 ACTIVE_STATUSES = "status IN ('queued', 'running')"

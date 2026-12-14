@@ -257,8 +257,25 @@ The extension points keep pi's names in snake_case (`before_tool_call`,
     and configured on the web app's `/mcp` page, connected once per session
     in its workspace, behind `AGENTSPACE_ENABLE_MCP`. HTTP, OAuth, exposure
     and resources are ADR-017's later stages.
-25. [ ] **Branching.** Fork a session from any message using the existing
+25. [x] **Branching.** Fork a session from any message using the existing
     `parent_id` chain. *pi:* `core/session-manager.ts`.
+    Built as follows (ADR-054):
+    - A branch is a **new session** (own URL, own sidebar row with a branch icon)
+      that copies the source's messages up to the chosen one as new rows with a
+      fresh `parent_id` chain. `sessions` records `branched_from_session_id`,
+      `branched_from_message_id`, `branched_at` (messages copied) and
+      `branch_files_tree`. `POST /sessions/{id}/branches {keep, prompt?}`.
+    - A tool call is never cut from its results: `keep` grows over them.
+    - Files: the branch gets the source's files **at that point**, worked out
+      from the undo snapshots (ADR-050; an undo now records `undo_index`), and
+      copied by a `branch` run of the new chat (`git archive` → tar → unpack,
+      through `Workspace`). Unknown files leave the branch empty with a notice.
+    - Refused while the source runs (409); another user's chat is a 404; a
+      subagent's chat is a 422; at the run cap the half-made branch is deleted.
+    - "Edit and resend" is a branch before the prompt plus the edited prompt,
+      answered by the same run after the copy.
+    - Cost: copied replies keep their usage; a branch's header counts only its
+      own replies. The source shows "1 branch" links on the message.
 
 ## Alternatives considered
 - **Build features as needed, with no roadmap** — less up-front writing, but the

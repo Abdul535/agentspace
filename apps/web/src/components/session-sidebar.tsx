@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, BookOpen, CalendarClock, FileText, Hand, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
+import { Archive, BookOpen, CalendarClock, FileText, GitBranch, Hand, KeyRound, LoaderCircle, Plug, Search } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
@@ -72,6 +72,10 @@ export function SessionSidebar() {
                 "aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:shadow-[inset_2px_0_0_var(--primary)]",
               )}
             >
+              {/* A branch (ADR-054): its header names the chat it came from and links back. */}
+              {session.branched_at != null && (
+                <GitBranch aria-label="Branch" className="size-3.5 shrink-0" strokeWidth={1.5} />
+              )}
               <span className="min-w-0 flex-1 truncate">{session.title ?? "Untitled session"}</span>
               {session.awaiting_approval ? (
                 // The run waits on the user (ADR-039): a hand, not a spinner, since nothing moves until they answer.
