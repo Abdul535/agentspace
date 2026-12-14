@@ -173,8 +173,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 pendingTools={run.pendingTools}
                 toolOutput={run.toolOutput}
                 toolDetails={run.toolDetails}
-                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
                 running={run.running}
+                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
               />
             )}
           </div>

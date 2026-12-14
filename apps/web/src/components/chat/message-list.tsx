@@ -51,7 +51,7 @@ export function MessageList({
   toolOutput: Map<string, string>;
   toolDetails: Map<string, ToolDetails>;
   approvals: Approvals;
-  /** A run is going, so a discarded try at the end is waiting for its retry rather than stopped. */
+  /** A run is going: a discarded try at the end awaits its retry, and a call with no result is still running rather than unfinished. */
   running: boolean;
 }) {
   const results = new Map<string, ToolResultMessage>();
@@ -90,6 +90,7 @@ export function MessageList({
               toolOutput={toolOutput}
               toolDetails={toolDetails}
               approvals={approvals}
+              running={running}
             />
           );
         }
@@ -242,6 +243,7 @@ function AssistantReply({
   toolOutput,
   toolDetails,
   approvals,
+  running,
 }: {
   message: AssistantMessage;
   /** The tries just before this one failed and were retried, so a failure here means retrying ran out. */
@@ -251,6 +253,7 @@ function AssistantReply({
   toolOutput: Map<string, string>;
   toolDetails: Map<string, ToolDetails>;
   approvals: Approvals;
+  running: boolean;
 }) {
   if (message.stop_reason === "error" || message.stop_reason === "aborted") {
     return (
@@ -293,6 +296,7 @@ function AssistantReply({
             pending={pendingTools.has(block.id)}
             liveOutput={toolOutput.get(block.id)}
             liveDetails={toolDetails.get(block.id)}
+            unfinished={!running && !results.has(block.id) && !pendingTools.has(block.id)}
             approval={approvals.open?.tool_call_id === block.id ? approvals.open : undefined}
             outcome={approvals.outcomes.get(block.id)}
             onAnswer={(decision, note) => approvals.answer(block.id, decision, note)}

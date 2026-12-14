@@ -91,17 +91,19 @@ export function SubagentCallView({
   result,
   pending,
   liveDetails,
+  unfinished = false,
 }: {
   call: ToolCall;
   result: ToolResultMessage | undefined;
   pending: boolean;
   liveDetails?: ToolDetails;
+  unfinished?: boolean;
 }) {
   const label = typeof call.arguments.description === "string" ? call.arguments.description : "Subagent";
   // Saved facts win once the call is over; until then, the latest update.
   const facts = subagentFacts(result ? result.details : liveDetails);
   const status: Status | null =
-    facts.status ?? (result?.is_error ? "failed" : result ? "done" : pending ? "starting" : null);
+    facts.status ?? (result?.is_error ? "failed" : result ? "done" : pending ? "starting" : unfinished ? "stopped" : null);
   const live = pending && !result;
   const failed = result?.is_error ?? false;
   const output = result ? textOf(result.content) : "";
@@ -140,7 +142,7 @@ export function SubagentCallView({
             )}
           </span>
         </CollapsibleTrigger>
-        <OpenChat sessionId={facts.sessionId} refused={status === "refused"} />
+        <OpenChat sessionId={facts.sessionId} refused={status === "refused"} unfinished={unfinished} />
       </div>
       {progress && (
         <p role="status" className="border-t px-3 py-1.5 text-xs text-muted-foreground tabular-nums">
@@ -154,6 +156,12 @@ export function SubagentCallView({
             answerChild(facts.sessionId as string, facts.approval!.tool_call_id, decision, note)
           }
         />
+      )}
+      {/* The parent's run ended mid-call, so no answer came back; its Stop also stopped the child. */}
+      {unfinished && !result && (
+        <p className="border-t px-3 py-1.5 text-xs text-pretty text-muted-foreground">
+          The chat stopped before the subagent finished, so no answer came back.
+        </p>
       )}
       {/* Failures say why without a click: the parent's next step depends on it. */}
       {failed && <p className="border-t px-3 py-1.5 text-xs text-pretty text-destructive">{firstLine(output)}</p>}
@@ -194,7 +202,15 @@ function firstLine(text: string): string {
 }
 
 // The link to the child's chat; disabled, with why, until the child exists (or when it never will).
-function OpenChat({ sessionId, refused }: { sessionId: string | null; refused: boolean }) {
+function OpenChat({
+  sessionId,
+  refused,
+  unfinished,
+}: {
+  sessionId: string | null;
+  refused: boolean;
+  unfinished: boolean;
+}) {
   if (sessionId) {
     return (
       <Button variant="ghost" size="sm" className="-mr-2 shrink-0" asChild>
@@ -207,7 +223,9 @@ function OpenChat({ sessionId, refused }: { sessionId: string | null; refused: b
   }
   const why = refused
     ? "No subagent started, so there is no chat to open."
-    : "Its chat opens once the subagent has started.";
+    : unfinished
+      ? "This call was stopped before it finished, so its chat isn't linked here."
+      : "Its chat opens once the subagent has started.";
   return (
     <Tooltip>
       <TooltipTrigger asChild>

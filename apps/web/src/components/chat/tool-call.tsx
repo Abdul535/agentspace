@@ -61,6 +61,7 @@ export function ToolCallView({
   pending,
   liveOutput,
   liveDetails,
+  unfinished = false,
   approval,
   outcome,
   onAnswer,
@@ -71,6 +72,8 @@ export function ToolCallView({
   liveOutput?: string;
   /** The facts of the latest live update, e.g. a subagent's progress (ADR-052). */
   liveDetails?: ToolDetails;
+  /** The run ended (stopped or interrupted) before this call returned, so it never will. */
+  unfinished?: boolean;
   /** The open question, when it is this call's. */
   approval?: ApprovalRequest;
   /** How this call's question was settled in this run. */
@@ -79,7 +82,7 @@ export function ToolCallView({
 }) {
   // A subagent's card shows the child's progress and links to its chat (ADR-052); it never asks the user itself.
   if (call.name === "subagent") {
-    return <SubagentCallView call={call} result={result} pending={pending} liveDetails={liveDetails} />;
+    return <SubagentCallView call={call} result={result} pending={pending} liveDetails={liveDetails} unfinished={unfinished} />;
   }
   // What a call is about, shown next to the tool's name: the file, the page `web_fetch` opens (ADR-045),
   // or what `tool_search` or `web_search` looked for.
