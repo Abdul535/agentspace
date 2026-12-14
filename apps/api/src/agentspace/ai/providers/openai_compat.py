@@ -41,6 +41,7 @@ from agentspace.ai.provider import (
     ToolCallEndEvent,
     prepare_transcript,
 )
+from agentspace.ai.providers.prompt_cache import add_breakpoints, needs_breakpoints
 
 # Long read timeout: a reply can stream for minutes; connecting should be quick.
 DEFAULT_TIMEOUT = httpx.Timeout(600, connect=15)
@@ -80,6 +81,7 @@ class OpenAICompatProvider:
         error_hints: dict[int, str] | None = None,
         timeout: httpx.Timeout = DEFAULT_TIMEOUT,
         transport: httpx.AsyncBaseTransport | None = None,
+        prompt_caching: bool = False,
     ) -> None:
         # TS: fields come into existence by assigning to `self` (this); there are no field declarations.
         self.name = name
@@ -90,6 +92,8 @@ class OpenAICompatProvider:
         self.error_hints = error_hints or {}
         self.timeout = timeout
         self.transport = transport
+        # Mark cache breakpoints for models that need them (ADR-053); automatic caching happens either way.
+        self.prompt_caching = prompt_caching
 
     def build_request_body(self, model: str, context: Context) -> dict[str, Any]:
         """The JSON body for `/chat/completions`, with usage reported in the last chunk."""
@@ -115,6 +119,8 @@ class OpenAICompatProvider:
                 }
                 for t in context.tools
             ]
+        if self.prompt_caching and needs_breakpoints(model):
+            add_breakpoints(body["messages"], body.get("tools") or [])
         return body
 
     async def stream(self, model: str, context: Context) -> AsyncIterator[AssistantEvent]:
@@ -424,25 +430,45 @@ def image_part(image: ImageContent) -> dict[str, Any]:
 
 
 def parse_usage(raw: dict[str, Any], price: Price | None) -> Usage:
-    """The final chunk's `usage` as ours: tokens, a catalog estimate, then OpenRouter's billed cost if it sent one."""
+    """The final chunk's `usage` as ours: tokens, a catalog estimate, then OpenRouter's billed cost if it sent one.
+
+    `prompt_tokens` counts every prompt token; `prompt_tokens_details` says how many of them were read from the
+    prompt cache and written to it (ADR-053), so both stay inside `input` rather than being subtracted as pi does.
+    """
+    details = raw.get("prompt_tokens_details") or {}
     usage = Usage(
         input=raw.get("prompt_tokens") or 0,  # TS: `or` acts like `||`, not `??`
         output=raw.get("completion_tokens") or 0,
         total=raw.get("total_tokens") or 0,
         reasoning=(raw.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0,
+        # DeepSeek's own API names reads `prompt_cache_hit_tokens`; OpenRouter normalizes, but a direct endpoint won't.
+        cache_read=details.get("cached_tokens") or raw.get("prompt_cache_hit_tokens") or 0,
+        cache_write=details.get("cache_write_tokens") or 0,
     )
     if price:
         usage.cost = estimate_cost(usage, price)
     if billed := billed_cost(raw):
-        usage.cost = billed
+        # The bill already has the cache discount in it; the saving still comes from the catalog's prices.
+        usage.cost = billed.model_copy(update={"cache_saved": usage.cost.cache_saved})
     return usage
 
 
 def estimate_cost(usage: Usage, price: Price) -> Cost:
-    """Tokens times the list price (pi's `calculateCost`); cached tokens aren't split out until step 36."""
-    input_cost = usage.input * price.input / 1_000_000
+    """Tokens times the list price (pi's `calculateCost`), cached tokens at the catalog's cache prices."""
+    read_price = price.input if price.cache_read is None else price.cache_read
+    write_price = price.input if price.cache_write is None else price.cache_write
+    # A provider can report more cached tokens than prompt tokens only by a bug; never price a negative.
+    fresh = max(0, usage.input - usage.cache_read - usage.cache_write)
+    paid_for_cache = (usage.cache_read * read_price + usage.cache_write * write_price) / 1_000_000
+    input_cost = fresh * price.input / 1_000_000 + paid_for_cache
     output_cost = usage.output * price.output / 1_000_000
-    return Cost(input=input_cost, output=output_cost, total=input_cost + output_cost)
+    full_price = (usage.cache_read + usage.cache_write) * price.input / 1_000_000
+    return Cost(
+        input=input_cost,
+        output=output_cost,
+        total=input_cost + output_cost,
+        cache_saved=full_price - paid_for_cache,
+    )
 
 
 # TS: `TypeIs[float]` is a type guard, like `(value: unknown): value is number`.

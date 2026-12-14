@@ -208,7 +208,9 @@ class McpManager:
         if not session.servers:
             return []
 
-        conns = list(session.servers.values())
+        # In the configs' order, not the order this process first met them: every worker then lists the same tools
+        # in the same order, which a provider's prompt cache over the tool list needs (ADR-053).
+        conns = [session.servers[config.id] for config in configs]
         listing = [asyncio.create_task(self._list(conn)) for conn in conns]
         done, slow = await asyncio.wait(listing, timeout=self.wait_timeout)
         for task in slow:

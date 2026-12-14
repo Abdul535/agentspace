@@ -36,6 +36,10 @@ class Price(BaseModel):
 
     input: float
     output: float
+    cache_read: float | None = None
+    """Per million prompt tokens read from the prompt cache (ADR-053); None when the catalog lists no cache price."""
+    cache_write: float | None = None
+    """Per million prompt tokens written to the prompt cache; None when writes cost the input price."""
 
 
 class Context(BaseModel):

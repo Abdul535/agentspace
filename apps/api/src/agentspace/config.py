@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     1 turns auto-retry off."""
     max_output_tokens: int = 8192
     """Per model reply. Sent as `max_tokens`; raise it for long file writes."""
+    prompt_caching: bool = True
+    """Mark cache breakpoints for models that cache only where told, such as Claude (ADR-053). Off still counts
+    the tokens models like GPT and DeepSeek cache by themselves; that caching can't be turned off from here."""
     compaction_enabled: bool = True
     """Summarize the older part of a session when its context nears the model's window (ADR-009)."""
     compaction_reserve_tokens: int = 16384

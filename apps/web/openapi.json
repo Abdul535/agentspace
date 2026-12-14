@@ -2662,7 +2662,10 @@
               "output": 0,
               "total": 0,
               "reasoning": 0,
+              "cache_read": 0,
+              "cache_write": 0,
               "cost": {
+                "cache_saved": 0.0,
                 "from_provider": false,
                 "input": 0.0,
                 "output": 0.0,
@@ -2983,6 +2986,11 @@
             "type": "boolean",
             "title": "From Provider",
             "default": false
+          },
+          "cache_saved": {
+            "type": "number",
+            "title": "Cache Saved",
+            "default": 0
           }
         },
         "type": "object",
@@ -3937,6 +3945,28 @@
               }
             ],
             "title": "Output Price"
+          },
+          "cache_read_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Price"
+          },
+          "cache_write_price": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Price"
           },
           "reasoning": {
             "type": "boolean",
@@ -5714,13 +5744,24 @@
             "title": "Reasoning",
             "default": 0
           },
+          "cache_read": {
+            "type": "integer",
+            "title": "Cache Read",
+            "default": 0
+          },
+          "cache_write": {
+            "type": "integer",
+            "title": "Cache Write",
+            "default": 0
+          },
           "cost": {
             "$ref": "#/components/schemas/Cost",
             "default": {
               "input": 0.0,
               "output": 0.0,
               "total": 0.0,
-              "from_provider": false
+              "from_provider": false,
+              "cache_saved": 0.0
             }
           }
         },

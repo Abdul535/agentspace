@@ -883,7 +883,10 @@ export interface components {
              *       "output": 0,
              *       "total": 0,
              *       "reasoning": 0,
+             *       "cache_read": 0,
+             *       "cache_write": 0,
              *       "cost": {
+             *         "cache_saved": 0,
              *         "from_provider": false,
              *         "input": 0,
              *         "output": 0,
@@ -1065,6 +1068,11 @@ export interface components {
              * @default false
              */
             from_provider: boolean;
+            /**
+             * Cache Saved
+             * @default 0
+             */
+            cache_saved: number;
         };
         /**
          * Cron
@@ -1461,6 +1469,10 @@ export interface components {
             input_price: number | null;
             /** Output Price */
             output_price: number | null;
+            /** Cache Read Price */
+            cache_read_price?: number | null;
+            /** Cache Write Price */
+            cache_write_price?: number | null;
             /**
              * Reasoning
              * @default false
@@ -2271,11 +2283,22 @@ export interface components {
              */
             reasoning: number;
             /**
+             * Cache Read
+             * @default 0
+             */
+            cache_read: number;
+            /**
+             * Cache Write
+             * @default 0
+             */
+            cache_write: number;
+            /**
              * @default {
              *       "input": 0,
              *       "output": 0,
              *       "total": 0,
-             *       "from_provider": false
+             *       "from_provider": false,
+             *       "cache_saved": 0
              *     }
              */
             cost: components["schemas"]["Cost"];
