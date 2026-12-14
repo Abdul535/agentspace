@@ -75,12 +75,22 @@ ADR-003 stays as it is for steps 1–25.
     `context_files` event lets the chat say what the agent follows.
 
 ### Phase 7 — Reliability and cost
-30. [ ] **Auto-retry.** Retry a reply that failed for a passing reason (rate
+30. [x] **Auto-retry.** Retry a reply that failed for a passing reason (rate
     limit, 5xx, dropped connection) with backoff and a cap, and stream
     `auto_retry_start` / `auto_retry_end` so the UI shows "retrying in 4 s".
     Overflow stays with compaction (ADR-009); other errors stay final.
     *pi:* `retry` settings, `isRetryableAssistantError`, `agent-session.ts`.
     *opencode:* `model-retry.ts`.
+    Built as follows (ADR-049): the OpenAI-compatible adapter marks each
+    `ErrorEvent` `retryable` (408/409/425/429/5xx, a dropped connection, but not
+    a quota 429, a 4xx or a read timeout) and reads `Retry-After`.
+    `agent/retry.py`'s `RetryPolicy` (4 tries, 2 s doubling with jitter, 30 s
+    per wait, 90 s in all) decides the wait; `ask_model` in the loop saves each
+    failed try as a `retried` message (cost kept, never sent to the model),
+    streams `auto_retry_start` / `auto_retry_end` and sleeps. Stop cancels the
+    wait. The run snapshot carries the pending retry, and the chat shows
+    "Retrying in N s (try 2 of 4)", a line per discarded try and a final error
+    with a next step. `AGENTSPACE_AUTO_RETRY_MAX_ATTEMPTS=1` turns it off.
 31. [ ] **Provider failover.** When retries on one provider run out, try the
     same request on a backup model or provider from a list. Needs step 20 for a
     second provider. *pi:* `model-resolver.ts`. *opencode:* `model-retry.ts`.

@@ -24,6 +24,7 @@ import copy
 import dataclasses
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -32,6 +33,8 @@ from agentspace.agent.events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    AutoRetryEndEvent,
+    AutoRetryStartEvent,
     EndReason,
     MessageEndEvent,
     MessageStartEvent,
@@ -52,6 +55,7 @@ from agentspace.agent.hooks import (
     TurnDecision,
 )
 from agentspace.agent.messages import AgentMessage, convert_to_llm
+from agentspace.agent.retry import RetryPolicy
 from agentspace.agent.tool import Tool, ToolContext, ToolError, ToolResult
 from agentspace.ai.messages import (
     AssistantMessage,
@@ -214,9 +218,6 @@ async def run_loop(
             await emit(MessageEndEvent(message=message))
         pending = []
 
-        # Stream the model's reply, forwarding thinking, text and tool-call pieces as they arrive.
-        assistant: AssistantMessage | None = None
-        await emit(MessageStartEvent(message=AssistantMessage(provider=provider.name, model=model)))
         # The model gets the transcript converted: the app's own messages are dropped or rewritten here.
         llm_messages = config.convert_to_llm(list(messages))
         # Asked every turn: a tool loaded by `tool_search` last turn is offered from this call on (ADR-048).
@@ -229,23 +230,8 @@ async def run_loop(
             thinking_level=thinking_level,
             price=price,
         )
-        # TS: for await (const event of provider.stream(...)), then a switch on the event's class.
-        async for event in provider.stream(model, context):
-            match event:
-                case ThinkingDeltaEvent() | TextDeltaEvent() | ToolCallEndEvent():
-                    await emit(MessageUpdateEvent(event=event))
-                case DoneEvent() | ErrorEvent():
-                    assistant = event.message
-        # A well-behaved provider always ends with Done or Error; guard against one that doesn't.
-        if assistant is None:
-            assistant = AssistantMessage(
-                provider=provider.name,
-                model=model,
-                stop_reason="error",
-                error_message="The provider stream ended without a final message.",
-            )
-        add(assistant)
-        await emit(MessageEndEvent(message=assistant))
+        # Failed tries that pass on their own are tried again here, each saved as it ends (ADR-049).
+        assistant = await ask_model(provider, model, context, config.retry, add, emit)
 
         if assistant.stop_reason in ("error", "aborted"):
             # The hook still sees the turn, but can't keep a failed run going (pi does the same).
@@ -283,6 +269,76 @@ async def run_loop(
         break
 
     await emit(AgentEndEvent(reason=reason, new_messages=new_messages))
+
+
+async def ask_model(
+    provider: Provider,
+    model: str,
+    context: Context,
+    retry: RetryPolicy | None,
+    add: Callable[[AgentMessage], None],
+    emit: Emit,
+) -> AssistantMessage:
+    """Get one reply, trying again after a passing failure while `retry` allows; returns the last try.
+
+    Every try is reported and `add`ed as its own assistant message: a failed one that is tried again is
+    marked `retried` and stays in the transcript (its cost counts, ADR-019), but is never sent to the model.
+    """
+    attempt, waited = 1, 0.0
+    while True:  # TS: for (;;); each pass is one try
+        assistant, error = await stream_reply(provider, model, context, emit)
+        wait = retry.delay(error, attempt=attempt, waited=waited) if retry and error else None
+        if wait is None:
+            if retry and error and (note := retry.final_note(error, attempt=attempt)):
+                assistant.error_message = f"{assistant.error_message} ({note})"
+            add(assistant)
+            await emit(MessageEndEvent(message=assistant))
+            if attempt > 1:
+                await emit(
+                    AutoRetryEndEvent(success=error is None, attempt=attempt, final_error=assistant.error_message)
+                )
+            return assistant
+        assert retry is not None  # a wait comes only from a policy; narrows the type
+        assistant.retried = True
+        add(assistant)
+        await emit(MessageEndEvent(message=assistant))
+        attempt += 1
+        retry_at = datetime.now(UTC) + timedelta(seconds=wait)
+        start = AutoRetryStartEvent(
+            attempt=attempt,
+            max_attempts=retry.max_attempts,
+            delay_seconds=wait,
+            retry_at=retry_at,
+            error_message=assistant.error_message or "The model request failed.",
+        )
+        await emit(start)
+        # Cancelling the run (Stop) cancels this wait at once.
+        await retry.sleep(wait)
+        waited += wait
+
+
+async def stream_reply(
+    provider: Provider, model: str, context: Context, emit: Emit
+) -> tuple[AssistantMessage, ErrorEvent | None]:
+    """Stream one try of the reply, forwarding its pieces as they arrive; returns it, and how it failed if it did."""
+    await emit(MessageStartEvent(message=AssistantMessage(provider=provider.name, model=model)))
+    # TS: for await (const event of provider.stream(...)), then a switch on the event's class.
+    async for event in provider.stream(model, context):
+        match event:
+            case ThinkingDeltaEvent() | TextDeltaEvent() | ToolCallEndEvent():
+                await emit(MessageUpdateEvent(event=event))
+            case DoneEvent():
+                return event.message, None
+            case ErrorEvent():
+                return event.message, event
+    # A well-behaved provider always ends with Done or Error; guard against one that doesn't.
+    message = AssistantMessage(
+        provider=provider.name,
+        model=model,
+        stop_reason="error",
+        error_message="The provider stream ended without a final message.",
+    )
+    return message, ErrorEvent(message=message)
 
 
 # TS: types are hoisted, but Python evaluates signature annotations at def time, so this sits above its first use.

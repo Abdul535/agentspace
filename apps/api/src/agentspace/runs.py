@@ -39,6 +39,8 @@ from agentspace.agent.events import (
     AgentEndEvent,
     AgentEvent,
     AgentStartEvent,
+    AutoRetryEndEvent,
+    AutoRetryStartEvent,
     EndReason,
     MessageEndEvent,
     MessageStartEvent,
@@ -91,6 +93,8 @@ class RunSnapshot(BaseModel):
     """The run waits for a free worker (ADR-037); its `agent_start` ends the wait."""
     approval: ToolApprovalRequestEvent | None = None
     """The tool call waiting for the user to allow or deny it (ADR-039), if any."""
+    retry: AutoRetryStartEvent | None = None
+    """The failed reply being tried again (ADR-049), until that call answers or fails for good."""
 
 
 # The loop with everything bound except `emit`, which the manager supplies.
@@ -195,6 +199,8 @@ class ActiveRun:
     """Where the user's answers go (ADR-039); set by the run recipe once it knows the run's tools."""
     approval: ToolApprovalRequestEvent | None = None
     """The question open now, as a snapshot shows it."""
+    retry: AutoRetryStartEvent | None = None
+    """The retry under way now (ADR-049), as a snapshot shows it."""
 
     @property
     def ended(self) -> bool:
@@ -230,6 +236,7 @@ class ActiveRun:
             pending_tools=list(self.pending_tools),
             queued=self.queued,
             approval=self.approval,
+            retry=self.retry,
         )
 
     def track(self, event: AgentEvent) -> None:
@@ -267,12 +274,18 @@ class ActiveRun:
                 self.approval = request
             case ToolApprovalEndEvent(tool_call_id=call_id) if self.approval and self.approval.tool_call_id == call_id:
                 self.approval = None
+            case AutoRetryStartEvent() as start:
+                self.retry = start
+            case AutoRetryEndEvent():
+                self.retry = None
             case RunQueuedEvent():
                 self.queued = True
             case AgentStartEvent():
                 self.queued = False
             case AgentEndEvent(reason=reason):
                 self.reason = reason
+                # Stop during a retry's wait sends no `auto_retry_end`; the run's end closes it.
+                self.retry = None
 
 
 # The filter for runs a worker drives.

@@ -234,3 +234,93 @@ async def test_error_hint_tells_the_user_what_to_fix() -> None:
     )
     events = await collect(hinted)
     assert events[-1].message.error_message == "Out of credits. (HTTP 402: Insufficient credits)"
+
+
+# Auto-retry (ADR-049): the adapter says whether a failure is passing, from the status, headers and stream.
+
+
+async def failure_of(handler) -> ErrorEvent:
+    """The error event a request answered by `handler` ends with."""
+    last = (await collect(provider(handler)))[-1]
+    assert isinstance(last, ErrorEvent)
+    return last
+
+
+@pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504, 529])
+async def test_rate_limits_and_server_errors_are_retryable(status: int) -> None:
+    error = await failure_of(lambda request: httpx.Response(status, json={"error": {"message": "busy"}}))
+    assert error.retryable
+    assert error.retry_after is None
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 404, 413, 422])
+async def test_client_errors_are_final(status: int) -> None:
+    error = await failure_of(lambda request: httpx.Response(status, json={"error": {"message": "no"}}))
+    assert not error.retryable
+
+
+async def test_a_429_for_an_exhausted_quota_is_final() -> None:
+    body = {"error": {"message": "You exceeded your current quota", "code": "insufficient_quota"}}
+    error = await failure_of(lambda request: httpx.Response(429, json=body))
+    assert not error.retryable
+
+
+async def test_retry_after_in_seconds_or_as_a_date_is_read() -> None:
+    error = await failure_of(lambda request: httpx.Response(429, headers={"Retry-After": "7"}))
+    assert error.retry_after == 7
+    error = await failure_of(lambda request: httpx.Response(503, headers={"retry-after-ms": "1500"}))
+    assert error.retry_after == 1.5
+    error = await failure_of(
+        lambda request: httpx.Response(503, headers={"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"})
+    )
+    assert error.retry_after == 0  # a date in the past: no extra wait
+    error = await failure_of(lambda request: httpx.Response(503, headers={"Retry-After": "soon"}))
+    assert error.retry_after is None
+
+
+async def test_a_connection_that_fails_is_retryable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    assert (await failure_of(handler)).retryable
+
+
+class DropAfter(httpx.AsyncByteStream):
+    """A response body that sends some bytes, then the connection drops."""
+
+    def __init__(self, first: bytes) -> None:
+        self.first = first
+
+    async def __aiter__(self):
+        yield self.first
+        raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+
+async def test_a_stream_dropped_after_partial_text_is_retryable_and_keeps_the_text() -> None:
+    body = DropAfter(sse({"choices": [{"delta": {"content": "Half an ans"}}]}))
+    error = await failure_of(lambda request: httpx.Response(200, stream=body))
+    assert error.retryable
+    assert error.message.text() == "Half an ans"
+
+
+async def test_a_read_timeout_is_final() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    assert not (await failure_of(handler)).retryable
+
+
+async def test_an_upstream_error_inside_the_stream_is_retryable_by_its_code() -> None:
+    upstream = sse(
+        {"choices": [{"delta": {"content": "x"}}]}, {"error": {"code": 502, "message": "Provider returned error"}}
+    )
+    assert (await failure_of(lambda request: httpx.Response(200, content=upstream))).retryable
+    refused = sse({"error": {"code": 400, "message": "bad request"}})
+    assert not (await failure_of(lambda request: httpx.Response(200, content=refused))).retryable
+
+
+async def test_finish_reason_error_is_retryable_but_content_filter_is_not() -> None:
+    failed = sse({"choices": [{"delta": {"content": "x"}, "finish_reason": "error"}]}, "[DONE]")
+    assert (await failure_of(lambda request: httpx.Response(200, content=failed))).retryable
+    filtered = sse({"choices": [{"delta": {}, "finish_reason": "content_filter"}]}, "[DONE]")
+    assert not (await failure_of(lambda request: httpx.Response(200, content=filtered))).retryable

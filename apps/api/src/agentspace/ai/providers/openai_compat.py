@@ -5,7 +5,10 @@ no vendor SDK. Modeled on pi's `packages/ai/src/api/openai-completions.ts`.
 """
 
 import json
+import re
+import time
 from collections.abc import AsyncIterator
+from email.utils import parsedate_to_datetime
 from typing import Any, TypeIs
 
 import httpx
@@ -54,6 +57,13 @@ FINISH_REASONS: dict[str, StopReason] = {
 # llama.cpp and DeepSeek send `reasoning_content`. Only the first one present is read, since some
 # endpoints send the same text in two of them (pi's `reasoningFields`).
 REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
+
+# HTTP statuses that mean "try again later" (ADR-049): timeout, conflict, too early, rate limit, and server
+# errors, Cloudflare's 520-524 and Anthropic's 529 (overloaded) included. Any other 4xx is the request's fault.
+RETRYABLE_STATUSES = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
+
+# A 429 that is really the user's account (quota or billing used up): waiting won't help, so it's final.
+ACCOUNT_LIMIT = re.compile(r"insufficient_quota|quota|billing|out of credits", re.IGNORECASE)
 
 
 class OpenAICompatProvider:
@@ -136,11 +146,14 @@ class OpenAICompatProvider:
                     "POST", f"{self.base_url}/chat/completions", json=body, headers=headers
                 ) as response:
                     if response.status_code >= 400:
+                        status = response.status_code
                         detail = (await response.aread()).decode(errors="replace")
-                        message = f"HTTP {response.status_code}: {error_detail(detail)}"
-                        if hint := self.error_hints.get(response.status_code):
+                        message = f"HTTP {status}: {error_detail(detail)}"
+                        if hint := self.error_hints.get(status):
                             message = f"{hint} ({message})"
-                        raise ProviderError(message)
+                        raise ProviderError(
+                            message, retryable=is_retryable(status, detail), retry_after=retry_after(response.headers)
+                        )
                     # TS: for await (const data of sseData(response))
                     async for data in sse_data(response):
                         if data == "[DONE]":
@@ -148,7 +161,11 @@ class OpenAICompatProvider:
                         chunk = json.loads(data)  # TS: JSON.parse
                         # Some providers report a failure inside an otherwise successful stream.
                         if error := chunk.get("error"):  # TS: const error = chunk.error; if (error) {...}
-                            raise ProviderError(error.get("message") or json.dumps(error))
+                            # OpenRouter relays an upstream failure here with its HTTP status as `code`.
+                            code = error.get("code")
+                            reason = error.get("message") or json.dumps(error)
+                            retryable = isinstance(code, int) and is_retryable(code, reason)
+                            raise ProviderError(reason, retryable=retryable)
                         if usage := chunk.get("usage"):
                             output.usage = parse_usage(usage, context.price)
                         for choice in chunk.get("choices") or []:
@@ -183,7 +200,19 @@ class OpenAICompatProvider:
                 output.content.append(TextContent(text=text))
             output.stop_reason = "error"
             output.error_message = str(exc) or type(exc).__name__
-            yield ErrorEvent(message=output)
+            # TS: `match` with class patterns, like a switch on `instanceof`; the first case that fits wins.
+            match exc:
+                case ProviderError():
+                    retryable, wait = exc.retryable, exc.retry_after
+                # No byte for the whole read timeout: that try already waited minutes, so it's final (ADR-049).
+                case httpx.ReadTimeout():
+                    retryable, wait = False, None
+                # Couldn't connect, or the connection dropped mid-reply: a passing network failure.
+                case httpx.TransportError():
+                    retryable, wait = True, None
+                case _:
+                    retryable, wait = False, None
+            yield ErrorEvent(message=output, retryable=retryable, retry_after=wait)
             return
 
         # Thinking first, then the answer, then tool calls: the order the model produced them.
@@ -199,7 +228,8 @@ class OpenAICompatProvider:
         if finish_reason in ("error", "content_filter"):
             output.stop_reason = "error"
             output.error_message = f"Provider finished with '{finish_reason}'."
-            yield ErrorEvent(message=output)
+            # `error` is the upstream failing mid-reply, which passes; a content filter refuses again.
+            yield ErrorEvent(message=output, retryable=finish_reason == "error")
             return
         output.stop_reason = FINISH_REASONS.get(finish_reason or "stop", "stop")
         # Some providers say `stop` even when the reply calls tools.
@@ -211,6 +241,39 @@ class OpenAICompatProvider:
 # TS: class ProviderError extends Error {}
 class ProviderError(Exception):
     """The provider answered with an error; the message becomes the reply's `error_message`."""
+
+    def __init__(self, message: str, *, retryable: bool = False, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+
+def is_retryable(status: int, detail: str) -> bool:
+    """Whether a failure with this HTTP status may work if tried again later (ADR-049)."""
+    if status == 429 and ACCOUNT_LIMIT.search(detail):
+        return False
+    return status in RETRYABLE_STATUSES
+
+
+def retry_after(headers: httpx.Headers) -> float | None:
+    """How long the provider asked us to wait, in seconds: `retry-after-ms`, or `Retry-After` as seconds or a date."""
+    # TS: try/except here is try/catch; a malformed header means "it didn't say", not a failure.
+    if ms := headers.get("retry-after-ms"):
+        try:
+            return max(0.0, float(ms) / 1000)
+        except ValueError:
+            pass
+    value = headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError):
+        return None
 
 
 # TS: `async def` + `yield` is an async generator, like `async function* sseData(response)`.

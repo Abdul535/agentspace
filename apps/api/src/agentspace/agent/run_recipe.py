@@ -32,6 +32,7 @@ from agentspace.agent.hooks import BeforeToolCallContext, BeforeToolCallResult, 
 from agentspace.agent.loop import Emit, run_loop
 from agentspace.agent.messages import AgentMessage, convert_to_llm
 from agentspace.agent.prompt import build_system_prompt
+from agentspace.agent.retry import RetryPolicy
 from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import Tool, ToolContext, ToolError
 from agentspace.agent.tool_search import ToolOffer
@@ -239,6 +240,8 @@ def run_recipe(
                 get_steering_messages=active.take_steering,
                 get_follow_up_messages=active.take_follow_ups,
                 convert_to_llm=to_llm,
+                # A rate limit, 5xx or dropped connection is tried again in the turn, with backoff (ADR-049).
+                retry=RetryPolicy(max_attempts=settings.auto_retry_max_attempts),
             ),
             emit=emit,
         )

@@ -35,6 +35,8 @@ export type RunSnapshot = Schemas["RunSnapshot"];
 // Tool approval (ADR-039): the question a run waits on, how it was settled, and the user's choices.
 export type ApprovalRequest = Schemas["ToolApprovalRequestEvent"];
 export type ApprovalEnd = Schemas["ToolApprovalEndEvent"];
+/** A failed reply being tried again after a wait (ADR-049). */
+export type AutoRetry = Schemas["AutoRetryStartEvent"];
 /** What became of one of the workspace's AGENTS.md / CLAUDE.md files this run (ADR-041). */
 export type ContextFileNote = Schemas["ContextFileNote"];
 export type ApprovalDecision = Schemas["Answer"]["decision"];

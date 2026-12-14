@@ -15,6 +15,7 @@ from typing import Any, Literal
 from pydantic import BaseModel
 
 from agentspace.agent.messages import AgentMessage, convert_to_llm
+from agentspace.agent.retry import RetryPolicy
 from agentspace.agent.tool import ExecutionMode, Tool
 from agentspace.ai.messages import AssistantMessage, Message, ToolCall, ToolResultMessage, UserContent
 
@@ -123,3 +124,5 @@ class LoopConfig:
     convert_to_llm: ConvertToLlm = convert_to_llm
     """Turns the transcript into the messages the model gets, before every model call. Plain, not async;
     raising fails the run (ADR-008). The default drops the app's own messages."""
+    retry: RetryPolicy | None = None
+    """Tries a model call again after a passing failure (ADR-049); None ends the run on the first failure."""

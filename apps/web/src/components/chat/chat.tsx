@@ -11,6 +11,7 @@ import { ContextFilesNote } from "@/components/chat/context-files-note";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { RetryCue } from "@/components/chat/retry-cue";
 import { SessionCost } from "@/components/chat/session-cost";
 import { ThinkingPicker } from "@/components/chat/thinking-picker";
 import { TodoPanel } from "@/components/chat/todo-panel";
@@ -138,6 +139,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 pendingTools={run.pendingTools}
                 toolOutput={run.toolOutput}
                 approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
+                running={run.running}
               />
             )}
           </div>
@@ -177,6 +179,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </p>
           )}
           {run.running && <ContextFilesNote files={run.contextFiles} />}
+          {run.retry && <RetryCue retry={run.retry} />}
           {run.compacting && (
             <p role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />

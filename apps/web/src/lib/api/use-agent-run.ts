@@ -8,6 +8,7 @@ import {
   type ApprovalEnd,
   type ApprovalRequest,
   api,
+  type AutoRetry,
   type ContextFileNote,
   errorMessage,
   type Message,
@@ -58,6 +59,8 @@ type RunState = {
   approvalOutcomes: Map<string, ApprovalEnd>;
   /** The stream dropped mid-run and is being reopened after the last event seen (ADR-028). */
   reconnecting: boolean;
+  /** The reply failed for a passing reason and is being tried again (ADR-049); null when it isn't. */
+  retry: AutoRetry | null;
   error: string | null;
 };
 
@@ -76,6 +79,7 @@ const idle: RunState = {
   approval: null,
   approvalOutcomes: new Map(),
   reconnecting: false,
+  retry: null,
   error: null,
 };
 
@@ -117,6 +121,7 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         pendingTools: new Set(event.pending_tools),
         waitingForWorker: event.queued ?? false,
         approval: event.approval ?? null,
+        retry: event.retry ?? null,
       };
     }
     case "message_start":
@@ -161,6 +166,13 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
     }
     case "agent_start":
       return { ...s, waitingForWorker: false };
+    case "auto_retry_start":
+      return { ...s, retry: event };
+    case "auto_retry_end":
+      return { ...s, retry: null };
+    // Stop during a retry's wait sends no `auto_retry_end`: the run's end closes the cue.
+    case "agent_end":
+      return { ...s, retry: null };
     default:
       return s;
   }

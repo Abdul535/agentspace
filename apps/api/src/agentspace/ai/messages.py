@@ -139,6 +139,8 @@ class AssistantMessage(BaseModel):
     usage: Usage = Usage()
     stop_reason: StopReason = "stop"
     error_message: str | None = None  # TS: errorMessage: string | null = null
+    retried: bool = False
+    """This failed try was tried again (ADR-049): its partial reply was discarded and the next message replaces it."""
     timestamp: int = Field(default_factory=now_ms)
 
     # TS: `self` is `this`, written out as the first parameter of every method.

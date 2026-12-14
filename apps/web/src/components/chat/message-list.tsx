@@ -1,7 +1,7 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, BookOpen, Brain, ChevronRight } from "lucide-react";
+import { AlertCircle, BookOpen, Brain, ChevronRight, RotateCw } from "lucide-react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
@@ -40,6 +40,7 @@ export function MessageList({
   pendingTools,
   toolOutput,
   approvals,
+  running,
 }: {
   messages: Message[];
   draft: string | null;
@@ -47,6 +48,8 @@ export function MessageList({
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
   approvals: Approvals;
+  /** A run is going, so a discarded try at the end is waiting for its retry rather than stopped. */
+  running: boolean;
 }) {
   const results = new Map<string, ToolResultMessage>();
   for (const message of messages) {
@@ -66,10 +69,19 @@ export function MessageList({
           );
         }
         if (message.role === "assistant") {
+          if (message.retried) {
+            // Last, with no run going: Stop (or a server restart) came during the wait, before the retry.
+            const stopped = !running && index === messages.length - 1;
+            return (
+              <DiscardedTry key={index} message={message} try={tryNumber(messages, index)} stopped={stopped} />
+            );
+          }
+          const previous = messages[index - 1];
           return (
             <AssistantReply
               key={index}
               message={message}
+              afterRetries={previous?.role === "assistant" && previous.retried === true}
               results={results}
               pendingTools={pendingTools}
               toolOutput={toolOutput}
@@ -174,14 +186,61 @@ function Thinking({ text, streaming = false }: { text: string; streaming?: boole
   );
 }
 
+// Which try of its reply a discarded one was: 1 plus the discarded tries just before it.
+function tryNumber(messages: Message[], index: number): number {
+  let number = 1;
+  for (let i = index - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "assistant" || !message.retried) break;
+    number += 1;
+  }
+  return number;
+}
+
+// A try that failed for a passing reason and was tried again (ADR-049): folded away, its partial text kept to read
+// but marked as never sent, so it's clear the answer below replaces it.
+function DiscardedTry({ message, try: number, stopped }: { message: AssistantMessage; try: number; stopped: boolean }) {
+  const partial = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("");
+  const line = "flex items-center gap-1.5 self-start text-left text-xs text-pretty text-muted-foreground";
+  const label = (
+    <>
+      <RotateCw className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
+      <span>
+        Try {number} failed{stopped ? "" : " and was retried"}
+        {partial && ", its partial reply discarded"}: {message.error_message ?? "the model request failed"}
+        {stopped && ". Stopped before the next try."}
+      </span>
+    </>
+  );
+  // Nothing streamed before it failed: just the line, no fold to open.
+  if (!partial) return <p className={line}>{label}</p>;
+  return (
+    <Collapsible className="flex flex-col gap-2">
+      <CollapsibleTrigger className={`group ${line} transition-colors duration-150 hover:text-foreground`}>
+        {label}
+        <ChevronRight className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-90" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="border-l-2 pl-3 text-sm text-pretty whitespace-pre-wrap text-muted-foreground">
+        <span className="mb-1 block font-mono text-[10.5px] tracking-[0.06em] uppercase">
+          Discarded · not sent to the model
+        </span>
+        {partial}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function AssistantReply({
   message,
+  afterRetries,
   results,
   pendingTools,
   toolOutput,
   approvals,
 }: {
   message: AssistantMessage;
+  /** The tries just before this one failed and were retried, so a failure here means retrying ran out. */
+  afterRetries: boolean;
   results: Map<string, ToolResultMessage>;
   pendingTools: Set<string>;
   toolOutput: Map<string, string>;
@@ -192,7 +251,18 @@ function AssistantReply({
       <Alert variant="destructive">
         <AlertCircle />
         <AlertTitle>{message.stop_reason === "aborted" ? "Stopped" : "The model request failed"}</AlertTitle>
-        {message.error_message && <AlertDescription>{message.error_message}</AlertDescription>}
+        {/* One description: the Alert's grid places only its title and one description beside the icon. */}
+        {(message.error_message || afterRetries) && (
+          <AlertDescription>
+            {message.error_message && <p>{message.error_message}</p>}
+            {message.stop_reason === "error" && afterRetries && (
+              <p>
+                The provider kept failing for a passing reason (busy, rate limited or a dropped connection). Wait a
+                minute, then press Continue below to try again, or switch to another model.
+              </p>
+            )}
+          </AlertDescription>
+        )}
       </Alert>
     );
   }
