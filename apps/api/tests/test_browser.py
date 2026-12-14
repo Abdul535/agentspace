@@ -317,7 +317,8 @@ SITE = """<!doctype html><title>Form</title>
 <h1>Sign up</h1><p>Fill in your name.</p>
 <label>Name <input id="name"></label>
 <button onclick="document.getElementById('out').textContent = 'Hello, ' + document.getElementById('name').value">
-Send</button><p id="out"></p><a href="/two">Next page</a>"""
+Send</button><p id="out"></p><a href="/two">Next page</a>
+<a href="/two" target="_blank">Help</a>"""
 
 
 @pytest.fixture(scope="module")
@@ -355,6 +356,7 @@ async def test_the_real_driver_reads_types_clicks_follows_and_screenshots(site: 
         opened = text(await call(t, workspace, action="open", url=site))
         assert 'heading "Sign up" [level 1]' in opened and 'text "Fill in your name."' in opened
         assert 'textbox "Name" [ref=e1] empty' in opened and 'button "Send" [ref=e2]' in opened
+        assert "new tab" not in opened  # the browser's own first tab isn't news to the model
         typed = text(await call(t, workspace, action="type", ref="e1", text="Ada"))
         assert 'textbox "Name" [ref=e1] value="Ada"' in typed
         clicked = text(await call(t, workspace, action="click", ref="e2"))
@@ -367,6 +369,9 @@ async def test_the_real_driver_reads_types_clicks_follows_and_screenshots(site: 
         assert isinstance(shot.content[1], ImageContent) and "Screenshot of Two" in text(shot)
         back = await call(t, workspace, action="back")
         assert back.details is not None and back.details["title"] == "Form"
+        popped = await call(t, workspace, action="click", ref="e4")
+        assert "A new tab opened" in text(popped) and popped.details is not None
+        assert popped.details["url"] == f"{site}/two"
     finally:
         assert t.browser is not None
         await t.browser.close()
@@ -385,8 +390,10 @@ async def test_the_real_driver_reports_a_page_it_cant_reach_and_keeps_going(tmp_
     workspace = SandboxWorkspace(open_box, root=str(tmp_path), default_timeout=60)
     t = BrowserTool(SessionBrowser(python=sys.executable))
     try:
-        with pytest.raises(ToolError, match="(?i)err_connection_refused"):
+        with pytest.raises(ToolError) as failed:
             await call(t, workspace, action="open", url=f"http://127.0.0.1:{port}")
+        # The raw Chromium code, plus what it means here: the sandbox's network may block the site.
+        assert "ERR_CONNECTION_REFUSED" in str(failed.value) and "network may only allow" in str(failed.value)
         assert "Page:" in text(await call(t, workspace, action="snapshot"))  # the browser survived
     finally:
         assert t.browser is not None
@@ -412,6 +419,8 @@ async def test_a_real_daytona_sandbox_installs_the_browser_and_reads_a_local_pag
         )
         try:
             box = DaytonaBox(sandbox)
+            # As `sandboxes.ensure` does: a terminal can't start in a missing folder (Daytona blames the shell).
+            await box.run("mkdir -p /home/daytona/workspace", cwd="/", on_stdout=print, on_stderr=print)
 
             async def open_box() -> Box:
                 return box
@@ -422,8 +431,9 @@ async def test_a_real_daytona_sandbox_installs_the_browser_and_reads_a_local_pag
             await workspace.spawn("python3", ["-m", "http.server", "8765", "-d", "site"], env={}, name="site")
             t = tool(timeout=120)
             started = time.monotonic()
-            opened = text(await call(t, workspace, action="open", url="http://localhost:8765"))
-            print(f"first browser action, install included: {time.monotonic() - started:.0f} s")
+            updates: list[str] = []
+            opened = text(await call(t, workspace, updates, action="open", url="http://localhost:8765"))
+            print(f"first browser action, install included: {time.monotonic() - started:.0f} s; cues: {updates}")
             assert 'heading "Hi" [level 1]' in opened
         finally:
             await client.delete(sandbox)

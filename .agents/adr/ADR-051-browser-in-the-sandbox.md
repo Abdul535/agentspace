@@ -51,9 +51,10 @@ refs (`e5`) from a snapshot that every action returns. With no sandbox, every ca
   only, about a minute)…".
 - The install lands in the sandbox's home, which survives stop and archive (ADR-035), so it happens
   once per sandbox.
-- **Not measured on Daytona yet** (no key on the build machine): the real smoke test prints the time.
-  Moving the install into a sandbox snapshot, as CompanyOS does, is the upgrade once that time is known
-  and it hurts. That is one `snapshot=` on create, and the driver doesn't change.
+- **Measured on Daytona (2026-12-14): 25–26 s** for the first action, install included (the smoke test,
+  twice), and about as long in a real session. PyPI and Playwright's CDN are reachable on Tier 1–2.
+  Moving the install into a sandbox snapshot, as CompanyOS does, is the upgrade if that ever hurts. That
+  is one `snapshot=` on create, and the driver doesn't change.
 
 ### 3. One browser per session, and its lifetime
 - `Browsers` (in `Services`) holds one `SessionBrowser` per session id in this process. Nothing starts
@@ -103,6 +104,11 @@ refs (`e5`) from a snapshot that every action returns. With no sandbox, every ca
 - The same network fetches the install (PyPI, and Playwright's CDN for Chromium). If the tier blocks
   the CDN, the install fails, and the error says the network may be the reason. A snapshot with the
   browser baked in (§2) is then the fix.
+- A page the sandbox can't reach fails `open` with Chromium's code plus a plain reason ("its network may
+  only allow some sites; a page served inside the sandbox always works"), so neither the model nor the
+  user is left guessing. Seen for real: `example.com` gives `ERR_CONNECTION_RESET` on Tier 1–2.
+- A server the agent starts for the browser to test has to outlive the `bash` call: the tool kills its
+  command's process group when it ends (ADR-036), so `cmd &` dies with it; `setsid nohup cmd &` stays.
 
 ### 7. Approval (ADR-039)
 - **`browser` asks before each call** ("always allow" for the session, as `bash` does). Typing into a

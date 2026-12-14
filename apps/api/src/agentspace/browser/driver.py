@@ -23,6 +23,7 @@ NAV_TIMEOUT_MS = 30_000
 ACTION_TIMEOUT_MS = 10_000
 # After an action, how long to wait for the page to settle (a fetch, an SPA render); a busy page isn't an error.
 SETTLE_MS = 2_000
+POPUP_WAIT_MS = 300
 VIEWPORT = {"width": 1280, "height": 800}
 SCREENSHOT_QUALITY = 75
 MAX_SNAPSHOT_CHARS = 20_000
@@ -172,6 +173,8 @@ class Driver:
         self.context: Any = None
         self.page: Any = None
         self.notes: list[str] = []
+        self.opening = False
+        """True while the driver opens a tab itself."""
         """Things that happened between actions (a dialog dismissed, a tab opened), told with the next reply."""
 
     def launch(self) -> None:
@@ -182,12 +185,22 @@ class Driver:
         self.context.set_default_timeout(ACTION_TIMEOUT_MS)
         self.context.set_default_navigation_timeout(NAV_TIMEOUT_MS)
         self.context.on("page", self._on_page)
-        self.page = self.context.new_page()
-        self._watch(self.page)
+        self.page = self._new_page()
+
+    def _new_page(self) -> Any:
+        """A blank tab the driver opens itself, which `_on_page` doesn't report as news."""
+        self.opening = True
+        try:
+            page = self.context.new_page()
+        finally:
+            self.opening = False
+        return page
 
     def _on_page(self, page: Any) -> None:
-        """A link opened a new tab: act on it from now on, as a person would."""
+        """A tab opened: watch it; if the page opened it (a link, a popup), act on it from now on, as a person would."""
         self._watch(page)
+        if self.opening:
+            return
         self.page = page
         self.notes.append("A new tab opened; you are on it now.")
 
@@ -207,7 +220,7 @@ class Driver:
             self.notes.append("The browser had crashed and was started again on a blank page.")
         if self.page.is_closed():
             pages = [p for p in self.context.pages if not p.is_closed()]
-            self.page = pages[-1] if pages else self.context.new_page()
+            self.page = pages[-1] if pages else self._new_page()
         return self.page
 
     def handle(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -238,7 +251,17 @@ class Driver:
             url = str(request.get("url") or "")
             if not url.startswith(("http://", "https://")):
                 raise ActionError("bad_request", "Only http:// and https:// pages can be opened.")
-            response = page.goto(url, wait_until="domcontentloaded")
+            try:
+                response = page.goto(url, wait_until="domcontentloaded")
+            except self.errors.Error as exc:
+                if "net::ERR_" not in str(exc) or isinstance(exc, self.errors.TimeoutError):
+                    raise
+                # Tier 1-2 Daytona sandboxes block most public sites (ADR-051 §6): say so, not just the code.
+                raise ActionError(
+                    "unreachable",
+                    f"{first_line(exc)}\nThis session's sandbox couldn't reach the page: its network may only allow "
+                    "some sites. A page served inside the sandbox (http://localhost:<port>) always works.",
+                ) from exc
             self._settle(page)
             status = f"The page answered HTTP {response.status}.\n" if response and response.status >= 400 else ""
             return status + self.snapshot(page)
@@ -250,6 +273,8 @@ class Driver:
             target = self._element(page, str(request.get("ref") or ""))
             if action == "click":
                 target.click()
+                # A link with target=_blank or a window.open() makes its tab a moment later; let it arrive.
+                page.wait_for_timeout(POPUP_WAIT_MS)
             elif action == "type":
                 target.fill(str(request.get("text") or ""))
                 if request.get("submit"):
