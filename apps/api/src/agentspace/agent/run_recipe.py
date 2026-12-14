@@ -45,6 +45,7 @@ from agentspace.mcp.manager import McpManager, ServerConfig
 from agentspace.runs import ActiveRun, LoopFn
 from agentspace.session.models import RunKind, SessionRow
 from agentspace.tools import allows_mcp, build_tools
+from agentspace.tools.subagent import SUBAGENT, Delegate, SubagentTool
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import SandboxWorkspace
@@ -102,6 +103,7 @@ def run_recipe(
     sandboxes: Sandboxes | None = None,
     allow_tool: AllowTool | None = None,
     search_key: str | None = None,
+    delegate: Delegate | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -111,6 +113,8 @@ def run_recipe(
     With the `daytona` backend its tools work in the session's sandbox from `sandboxes` (ADR-035).
     Risky tools ask the user first (ADR-039); `allow_tool` saves an "always allow" on the session
     (none: it lasts for this run only). `search_key` is the user's Tavily key for `web_search` (ADR-045).
+    `delegate` runs a child for the `subagent` tool (ADR-052); none, or a child's run, leaves the tool out.
+    A child's run works in its parent's workspace, without MCP tools, with `subagent_max_turns`.
     """
     session = run.session
     active = run.active
@@ -148,7 +152,9 @@ def run_recipe(
     # sandbox after that, and a finished run's stream must not get more events.
     finished = False
 
-    box_name = sandbox_name(settings.sandbox_prefix, session.id)
+    # A subagent works in its parent's sandbox, on the same files (ADR-052).
+    box_name = sandbox_name(settings.sandbox_prefix, session.workspace_session_id)
+    child = session.parent_session_id is not None
 
     async def context_files_for(workspace: Workspace) -> list[ContextFile]:
         """The workspace's AGENTS.md and CLAUDE.md for this run's prompt (ADR-041)."""
@@ -177,7 +183,7 @@ def run_recipe(
         open_box = session_box(
             sandboxes,
             name=box_name,
-            labels={"agentspace.session": session.id, "agentspace.prefix": settings.sandbox_prefix},
+            labels={"agentspace.session": session.workspace_session_id, "agentspace.prefix": settings.sandbox_prefix},
             skills=skills,
             on_status=on_status,
         )
@@ -228,7 +234,7 @@ def run_recipe(
             # None: the API saved any new prompt when it queued the run (ADR-037), so it is in `history`.
             prompt=None,
             ctx=ToolContext(workspace=workspace),
-            max_turns=settings.max_turns,
+            max_turns=settings.subagent_max_turns if child else settings.max_turns,
             max_tokens=settings.max_output_tokens,
             thinking_level=session.thinking_level,
             # Prices each reply when OpenRouter doesn't bill it; an unknown model's replies cost $0.
@@ -288,6 +294,9 @@ def run_recipe(
         # In a sandbox, bash can't reach our server or its secrets, so it's always allowed there (ADR-035).
         bash = settings.enable_bash or settings.workspace_backend != "local"
         tools: list[Tool] = build_tools(session.tools, bash=bash, web=settings.enable_web_tools, search_key=search_key)
+        # Never in a child's run: one level of subagents only (ADR-052).
+        if delegate is not None and SUBAGENT in session.tools and not child:
+            tools.append(SubagentTool(delegate))
         # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
@@ -301,7 +310,8 @@ def run_recipe(
         # Inside the run, so the stream is already open while slow servers are waited for.
         # Never for a read-only session: an MCP tool can do anything its server does, writes included.
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
-        if mcp and mcp_servers and allows_mcp(session.tools):
+        # Nor for a subagent: MCP connections are per session, and a child must not take over its parent's (ADR-052).
+        if mcp and mcp_servers and allows_mcp(session.tools) and not child:
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
         # Big MCP tool sets wait behind `tool_search`; what earlier runs loaded is offered again (ADR-048).
         offer = ToolOffer(tools, history=active.messages, threshold_tokens=settings.tool_search_threshold_tokens)

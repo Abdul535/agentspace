@@ -19,6 +19,7 @@ from collections.abc import Awaitable, Callable
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
 from agentspace.agent.loop import Emit
 from agentspace.agent.run_recipe import Run, model_lookup, run_recipe
+from agentspace.ai.catalog import CatalogError
 from agentspace.ai.messages import AssistantMessage
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
 from agentspace.api.mcp_servers import enabled_server_configs
@@ -32,12 +33,10 @@ from agentspace.session.db import release
 from agentspace.session.keys import read_key
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
+from agentspace.subagents import BuildLoop, KnownModels, Subagents
 from agentspace.tools.web_search import TAVILY
 
 log = logging.getLogger(__name__)
-
-# Builds the loop of a run a worker took; tests pass one that drives a fake.
-type BuildLoop = Callable[[ActiveRun], LoopFn]
 
 # Where a worker's metrics go: one JSON object per report; stdout in production, a list in tests.
 type MetricSink = Callable[[dict[str, object]], None]
@@ -47,8 +46,26 @@ type MetricSink = Callable[[dict[str, object]], None]
 GUARD_SECONDS = 15.0
 
 
+def known_models(services: Services) -> KnownModels:
+    """The model ids the catalog lists, for checking a subagent's model; None when it can't be asked."""
+
+    async def known() -> set[str] | None:
+        """The ids, or None when the catalog is unreachable or lists nothing."""
+        try:
+            # Read when asked, not when built: tests swap the catalog after the worker is made.
+            models = await services.catalog.models()
+        except CatalogError:
+            return None
+        return {model.id for model in models} or None
+
+    return known
+
+
 def recipe_builder(services: Services) -> BuildLoop:
-    """The production `BuildLoop`: the run recipe with what the session's owner has (ADR-037 §4)."""
+    """The production `BuildLoop`: the run recipe with what the session's owner has (ADR-037 §4).
+
+    Subagents (ADR-052) are built with this same builder, so a child's run gets its recipe exactly as a queued one.
+    """
 
     def build(run: ActiveRun) -> LoopFn:
         """The run's loop; it reads the session and the user's key when it starts, not when it was queued."""
@@ -86,7 +103,9 @@ def recipe_builder(services: Services) -> BuildLoop:
                 async with services.db_factory() as db:
                     await SessionStore(db, session.user_id).allow_tool(session.id, tool)
 
-            recipe = Run(session=session, provider=provider, workspace=settings.workspaces_dir / session.id, active=run)
+            # A subagent works in its parent's folder (ADR-052).
+            workspace = settings.workspaces_dir / session.workspace_session_id
+            recipe = Run(session=session, provider=provider, workspace=workspace, active=run)
             if compact:
                 await run_recipe(recipe, "compact", settings=settings)(emit)
                 return
@@ -100,10 +119,13 @@ def recipe_builder(services: Services) -> BuildLoop:
                 sandboxes=services.sandboxes,
                 allow_tool=allow_tool,
                 search_key=search_key,
+                delegate=subagents.delegate(run, session),
             )(emit)
 
         return loop
 
+    # TS: `build` is a closure declared above, so the children it starts are built by the same recipe.
+    subagents = Subagents(services.runs, build, services.settings, known_models(services))
     return build
 
 

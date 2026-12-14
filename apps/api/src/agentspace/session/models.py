@@ -70,6 +70,15 @@ class SessionRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
     archived_at: datetime | None = None
     """When the session was archived; archived sessions are left out of the list."""
+    parent_session_id: str | None = Field(default=None, foreign_key="sessions.id", index=True, ondelete="CASCADE")
+    """The session whose `subagent` call started this one (ADR-052); None for a session the user started.
+    A child is left out of the sidebar, works in its parent's workspace and is never offered `subagent`."""
+
+    # TS: a getter; Pydantic leaves properties out of the row's fields, so it is never a column.
+    @property
+    def workspace_session_id(self) -> str:
+        """The session whose workspace folder or sandbox this session's tools use: a child shares its parent's."""
+        return self.parent_session_id or self.id
 
 
 class MessageRow(SQLModel, table=True):

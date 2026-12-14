@@ -1,0 +1,71 @@
+"""The `subagent` tool (ADR-052): hand a self-contained task to a child session and get its answer back.
+
+The tool is only the model-facing part: its arguments and description. Starting, watching, limiting and
+stopping the child is `subagents.py`'s job, reached through the `Delegate` port the run recipe passes in.
+"""
+
+from collections.abc import Awaitable, Callable
+from typing import ClassVar
+
+from pydantic import BaseModel, Field
+
+from agentspace.agent.tool import ExecutionMode, OnUpdate, Tool, ToolContext, ToolResult
+
+SUBAGENT = "subagent"
+"""The tool's name, as session tool lists store it."""
+
+TASK_MAX_CHARS = 50_000
+"""Longest task a call can hand over; the child's whole first message."""
+
+
+class SubagentArgs(BaseModel):
+    """What the model sends: a label, the task, and optionally another model or fewer tools."""
+
+    description: str = Field(min_length=1, max_length=80, description="A short 3-5 word label, shown to the user.")
+    task: str = Field(
+        min_length=1,
+        max_length=TASK_MAX_CHARS,
+        description="Everything the subagent needs to do the task: it sees none of this conversation.",
+    )
+    model: str | None = Field(
+        default=None,
+        description="A model id for the subagent, e.g. 'openai/gpt-5-mini'. Leave out to use this chat's model. "
+        "Only set it when the user asks for a model, or for a much simpler task.",
+    )
+    tools: list[str] | None = Field(
+        default=None,
+        max_length=50,
+        description="The tools the subagent may use, a subset of yours. Leave out to give it all of yours.",
+    )
+
+
+# Runs one child for this call and returns what the parent's model reads; `on_update` reports its progress.
+# TS: type Delegate = (args: SubagentArgs, onUpdate: OnUpdate | null) => Promise<ToolResult>
+type Delegate = Callable[[SubagentArgs, OnUpdate | None], Awaitable[ToolResult]]
+
+
+class SubagentTool(Tool[SubagentArgs]):
+    """Delegates a task to a fresh agent in its own session and waits for its final answer."""
+
+    name = SUBAGENT
+    description = (
+        "Start a subagent: a fresh agent in its own chat that does one self-contained task in this workspace "
+        "and returns only its final answer. Use it for work that would fill this conversation with detail you "
+        "don't need afterwards (searching many files, reading long output). It sees none of this conversation, "
+        "so put everything it needs in `task`, and ask for the exact answer you want back. You wait for it to finish."
+    )
+    snippet = "Hand a self-contained task to a subagent and get its answer back"
+    guidelines = (
+        "Give a subagent a complete, standalone task and say what its answer should contain; "
+        "don't use one for a quick read or command you can do yourself.",
+    )
+    params = SubagentArgs
+    # One at a time, never beside other calls: a reply's calls must not edit the workspace while a child does.
+    execution_mode: ClassVar[ExecutionMode] = "sequential"
+
+    def __init__(self, delegate: Delegate) -> None:
+        self.delegate = delegate
+
+    async def execute(self, args: SubagentArgs, ctx: ToolContext) -> ToolResult:
+        """Run the child and return its answer, or an error result saying why there is none."""
+        return await self.delegate(args, ctx.on_update)

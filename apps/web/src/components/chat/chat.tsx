@@ -1,6 +1,16 @@
 "use client";
 
-import { AlertCircle, FoldVertical, KeyRound, Loader2, PanelRightClose, PanelRightOpen, RotateCw } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowLeft,
+  FoldVertical,
+  KeyRound,
+  Loader2,
+  PanelRightClose,
+  PanelRightOpen,
+  RotateCw,
+  Square,
+} from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
@@ -39,6 +49,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const keys = useProviderKeys();
   const providerKey = keys.data?.find((k) => k.provider === session.data?.provider);
   const missingKey = providerKey && providerKey.last4 === null ? providerKey.label : null;
+  // A subagent's chat (ADR-052): watched, answered and stopped here, but only its parent's call runs it.
+  const parentId = session.data?.parent_session_id ?? null;
 
   // Keep the newest output in view while it streams, unless the reader scrolled up.
   const scroller = useRef<HTMLDivElement>(null);
@@ -79,22 +91,44 @@ export function Chat({ sessionId }: { sessionId: string }) {
         <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
           {session.data ? (
             <>
+              {parentId && (
+                <>
+                  <Button variant="ghost" size="sm" className="-ml-2 shrink-0" asChild>
+                    <Link href={`/sessions/${parentId}`}>
+                      <ArrowLeft />
+                      Parent chat
+                    </Link>
+                  </Button>
+                  <span className="shrink-0 border border-input px-1.5 py-0.5 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+                    Subagent
+                  </span>
+                </>
+              )}
               <h1 className="truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
-              <ModelPicker sessionId={sessionId} model={session.data.model} running={run.running} />
-              <ThinkingPicker
-                sessionId={sessionId}
-                model={session.data.model}
-                level={session.data.thinking_level}
-                running={run.running}
-              />
+              {/* A subagent never runs again, so its model, thinking and permissions only say what it ran with. */}
+              {parentId ? (
+                <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
+              ) : (
+                <>
+                  <ModelPicker sessionId={sessionId} model={session.data.model} running={run.running} />
+                  <ThinkingPicker
+                    sessionId={sessionId}
+                    model={session.data.model}
+                    level={session.data.thinking_level}
+                    running={run.running}
+                  />
+                </>
+              )}
               <SessionCost messages={messages} />
-              <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
+              {!parentId && (
+                <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
+              )}
               <ExportSession sessionId={sessionId} empty={messages.length === 0} running={run.running} />
             </>
           ) : (
             <Skeleton className="mr-auto h-4 w-48" />
           )}
-          {session.data && (
+          {session.data && !parentId && (
             <Button
               variant="ghost"
               size="sm"
@@ -138,8 +172,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 draftThinking={run.draftThinking}
                 pendingTools={run.pendingTools}
                 toolOutput={run.toolOutput}
-                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
+                toolDetails={run.toolDetails}
                 running={run.running}
+                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
               />
             )}
           </div>
@@ -187,7 +222,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </p>
           )}
           {/* The last run stopped (error, Stop, server restart) before the agent replied: offer to pick it up. */}
-          {!run.running && session.data?.can_continue && (
+          {!run.running && !parentId && session.data?.can_continue && (
             <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
               <span className="text-muted-foreground">The agent stopped before it finished replying.</span>
               <Button size="sm" variant="outline" onClick={run.resume}>
@@ -208,20 +243,61 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </div>
           )}
           <TodoPanel messages={messages} running={run.running} />
-          <Composer
-            value={input}
-            blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}
-            onChange={setInput}
-            running={run.running}
-            canAttach={canAttach}
-            queued={run.queued}
-            onSend={run.send}
-            onQueue={run.queue}
-            onStop={run.stop}
-          />
+          {parentId ? (
+            <SubagentFooter parentId={parentId} running={run.running} onStop={run.stop} />
+          ) : (
+            <Composer
+              value={input}
+              blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}
+              onChange={setInput}
+              running={run.running}
+              canAttach={canAttach}
+              queued={run.queued}
+              onSend={run.send}
+              onQueue={run.queue}
+              onStop={run.stop}
+            />
+          )}
         </div>
       </div>
       {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
+    </div>
+  );
+}
+
+// In place of the composer on a subagent's chat: why there is nothing to type, where to go, and Stop while it runs.
+function SubagentFooter({ parentId, running, onStop }: { parentId: string; running: boolean; onStop: () => Promise<void> }) {
+  const [stopping, setStopping] = useState(false);
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await onStop();
+    } finally {
+      setStopping(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 border px-3 py-2 text-sm">
+      <span className="text-pretty text-muted-foreground">
+        {running
+          ? "A subagent is working on a task for its parent chat. You can answer its questions here, or stop it; the parent then carries on without its answer."
+          : "This subagent's task is over. Its answer went back to the parent chat; continue the conversation there."}
+      </span>
+      {running ? (
+        <Button size="sm" variant="outline" className="shrink-0" disabled={stopping} onClick={stop}>
+          {stopping ? <Loader2 className="animate-spin" /> : <Square />}
+          {stopping ? "Stopping…" : "Stop"}
+        </Button>
+      ) : (
+        <Button size="sm" variant="outline" className="shrink-0" asChild>
+          <Link href={`/sessions/${parentId}`}>
+            <ArrowLeft />
+            Parent chat
+          </Link>
+        </Button>
+      )}
     </div>
   );
 }

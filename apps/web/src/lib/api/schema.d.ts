@@ -1569,6 +1569,13 @@ export interface components {
             queued: boolean;
             approval?: components["schemas"]["ToolApprovalRequestEvent"] | null;
             retry?: components["schemas"]["AutoRetryStartEvent"] | null;
+            /**
+             * Tool Progress
+             * @default {}
+             */
+            tool_progress: {
+                [key: string]: components["schemas"]["ToolResult"];
+            };
         };
         /** @enum {string} */
         RunStatus: "queued" | "running" | "done" | "aborted" | "error" | "interrupted";
@@ -1688,6 +1695,8 @@ export interface components {
              * @default false
              */
             awaiting_approval: boolean;
+            /** Parent Session Id */
+            parent_session_id?: string | null;
             /** Messages */
             messages: components["schemas"]["AgentMessage"][];
             /** Can Continue */
@@ -1736,6 +1745,8 @@ export interface components {
              * @default false
              */
             awaiting_approval: boolean;
+            /** Parent Session Id */
+            parent_session_id?: string | null;
         };
         /**
          * SessionUpdate

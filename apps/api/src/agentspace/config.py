@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     max_turns: int = 50
     approval_timeout_seconds: float = Field(default=600, gt=0)
     """How long a tool call waits for the user to allow it before it is denied (ADR-039)."""
+    subagent_max_turns: int = Field(default=20, ge=1)
+    """Turns a subagent may take before it stops, in place of `max_turns` (ADR-052)."""
+    subagent_timeout_seconds: float = Field(default=900, gt=0)
+    """How long a subagent may run, approvals waited for included, before it is stopped (ADR-052)."""
     tool_search_threshold_tokens: int = Field(default=10_000, ge=0)
     """Above this many tokens of MCP tool definitions in a run, MCP tools are offered on demand through
     `tool_search` instead of on every call (ADR-048). 0 defers them whenever there are any."""

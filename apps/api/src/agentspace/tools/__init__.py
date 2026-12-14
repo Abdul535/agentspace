@@ -10,6 +10,7 @@ from agentspace.tools.find import FindTool
 from agentspace.tools.grep import GrepTool
 from agentspace.tools.ls import LsTool
 from agentspace.tools.read import ReadTool
+from agentspace.tools.subagent import SUBAGENT
 from agentspace.tools.todo import TodoTool
 from agentspace.tools.web_fetch import WebFetchTool
 from agentspace.tools.web_search import WebSearchTool
@@ -34,11 +35,12 @@ type ToolSetName = Literal["all", "coding", "read_only"]
 # Presets for a new session, after pi's `createCodingTools` / `createReadOnlyTools`. A session stores the
 # expanded names, so changing a preset here never changes existing sessions.
 TOOL_SETS: dict[ToolSetName, tuple[str, ...]] = {
-    "all": tuple(TOOL_CLASSES),  # TS: Object.keys(TOOL_CLASSES); dicts keep insertion order
+    "all": (*TOOL_CLASSES, SUBAGENT),  # TS: [...Object.keys(TOOL_CLASSES), SUBAGENT]; dicts keep insertion order
     # The web tools are in `all` only: they reach the network, so a narrower preset leaves them out (ADR-045).
     # `todo` is in every preset: it changes nothing outside the conversation (ADR-042).
-    "coding": ("read", "bash", "edit", "write", "todo"),
-    "read_only": ("read", "grep", "find", "ls", "todo"),
+    # So is `subagent`: a child gets at most its parent's tools, so a read-only parent has a read-only child (ADR-052).
+    "coding": ("read", "bash", "edit", "write", "todo", SUBAGENT),
+    "read_only": ("read", "grep", "find", "ls", "todo", SUBAGENT),
 }
 
 
@@ -56,7 +58,8 @@ def build_tools(names: Sequence[str], *, bash: bool, web: bool = False, search_k
 
     `bash` is dropped unless enabled: the server setting overrides what a session stores,
     since the tool runs unsandboxed. The web tools likewise unless `web` (ADR-045); `web_search`
-    gets the user's `search_key`. Unknown names (a tool removed since) are skipped.
+    gets the user's `search_key`. Unknown names (a tool removed since) are skipped, and so is `subagent`,
+    which the run recipe adds itself since it needs the run (ADR-052).
     """
     tools: list[Tool] = []
     for name in names:
