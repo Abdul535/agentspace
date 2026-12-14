@@ -30,6 +30,17 @@ def offline_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("agentspace.services.OpenRouterCatalog", OfflineCatalog)
 
 
+@pytest.fixture(autouse=True)
+def no_inherited_git_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop GIT_* variables from the environment, so git run by a test can't reach the repository we run in.
+
+    The pre-commit hook runs these tests with GIT_INDEX_FILE (and friends) pointing at this checkout; a test's
+    `git init` or `git commit` in a temp folder then wrote to the real repository and its shared config.
+    """
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture(scope="session")
 def template_database() -> Iterator[tuple[str, Iterator[int]]]:
     """This run's migrated template database, and a counter that names each test's copy of it."""

@@ -836,6 +836,136 @@
         }
       }
     },
+    "/sessions/{session_id}/snapshots": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "List Snapshots",
+        "description": "The session's turns that wrote files, oldest first, each with what undoing it would change.\n\nRead from the database only: listing never wakes a sleeping sandbox.",
+        "operationId": "list_snapshots_sessions__session_id__snapshots_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TurnSnapshotPublic"
+                  },
+                  "title": "Response List Snapshots Sessions  Session Id  Snapshots Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/snapshots/{snapshot_id}/undo": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Undo Turn",
+        "description": "Put the files back to how they were before this turn, undoing every later turn's file changes too.\n\nQueued as a run, so nothing else runs on the session meanwhile, and streamed like `.../compact`. The run\nsaves a `file_undo` message, or a notice saying why it failed. Needs no model or API key.",
+        "operationId": "undo_turn_sessions__session_id__snapshots__snapshot_id__undo_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The run's events, as SSE.",
+            "content": {
+              "text/event-stream": {
+                "itemSchema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "string"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "retry": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A run is going; wait for it to finish, then undo."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/models": {
       "get": {
         "tags": [
@@ -2419,6 +2549,9 @@
           },
           {
             "$ref": "#/components/schemas/CompactionSummaryMessage"
+          },
+          {
+            "$ref": "#/components/schemas/FileUndoMessage"
           }
         ],
         "discriminator": {
@@ -2426,6 +2559,7 @@
           "mapping": {
             "assistant": "#/components/schemas/AssistantMessage",
             "compaction_summary": "#/components/schemas/CompactionSummaryMessage",
+            "file_undo": "#/components/schemas/FileUndoMessage",
             "notice": "#/components/schemas/NoticeMessage",
             "tool_result": "#/components/schemas/ToolResultMessage",
             "user": "#/components/schemas/UserMessage"
@@ -2936,6 +3070,62 @@
           "markdown",
           "html"
         ]
+      },
+      "FileChange": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "modified",
+              "deleted"
+            ],
+            "title": "Change"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "change"
+        ],
+        "title": "FileChange",
+        "description": "One path that differs between two snapshots, seen from the earlier one."
+      },
+      "FileUndoMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "file_undo",
+            "title": "Role",
+            "default": "file_undo"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/UndoneFile"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "turns": {
+            "type": "integer",
+            "title": "Turns"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "files",
+          "turns"
+        ],
+        "title": "FileUndoMessage",
+        "description": "The user undid the file changes of one or more turns (ADR-050); the model reads it before the next prompt."
       },
       "FireOutcome": {
         "type": "string",
@@ -4816,6 +5006,15 @@
         "title": "SkillPublic",
         "description": "What the model sees of a skill in its system prompt, plus its size."
       },
+      "SnapshotStatus": {
+        "type": "string",
+        "enum": [
+          "recording",
+          "ready",
+          "unavailable",
+          "undone"
+        ]
+      },
       "StopReason": {
         "type": "string",
         "enum": [
@@ -5362,6 +5561,93 @@
         "title": "TurnEndEvent",
         "description": "A turn finished: the reply and the results of its tool calls."
       },
+      "TurnSnapshotPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "start_index": {
+            "type": "integer",
+            "title": "Start Index"
+          },
+          "end_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Index"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SnapshotStatus"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FileChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files"
+          },
+          "undo_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FileChange"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Undo Files"
+          },
+          "later_turns": {
+            "type": "integer",
+            "title": "Later Turns"
+          },
+          "undoable": {
+            "type": "boolean",
+            "title": "Undoable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "start_index",
+          "end_index",
+          "status",
+          "reason",
+          "files",
+          "undo_files",
+          "later_turns",
+          "undoable"
+        ],
+        "title": "TurnSnapshotPublic",
+        "description": "One turn that wrote files, as the chat shows it under the turn."
+      },
       "TurnStartEvent": {
         "properties": {
           "type": {
@@ -5381,6 +5667,30 @@
         ],
         "title": "TurnStartEvent",
         "description": "A new turn: one model request plus the tool calls it makes."
+      },
+      "UndoneFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "modified",
+              "deleted"
+            ],
+            "title": "Change"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "change"
+        ],
+        "title": "UndoneFile",
+        "description": "One path an undo put back: `added` files were removed, `modified` and `deleted` ones were written back."
       },
       "Usage": {
         "properties": {

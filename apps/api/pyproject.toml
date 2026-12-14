@@ -61,6 +61,7 @@ select = ["E", "F", "I", "UP", "B", "FAST"]
 "src/agentspace/api/mcp_servers.py" = ["FAST003"]
 "src/agentspace/api/quicktest.py" = ["FAST003"]
 "src/agentspace/api/export.py" = ["FAST003"]
+"src/agentspace/api/snapshots.py" = ["FAST003"]
 
 [tool.ty.src]
 # A one-off spike that needs the Daytona SDK, which isn't a project dependency.

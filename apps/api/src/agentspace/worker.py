@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable
 
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
 from agentspace.agent.loop import Emit
-from agentspace.agent.run_recipe import Run, model_lookup, run_recipe
+from agentspace.agent.run_recipe import Run, model_lookup, run_recipe, undo_recipe
 from agentspace.ai.catalog import CatalogError
 from agentspace.ai.messages import AssistantMessage
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
@@ -35,6 +35,7 @@ from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.subagents import BuildLoop, KnownModels, Subagents
 from agentspace.tools.web_search import TAVILY
+from agentspace.undo.store import SnapshotStore
 
 log = logging.getLogger(__name__)
 
@@ -67,6 +68,8 @@ def recipe_builder(services: Services) -> BuildLoop:
     Subagents (ADR-052) are built with this same builder, so a child's run gets its recipe exactly as a queued one.
     """
 
+    snapshots = SnapshotStore(services.db_factory)
+
     def build(run: ActiveRun) -> LoopFn:
         """The run's loop; it reads the session and the user's key when it starts, not when it was queued."""
 
@@ -78,6 +81,15 @@ def recipe_builder(services: Services) -> BuildLoop:
                 session = await db.get(SessionRow, run.session_id)
                 if session is None:
                     raise LookupError(f"Session {run.session_id} was deleted before its run started.")
+                if run.kind == "undo":
+                    # Needs no model or key: it only puts files back (ADR-050).
+                    await release(db)
+                    folder = settings.workspaces_dir / session.workspace_session_id
+                    undo = undo_recipe(
+                        session, folder, run, settings=settings, sandboxes=services.sandboxes, store=snapshots
+                    )
+                    await undo(emit)
+                    return
                 try:
                     provider = (await services.providers(db, session.user_id))(session.provider)
                 except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
@@ -120,6 +132,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 allow_tool=allow_tool,
                 search_key=search_key,
                 delegate=subagents.delegate(run, session),
+                snapshot_store=snapshots,
             )(emit)
 
         return loop

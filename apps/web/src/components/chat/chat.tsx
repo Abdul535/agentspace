@@ -25,10 +25,11 @@ import { RetryCue } from "@/components/chat/retry-cue";
 import { SessionCost } from "@/components/chat/session-cost";
 import { ThinkingPicker } from "@/components/chat/thinking-picker";
 import { TodoPanel } from "@/components/chat/todo-panel";
+import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useModels, useProviderKeys, useSession } from "@/lib/api/queries";
+import { useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
 
 export function Chat({ sessionId }: { sessionId: string }) {
@@ -40,6 +41,25 @@ export function Chat({ sessionId }: { sessionId: string }) {
   );
   // While attached to a run, its snapshot is the transcript; the fetched one may be missing what it saved since.
   const messages = [...(run.base ?? session.data?.messages ?? []), ...run.messages];
+  // Each turn that wrote files gets an undo control under it (ADR-050); `undoTarget` is the one being undone.
+  const snapshots = useTurnSnapshots(sessionId);
+  const [undoTarget, setUndoTarget] = useState<string | null>(null);
+  const undoControls = new Map(
+    [...undoPlacement(snapshots.data ?? [], messages)].map(([index, snapshot]) => [
+      index,
+      <TurnUndo
+        key={snapshot.id}
+        snapshot={snapshot}
+        // The server's word too: a run another tab or server drives may not be streaming to this one.
+        running={run.running || (session.data?.running ?? false)}
+        undoing={run.undoing && undoTarget === snapshot.id}
+        onUndo={() => {
+          setUndoTarget(snapshot.id);
+          run.undo(snapshot.id);
+        }}
+      />,
+    ]),
+  );
   // Closed by default so the chat gets the full width; the header button opens it.
   const [activityOpen, setActivityOpen] = useState(false);
   const catalog = useModels();
@@ -175,6 +195,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 toolDetails={run.toolDetails}
                 running={run.running}
                 approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
+                afterMessage={undoControls}
               />
             )}
           </div>

@@ -22,6 +22,7 @@ import {
   streamCompact,
   streamContinue,
   streamPrompt,
+  streamUndo,
   watchRun,
 } from "./stream";
 
@@ -62,6 +63,8 @@ type RunState = {
   approval: ApprovalRequest | null;
   /** How each question this run asked was settled, by call id, so its tool call can say so. */
   approvalOutcomes: Map<string, ApprovalEnd>;
+  /** The run is an undo this tab started, putting a turn's files back (ADR-050). */
+  undoing: boolean;
   /** The stream dropped mid-run and is being reopened after the last event seen (ADR-028). */
   reconnecting: boolean;
   /** The reply failed for a passing reason and is being tried again (ADR-049); null when it isn't. */
@@ -86,6 +89,7 @@ const idle: RunState = {
   approvalOutcomes: new Map(),
   reconnecting: false,
   retry: null,
+  undoing: false,
   error: null,
 };
 
@@ -210,11 +214,11 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
   // Reads one run stream into state; when it ends, swaps the live copy for the saved transcript.
   // A stream that drops before the run ends is reopened after the last event seen (ADR-028).
-  async function listen(open: (signal: AbortSignal) => AsyncGenerator<RunStreamItem>) {
+  async function listen(open: (signal: AbortSignal) => AsyncGenerator<RunStreamItem>, undoing = false) {
     if (controller.current) return;
     const abort = new AbortController();
     controller.current = abort;
-    setState({ ...idle, running: true });
+    setState({ ...idle, running: true, undoing });
 
     let error: string | null = null;
     let started = false;
@@ -285,6 +289,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         await Promise.all([
           queryClient.refetchQueries({ queryKey: queryKeys.session(sessionId) }),
           queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+          // Any run may have written files (a new undo point) or undone them (ADR-050).
+          queryClient.invalidateQueries({ queryKey: queryKeys.snapshots(sessionId) }),
         ]);
         setState({ ...idle, error });
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.
@@ -327,6 +333,11 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     void listen((signal) => streamCompact(sessionId, signal));
   }
 
+  // Put the files back to how they were before a turn (ADR-050); runs like any other run of the session.
+  function undo(snapshotId: string) {
+    void listen((signal) => streamUndo(sessionId, snapshotId, signal), true);
+  }
+
   function updateQueued(next: QueuedMessage[]) {
     queuedRef.current = next;
     setQueued(next);
@@ -366,5 +377,5 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     throw new Error(errorMessage(error));
   }
 
-  return { ...state, queued, send, queue, stop, resume, compact, answer };
+  return { ...state, queued, send, queue, stop, resume, compact, undo, answer };
 }

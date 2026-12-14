@@ -28,6 +28,7 @@ export const queryKeys = {
   commands: ["commands"] as const,
   schedules: ["schedules"] as const,
   scheduleFires: (id: string) => ["schedules", id, "fires"] as const,
+  snapshots: (id: string) => ["sessions", id, "snapshots"] as const,
 };
 
 // The sidebar's session list; polled so a run started or finished elsewhere shows up, faster while one runs.
@@ -463,5 +464,19 @@ export function useScheduleFires(id: string, enabled: boolean) {
     initialPageParam: null as string | null,
     getNextPageParam: (page) => page.next_before ?? null,
     enabled,
+  });
+}
+
+// The session's turns that wrote files, with what undoing each would change (ADR-050); refreshed when a run ends.
+export function useTurnSnapshots(sessionId: string) {
+  return useQuery({
+    queryKey: queryKeys.snapshots(sessionId),
+    queryFn: async () => {
+      const { data, error } = await api.GET("/sessions/{session_id}/snapshots", {
+        params: { path: { session_id: sessionId } },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
   });
 }
