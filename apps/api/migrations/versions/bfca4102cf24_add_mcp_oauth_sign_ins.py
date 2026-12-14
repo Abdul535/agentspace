@@ -1,7 +1,7 @@
 """add MCP OAuth sign-ins: tokens per remote server, and sign-ins in progress (ADR-047)
 
 Revision ID: bfca4102cf24
-Revises: ac5e8bd16a46
+Revises: 6680d0530080
 Create Date: 2026-12-14 03:57:37.993089
 
 """
@@ -15,7 +15,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "bfca4102cf24"
-down_revision: str | Sequence[str] | None = "ac5e8bd16a46"
+down_revision: str | Sequence[str] | None = "6680d0530080"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
