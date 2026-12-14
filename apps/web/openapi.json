@@ -1699,6 +1699,257 @@
           }
         }
       }
+    },
+    "/prompt-templates": {
+      "get": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "List Templates",
+        "description": "The caller's templates, sorted by name.",
+        "operationId": "list_templates_prompt_templates_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PromptTemplatePublic"
+                  },
+                  "type": "array",
+                  "title": "Response List Templates Prompt Templates Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "Create Template",
+        "description": "Save a new template; 409 when the name is taken or the user is at the limit.",
+        "operationId": "create_template_prompt_templates_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptTemplateCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptTemplatePublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/prompt-templates/{template_id}": {
+      "patch": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "Update Template",
+        "description": "Change a template; last write wins (one owner, ADR-044 \u00a72). 409 when renamed onto another's name.",
+        "operationId": "update_template_prompt_templates__template_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "template_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Template Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptTemplateUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptTemplatePublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "Delete Template",
+        "description": "Delete a template; its command stops working at once.",
+        "operationId": "delete_template_prompt_templates__template_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "template_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Template Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/commands": {
+      "get": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "List Commands",
+        "description": "The composer's `/` menu: the caller's templates by name, then every skill as `skill:<name>`.",
+        "operationId": "list_commands_commands_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/CommandInfo"
+                  },
+                  "type": "array",
+                  "title": "Response List Commands Commands Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/commands/expand": {
+      "post": {
+        "tags": [
+          "prompt-templates"
+        ],
+        "summary": "Expand Command",
+        "description": "The prompt a typed `/name args` stands for. 404 for an unknown command; 422 for missing arguments,\nan expansion that's too long, or text that isn't a command.",
+        "operationId": "expand_command_commands_expand_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExpandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Expanded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -1968,6 +2219,39 @@
         "title": "AssistantMessage",
         "description": "One model reply: thinking, text and tool calls, plus how and why it ended."
       },
+      "CommandInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "template",
+              "skill"
+            ],
+            "title": "Kind"
+          },
+          "argument_hint": {
+            "type": "string",
+            "title": "Argument Hint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "kind",
+          "argument_hint"
+        ],
+        "title": "CommandInfo",
+        "description": "One entry of the composer's `/` menu."
+      },
       "CompactionEndEvent": {
         "properties": {
           "type": {
@@ -2163,6 +2447,40 @@
           "finish_turn",
           "interrupted"
         ]
+      },
+      "ExpandRequest": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 100000,
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text"
+        ],
+        "title": "ExpandRequest",
+        "description": "Text from the composer that starts with a command."
+      },
+      "Expanded": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "command": {
+            "type": "string",
+            "title": "Command"
+          }
+        },
+        "type": "object",
+        "required": [
+          "text",
+          "command"
+        ],
+        "title": "Expanded",
+        "description": "The prompt to send in place of the typed command."
       },
       "ExportFormat": {
         "type": "string",
@@ -2894,6 +3212,124 @@
         ],
         "title": "PromptCreate",
         "description": "A text message for a run: steering or a follow-up."
+      },
+      "PromptTemplateCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 32,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Description",
+            "default": ""
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 10000,
+            "minLength": 1,
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "body"
+        ],
+        "title": "PromptTemplateCreate",
+        "description": "A new template."
+      },
+      "PromptTemplatePublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "argument_hint": {
+            "type": "string",
+            "title": "Argument Hint"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "body",
+          "argument_hint",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PromptTemplatePublic",
+        "description": "A template as the API returns it."
+      },
+      "PromptTemplateUpdate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 10000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "title": "PromptTemplateUpdate",
+        "description": "Fields to change; unset ones stay."
       },
       "ProviderKeyPublic": {
         "properties": {

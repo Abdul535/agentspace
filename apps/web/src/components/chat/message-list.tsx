@@ -1,7 +1,7 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, Brain, ChevronRight } from "lucide-react";
+import { AlertCircle, BookOpen, Brain, ChevronRight } from "lucide-react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
@@ -61,11 +61,7 @@ export function MessageList({
           return (
             <div key={index} className="flex max-w-[85%] flex-col items-end gap-2 self-end">
               <ImageThumbnails srcs={imagesOf(message.content).map(imageSrc)} className="justify-end" />
-              {text && (
-                <div className="rounded-2xl bg-primary px-4 py-2.5 text-pretty whitespace-pre-wrap text-primary-foreground">
-                  {text}
-                </div>
-              )}
+              <UserText text={text} />
             </div>
           );
         }
@@ -96,6 +92,37 @@ export function MessageList({
         </Streamdown>
       )}
     </div>
+  );
+}
+
+// How `/skill:<name> args` reaches the transcript (ADR-044 §6): the skill's instructions, then what was typed.
+const SKILL_COMMAND = /^<skill name="([^"]*)" location="[^"]*">\n([\s\S]*?)\n<\/skill>(?:\n\n([\s\S]*))?$/;
+
+// A prompt's text; a skill command shows as a folded "Skill" block plus the typed text, not the whole SKILL.md.
+function UserText({ text }: { text: string }) {
+  if (!text) return null;
+  const skill = SKILL_COMMAND.exec(text);
+  const bubble = (content: string) => (
+    <div className="rounded-2xl bg-primary px-4 py-2.5 text-pretty whitespace-pre-wrap text-primary-foreground">
+      {content}
+    </div>
+  );
+  if (!skill) return bubble(text);
+  const [, name, instructions, typed] = skill;
+  return (
+    <>
+      <Collapsible className="flex w-full flex-col items-end gap-2">
+        <CollapsibleTrigger className="group flex items-center gap-1.5 border bg-card px-2.5 py-1 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground">
+          <BookOpen className="size-3.5" strokeWidth={1.75} />
+          Skill: <span className="font-mono text-foreground">{name.replaceAll("&amp;", "&")}</span>
+          <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="w-full border bg-card px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+          {instructions}
+        </CollapsibleContent>
+      </Collapsible>
+      {typed && bubble(typed)}
+    </>
   );
 }
 

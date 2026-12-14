@@ -7,6 +7,8 @@ import {
   errorMessage,
   type McpServerCreate,
   type McpServerUpdate,
+  type PromptTemplateCreate,
+  type PromptTemplateUpdate,
   type SessionDetail,
   type ThinkingLevel,
 } from "./client";
@@ -20,6 +22,8 @@ export const queryKeys = {
   skill: (name: string) => ["skills", name] as const,
   mcpServers: ["mcp-servers"] as const,
   providerKeys: ["provider-keys"] as const,
+  promptTemplates: ["prompt-templates"] as const,
+  commands: ["commands"] as const,
 };
 
 // The sidebar's session list; polled so a run started or finished elsewhere shows up, faster while one runs.
@@ -260,5 +264,95 @@ export function useDeleteProviderKey() {
       if (error) throw new Error(errorMessage(error));
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.providerKeys }),
+  });
+}
+
+// The user's prompt templates for the templates page (ADR-044).
+export function usePromptTemplates() {
+  return useQuery({
+    queryKey: queryKeys.promptTemplates,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/prompt-templates");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+  });
+}
+
+// A change to the templates also changes the composer's menu, so both refetch.
+function useInvalidateTemplates() {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.promptTemplates }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.commands }),
+    ]);
+}
+
+// Saves a new template; a taken name or the per-user limit comes back as an error.
+export function useCreatePromptTemplate() {
+  const invalidate = useInvalidateTemplates();
+  return useMutation({
+    mutationFn: async (body: PromptTemplateCreate) => {
+      const { data, error } = await api.POST("/prompt-templates", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: invalidate,
+  });
+}
+
+// Changes a template's name, description or body.
+export function useUpdatePromptTemplate() {
+  const invalidate = useInvalidateTemplates();
+  return useMutation({
+    mutationFn: async ({ id, change }: { id: string; change: PromptTemplateUpdate }) => {
+      const { data, error } = await api.PATCH("/prompt-templates/{template_id}", {
+        params: { path: { template_id: id } },
+        body: change,
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: invalidate,
+  });
+}
+
+// Deletes a template; its command stops working at once.
+export function useDeletePromptTemplate() {
+  const invalidate = useInvalidateTemplates();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/prompt-templates/{template_id}", {
+        params: { path: { template_id: id } },
+      });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: invalidate,
+  });
+}
+
+// The composer's `/` menu: templates, then skills. Fetched only once the menu first opens.
+export function useCommands(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.commands,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/commands");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    enabled,
+    staleTime: 30 * 1000,
+  });
+}
+
+// Turns typed `/name args` into the prompt to send; refusals (unknown command, missing arguments) are errors.
+export function useExpandCommand() {
+  return useMutation({
+    mutationFn: async (text: string) => {
+      const { data, error } = await api.POST("/commands/expand", { body: { text } });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
   });
 }

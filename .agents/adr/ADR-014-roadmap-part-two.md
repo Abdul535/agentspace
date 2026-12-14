@@ -125,10 +125,21 @@ ADR-003 stays as it is for steps 1–25.
     *pi:* `cacheRetention` and `sessionId` in `ai/src/types.ts`, `cache-stats.ts`.
 
 ### Phase 8 — Everyday features
-37. [ ] **Prompt templates and slash commands.** Saved prompts the user types as
+37. [x] **Prompt templates and slash commands.** (built, ADR-044) Saved prompts the user types as
     `/name args` in the input box, expanded before they become a user message.
     Skills (step 23) can show up here too.
     *pi:* `prompt-templates.ts`, `slash-commands.ts`. *opencode:* `command.ts`.
+    Built as follows (ADR-044): a `prompt_templates` table per user (name unique per
+    user, at most 100, bodies up to 10,000 characters; the create locks the user's row
+    so two at once can't pass the limit). `$1`, `$ARGUMENTS`, `${2:-default}` and `\$`;
+    a missing argument without a default refuses the command with its usage instead of
+    sending a half-filled prompt. `POST /commands/expand` turns `/name args` or
+    `/skill:<name> args` into the prompt on the server (`agent/prompt_templates.py`), and
+    the browser sends the result through the usual prompt, steer or follow-up route, so
+    the send path is unchanged. An unknown `/name` is refused (a leading space sends it as
+    text). A keyboard-driven `/` menu in the composer lists templates then skills, a
+    Templates page creates, edits and deletes them, and the chat folds a skill command
+    into a "Skill: <name>" block.
 38. [ ] **Undo file changes.** Snapshot the workspace before each turn's writes
     and let the user roll a turn back. *opencode:* `snapshot.ts`. pi has no
     equivalent.
