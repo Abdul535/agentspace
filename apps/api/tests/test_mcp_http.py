@@ -2,7 +2,7 @@
 
 import itertools
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -49,14 +49,19 @@ class FakeRemoteServer:
         self.posted: list[dict[str, Any]] = []
         self.fail_next: list[httpx.Response] = []
         """Answers to give before handling anything else, one per request (e.g. a 503 or a redirect)."""
+        self.accepts: Callable[[str | None], bool] = lambda authorization: authorization == TOKEN
+        """Whether a request's `Authorization` header lets it in; an OAuth test swaps in its own check."""
+        self.challenge: str | None = None
+        """The `WWW-Authenticate` header of a 401, as a server that wants OAuth sends it."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """Handle one request as a real server would."""
         self.seen.append(request)
         if self.fail_next:
             return self.fail_next.pop(0)
-        if request.headers.get("authorization") != TOKEN:
-            return httpx.Response(401, text="missing or wrong token")
+        if not self.accepts(request.headers.get("authorization")):
+            headers = {"www-authenticate": self.challenge} if self.challenge else None
+            return httpx.Response(401, text="missing or wrong token", headers=headers)
         session = request.headers.get("mcp-session-id")
         if request.method == "DELETE":
             self.sessions.discard(session or "")

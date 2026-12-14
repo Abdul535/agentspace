@@ -120,6 +120,9 @@ class Settings(BaseSettings):
     mcp_admin_token: str | None = None
     """With the `local` backend, the secret the web page must send to add, change, delete or test MCP servers; those
     routes refuse all while unset. Not used with `daytona`, where a server can reach only its user's sandbox."""
+    public_web_url: str | None = None
+    """The web app's address as users open it (`https://app.example.com`), for the MCP sign-in redirect URI
+    `<it>/api/mcp-oauth/callback` (ADR-047). Unset (local), the sign-in uses the address the browser came from."""
     mcp_wait_seconds: float = 10
     """How long a run waits for its MCP servers to connect before going on without the slow ones."""
     mcp_call_timeout_seconds: float = 60

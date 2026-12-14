@@ -1001,7 +1001,7 @@
           "mcp"
         ],
         "summary": "List Servers",
-        "description": "The caller's saved servers, by name.",
+        "description": "The caller's saved servers, by name, each remote one with its sign-in state.",
         "operationId": "list_servers_mcp_servers_get",
         "responses": {
           "200": {
@@ -1210,6 +1210,93 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp-servers/{server_id}/sign-in": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Start Sign In",
+        "description": "Start an OAuth sign-in to a remote server: the provider's page to send the browser to (ADR-047 \u00a71).\n\n422 for a stdio server; 502 with the reason when the server can't be signed in to (no OAuth, no dynamic\nregistration, unreachable), which the page shows next to the server.",
+        "operationId": "start_sign_in_mcp_servers__server_id__sign_in_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Server Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInStart"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Disconnect",
+        "description": "Sign out of a remote server: its tokens are revoked (best effort) and forgotten; it needs a sign-in again.",
+        "operationId": "disconnect_mcp_servers__server_id__sign_in_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "server_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Server Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -2702,6 +2789,16 @@
             "type": "array",
             "title": "Header Names"
           },
+          "sign_in": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpSignInPublic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -2754,6 +2851,11 @@
           "blocked": {
             "type": "boolean",
             "title": "Blocked",
+            "default": false
+          },
+          "needs_sign_in": {
+            "type": "boolean",
+            "title": "Needs Sign In",
             "default": false
           },
           "server_name": {
@@ -2906,6 +3008,31 @@
         "type": "object",
         "title": "McpServerUpdate",
         "description": "Fields to change on a server; unset ones stay. Its running connections restart on the next message."
+      },
+      "McpSignInPublic": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/SignInStatus"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "error"
+        ],
+        "title": "McpSignInPublic",
+        "description": "A remote server's OAuth sign-in as the MCP page shows it; tokens never leave the API (ADR-047)."
       },
       "McpToolSummary": {
         "properties": {
@@ -3807,6 +3934,29 @@
         "type": "object",
         "title": "SessionUpdate",
         "description": "Fields to change on a session: the model (ADR-005) and how hard it thinks (ADR-012); unset ones stay."
+      },
+      "SignInStart": {
+        "properties": {
+          "authorization_url": {
+            "type": "string",
+            "title": "Authorization Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorization_url"
+        ],
+        "title": "SignInStart",
+        "description": "Where to send the browser to sign in."
+      },
+      "SignInStatus": {
+        "type": "string",
+        "enum": [
+          "needs_sign_in",
+          "connected",
+          "expired",
+          "error"
+        ]
       },
       "SkillDetail": {
         "properties": {

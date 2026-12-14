@@ -117,6 +117,54 @@ class McpServerRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+# The sign-in states of a remote MCP server (ADR-047 §3).
+type SignInStatus = Literal["needs_sign_in", "connected", "expired", "error"]
+
+
+class McpOAuthRow(SQLModel, table=True):
+    """A remote MCP server's OAuth sign-in: where to get tokens, our client there, and the tokens (ADR-047)."""
+
+    __tablename__ = "mcp_oauth"
+    __table_args__ = (
+        CheckConstraint("status IN ('needs_sign_in', 'connected', 'expired', 'error')", name="mcp_oauth_status_known"),
+        # Connected means there is a token to send, and only then.
+        CheckConstraint("(status = 'connected') = (access_token IS NOT NULL)", name="mcp_oauth_connected_has_token"),
+    )
+
+    server_id: str = Field(primary_key=True, foreign_key="mcp_servers.id", ondelete="CASCADE")
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    status: SignInStatus = Field(sa_column=Column(String, nullable=False))
+    error: str | None = None
+    """Why the last sign-in or refresh failed, for the MCP page; never holds a token."""
+    resource_metadata_url: str | None = None
+    """The `resource_metadata` the server's 401 pointed at, which discovery reads first."""
+    auth_server: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    """The discovered authorization server (`mcp.oauth.AuthServer`): issuer, endpoints, resource, scope."""
+    client: str | None = None
+    """Our registered client there (`mcp.oauth.OAuthClient` as JSON), encrypted for the user: it may hold a secret."""
+    access_token: str | None = None
+    """Encrypted for the user (ADR-025); never sent to the browser or a sandbox."""
+    refresh_token: str | None = None
+    """Encrypted for the user; None when the server gave none (then an expired token means signing in again)."""
+    expires_at: datetime | None = None
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class McpOAuthPendingRow(SQLModel, table=True):
+    """A sign-in started and not finished yet: what the callback needs, found by the hash of its `state`."""
+
+    __tablename__ = "mcp_oauth_pending"
+
+    state_hash: str = Field(primary_key=True)
+    """SHA-256 of the `state` sent to the provider, so a leaked table holds no usable state."""
+    server_id: str = Field(foreign_key="mcp_servers.id", index=True, ondelete="CASCADE")
+    user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
+    flow: str
+    """The PKCE verifier, redirect URI, authorization server and client, as JSON encrypted for the user."""
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 class ProviderKeyRow(SQLModel, table=True):
     """A user's own API key for one model provider; their runs are paid with it (ADR-026)."""
 
