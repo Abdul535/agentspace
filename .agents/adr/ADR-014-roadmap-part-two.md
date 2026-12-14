@@ -156,9 +156,16 @@ ADR-003 stays as it is for steps 1–25.
     `message_end`. A Tasks panel above the composer (`todo-panel.tsx`, `lib/todos.ts`)
     shows progress, the current task, "Stopped" when no run is going, and a warning
     when the last update was refused.
-41. [ ] **Web fetch and search tools.** Fetch a URL as Markdown, and search the
+41. [x] **Web fetch and search tools.** (built, ADR-045) Fetch a URL as Markdown, and search the
     web. Opt-in like `bash`, since they reach the network.
     *opencode:* `websearch.ts`, `tool/html-markdown.ts`.
+    Built as follows (ADR-045): `web_fetch` (`tools/web_fetch.py`) runs on our server through
+    the ADR-036 address guard, every redirect checked again; at most 5 MB in 30 s, HTML turned
+    into Markdown (`tools/html_markdown.py`, BeautifulSoup + markdownify), text and JSON as they
+    are, binary refused, and over 50 KB saved whole in `.agentspace/web/`. It asks the user
+    before each call. `web_search` (`tools/web_search.py`) calls Tavily with the user's own key,
+    saved on the API keys page as an optional key; without one it says where to add it. Both
+    need `AGENTSPACE_ENABLE_WEB_TOOLS` and are in the `all` preset only.
 42. [ ] **Browser automation.** A tool that drives a real browser (open, click,
     type, read, screenshot) inside the sandbox. Needs step 28.
 43. [ ] **Multimodal output.** Tools and the model can return files and images

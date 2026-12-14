@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from pg import db_rows
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
 
-from agentspace.ai.key_check import KeyVerdict, check_openrouter_key
+from agentspace.ai.key_check import KeyVerdict, check_openrouter_key, check_tavily_key
 from agentspace.ai.providers import MissingApiKeyError, get_provider
 from agentspace.ai.providers.fake import FakeProvider, text_reply
 from agentspace.ai.providers.openai_compat import OpenAICompatProvider
@@ -22,6 +22,7 @@ from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.session.db import create_engine, session_factory
+from agentspace.session.keys import read_key
 from agentspace.session.models import UserRow
 
 KEY = "sk-or-v1-0123456789abcdef"
@@ -63,14 +64,42 @@ def client(tmp_path: Path, verdicts: Verdicts) -> Iterator[TestClient]:
         yield client
 
 
-def entry(client: TestClient, headers: dict[str, str]) -> dict:
-    """The caller's OpenRouter entry on the settings page."""
-    [openrouter] = client.get("/provider-keys", headers=headers).json()
-    return openrouter
+def entry(client: TestClient, headers: dict[str, str], provider: str = "openrouter") -> dict:
+    """The caller's entry for `provider` on the settings page."""
+    entries = {e["provider"]: e for e in client.get("/provider-keys", headers=headers).json()}
+    return entries[provider]
 
 
 def test_a_new_user_has_no_key(client: TestClient) -> None:
-    assert entry(client, ALICE) == {"provider": "openrouter", "label": "OpenRouter", "last4": None, "updated_at": None}
+    assert [e["provider"] for e in client.get("/provider-keys", headers=ALICE).json()] == ["openrouter", "tavily"]
+    assert entry(client, ALICE) == {
+        "provider": "openrouter",
+        "label": "OpenRouter",
+        "purpose": "model",
+        "last4": None,
+        "updated_at": None,
+    }
+    assert entry(client, ALICE, "tavily") == {
+        "provider": "tavily",
+        "label": "Tavily",
+        "purpose": "search",
+        "last4": None,
+        "updated_at": None,
+    }
+
+
+@pytest.mark.anyio
+async def test_a_search_key_is_saved_apart_and_read_back_for_runs(client: TestClient) -> None:
+    saved = client.put("/provider-keys/tavily", json={"api_key": "tvly-dev-abcd1234"}, headers=ALICE)
+    assert saved.status_code == 200 and saved.json()["purpose"] == "search"
+    assert entry(client, ALICE)["last4"] is None  # the model key is still missing
+    app = cast(FastAPI, client.app)
+    engine = create_engine(app.state.settings.database_url)
+    async with session_factory(engine)() as db:
+        box = app.state.services.secret_box
+        assert await read_key(db, box, "alice", "tavily") == "tvly-dev-abcd1234"
+        assert await read_key(db, box, "bob", "tavily") is None
+    await engine.dispose()
 
 
 def test_a_saved_key_shows_only_its_last_four_and_is_encrypted(client: TestClient) -> None:
@@ -196,3 +225,13 @@ async def test_openrouter_key_check_offline_is_unknown() -> None:
         raise httpx.ConnectError("offline")
 
     assert await check_openrouter_key("https://openrouter.ai/api/v1", KEY, httpx.MockTransport(handler)) == "unknown"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("status", "verdict"), [(200, "valid"), (401, "invalid"), (403, "invalid"), (404, "unknown")])
+async def test_tavily_key_check(status: int, verdict: KeyVerdict) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url == "https://api.tavily.com/usage" and request.headers["authorization"] == "Bearer tvly-k"
+        return httpx.Response(status, json={})
+
+    assert await check_tavily_key("tvly-k", httpx.MockTransport(handler)) == verdict

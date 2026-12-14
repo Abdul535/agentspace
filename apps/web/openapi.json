@@ -1317,7 +1317,7 @@
           "provider-keys"
         ],
         "summary": "List Provider Keys",
-        "description": "Every registered provider, with the caller's saved key for it or none.",
+        "description": "Every key the caller can save, with the saved one for each or none.",
         "operationId": "list_provider_keys_provider_keys_get",
         "responses": {
           "200": {
@@ -3046,6 +3046,13 @@
         "title": "Interval",
         "description": "Every `minutes` of real elapsed time, whatever the wall clock does."
       },
+      "KeyPurpose": {
+        "type": "string",
+        "enum": [
+          "model",
+          "search"
+        ]
+      },
       "McpServerCreate": {
         "properties": {
           "name": {
@@ -3885,6 +3892,9 @@
             "type": "string",
             "title": "Label"
           },
+          "purpose": {
+            "$ref": "#/components/schemas/KeyPurpose"
+          },
           "last4": {
             "anyOf": [
               {
@@ -3913,6 +3923,7 @@
         "required": [
           "provider",
           "label",
+          "purpose",
           "last4",
           "updated_at"
         ],
@@ -3944,6 +3955,9 @@
           "label": {
             "type": "string",
             "title": "Label"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/KeyPurpose"
           },
           "last4": {
             "anyOf": [
@@ -3977,6 +3991,7 @@
         "required": [
           "provider",
           "label",
+          "purpose",
           "last4",
           "updated_at",
           "checked"

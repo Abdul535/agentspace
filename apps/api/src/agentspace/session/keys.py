@@ -1,16 +1,33 @@
-"""Users' own model API keys, encrypted for their owner (ADR-026)."""
+"""Users' own API keys (model and web search), encrypted for their owner (ADR-026, ADR-045)."""
+
+import logging
 
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.encryption import SecretBox
+from agentspace.encryption import SecretBox, SecretError
 from agentspace.session.models import LOCAL_USER_ID, ProviderKeyRow, UserRow, utcnow
+
+log = logging.getLogger(__name__)
 
 
 async def list_keys(db: AsyncSession, user_id: str) -> list[ProviderKeyRow]:
     """Every key the user has saved, one per provider."""
     rows = await db.exec(select(ProviderKeyRow).where(ProviderKeyRow.user_id == user_id))
     return list(rows.all())
+
+
+async def read_key(db: AsyncSession, box: SecretBox, user_id: str, provider: str) -> str | None:
+    """The user's saved key for `provider`, decrypted; None when none is saved or it can no longer be read."""
+    row = await db.get(ProviderKeyRow, (user_id, provider))
+    if row is None:
+        return None
+    try:
+        return box.decrypt(user_id, row.api_key)
+    except SecretError:
+        # Treated as "no key": the tool then asks the user to add it again, which is the fix.
+        log.warning("The saved %s key of user %s can't be decrypted.", provider, user_id)
+        return None
 
 
 async def save_key(db: AsyncSession, box: SecretBox, user_id: str, provider: str, api_key: str) -> ProviderKeyRow:

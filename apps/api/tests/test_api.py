@@ -114,7 +114,18 @@ def test_empty_prompt_is_rejected(client: TestClient) -> None:
 
 def test_tool_sets_are_stored_as_names_and_limit_what_the_model_gets(client: TestClient, fake: FakeProvider) -> None:
     default = client.post("/sessions", json={}).json()
-    assert default["tools"] == ["read", "bash", "edit", "write", "grep", "find", "ls", "todo"]
+    assert default["tools"] == [
+        "read",
+        "bash",
+        "edit",
+        "write",
+        "grep",
+        "find",
+        "ls",
+        "todo",
+        "web_fetch",
+        "web_search",
+    ]
     read_only = client.post("/sessions", json={"tool_set": "read_only"}).json()
     assert read_only["tools"] == ["read", "grep", "find", "ls", "todo"]
     assert client.post("/sessions", json={"tool_set": "everything"}).status_code == 422

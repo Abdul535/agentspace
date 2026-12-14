@@ -91,6 +91,7 @@ class Recipe:
         self.mcp = McpManager()
         self.mcp_servers: list = []
         self.sandboxes: FakeSandboxes | None = None
+        self.search_key: str | None = None
         self.messages: list = []
 
     def build(
@@ -120,6 +121,7 @@ class Recipe:
                 mcp=self.mcp,
                 mcp_servers=self.mcp_servers,
                 sandboxes=self.sandboxes,
+                search_key=self.search_key,
             )
 
         async def go() -> list[AgentEvent]:
@@ -324,6 +326,19 @@ async def test_a_read_only_session_never_gets_mcp_tools(recipe: Recipe, fake: Fa
     finally:
         await recipe.mcp.shutdown()
     assert [t.name for t in fake.contexts[0].tools] == ["read", "grep", "find", "ls", "todo"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_web_tools_reach_the_model_only_when_the_server_enables_them(
+    tmp_path: Path, fake: FakeProvider, enabled: bool
+) -> None:
+    recipe = Recipe(tmp_path, fake, enable_web_tools=enabled)
+    recipe.session.tools = list(TOOL_SETS["all"])
+    recipe.search_key = "tvly-key"
+    fake.replies = [text_reply("ok")]
+    await recipe.prompt("hi")
+    names = [t.name for t in fake.contexts[0].tools]
+    assert ("web_fetch" in names, "web_search" in names) == (enabled, enabled)
 
 
 async def test_mcp_tools_join_inside_the_run_and_the_prompt_lists_them(recipe: Recipe, fake: FakeProvider) -> None:

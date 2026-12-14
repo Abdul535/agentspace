@@ -100,6 +100,7 @@ def run_recipe(
     mcp_servers: Sequence[ServerConfig] = (),
     sandboxes: Sandboxes | None = None,
     allow_tool: AllowTool | None = None,
+    search_key: str | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -108,7 +109,7 @@ def run_recipe(
     unknown) and gets the tools of `mcp_servers` from `mcp`; a compact run uses neither.
     With the `daytona` backend its tools work in the session's sandbox from `sandboxes` (ADR-035).
     Risky tools ask the user first (ADR-039); `allow_tool` saves an "always allow" on the session
-    (none: it lasts for this run only).
+    (none: it lasts for this run only). `search_key` is the user's Tavily key for `web_search` (ADR-045).
     """
     session = run.session
     active = run.active
@@ -283,7 +284,7 @@ def run_recipe(
         run.workspace.mkdir(parents=True, exist_ok=True)
         # In a sandbox, bash can't reach our server or its secrets, so it's always allowed there (ADR-035).
         bash = settings.enable_bash or settings.workspace_backend != "local"
-        tools: list[Tool] = build_tools(session.tools, bash=bash)
+        tools: list[Tool] = build_tools(session.tools, bash=bash, web=settings.enable_web_tools, search_key=search_key)
         # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)

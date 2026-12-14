@@ -6,12 +6,14 @@ import {
   FileSearch,
   FileText,
   FolderOpen,
+  Globe,
   ListTodo,
   LoaderCircle,
   PackageSearch,
   PencilLine,
   Search,
   SquareTerminal,
+  TextSearch,
   Wrench,
 } from "lucide-react";
 
@@ -32,6 +34,8 @@ const icons: Record<string, typeof Wrench> = {
   ls: FolderOpen,
   todo: ListTodo,
   tool_search: PackageSearch,
+  web_fetch: Globe,
+  web_search: TextSearch,
 };
 
 // How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
@@ -66,9 +70,12 @@ export function ToolCallView({
   outcome?: ApprovalEnd;
   onAnswer?: (decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
-  // The file a call works on, or what `tool_search` looked for, shown next to the tool's name.
+  // What a call is about, shown next to the tool's name: the file, the page `web_fetch` opens (ADR-045),
+  // or what `tool_search` or `web_search` looked for.
   const path = typeof call.arguments.path === "string" ? call.arguments.path : null;
-  const query = call.name === "tool_search" && typeof call.arguments.query === "string" ? call.arguments.query : null;
+  const url = call.name === "web_fetch" && typeof call.arguments.url === "string" ? call.arguments.url : null;
+  const searches = call.name === "tool_search" || call.name === "web_search";
+  const query = searches && typeof call.arguments.query === "string" ? call.arguments.query : null;
   const loaded = loadedCount(call.name, result);
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
@@ -86,6 +93,7 @@ export function ToolCallView({
         <ToolIcon name={call.name} className="size-4 shrink-0 text-muted-foreground" />
         <span className="font-medium">{call.name}</span>
         {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
+        {url && <span className="truncate font-mono text-xs text-muted-foreground">{url}</span>}
         {query && <span className="truncate text-xs text-muted-foreground">“{query}”</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {approval ? (

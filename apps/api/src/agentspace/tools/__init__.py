@@ -11,13 +11,22 @@ from agentspace.tools.grep import GrepTool
 from agentspace.tools.ls import LsTool
 from agentspace.tools.read import ReadTool
 from agentspace.tools.todo import TodoTool
+from agentspace.tools.web_fetch import WebFetchTool
+from agentspace.tools.web_search import WebSearchTool
 from agentspace.tools.write import WriteTool
 
 # Every built-in tool class by its name, the name the model calls it by.
 # TS: a dict comprehension, like Object.fromEntries(classes.map((c) => [c.name, c])).
 TOOL_CLASSES: dict[str, type[Tool]] = {
-    cls.name: cls for cls in (ReadTool, BashTool, EditTool, WriteTool, GrepTool, FindTool, LsTool, TodoTool)
+    cls.name: cls
+    for cls in (
+        *(ReadTool, BashTool, EditTool, WriteTool, GrepTool, FindTool, LsTool, TodoTool),
+        *(WebFetchTool, WebSearchTool),
+    )
 }
+
+# Tools that reach the internet from our server; dropped unless the server enables them (ADR-045).
+WEB_TOOLS = frozenset({"web_fetch", "web_search"})
 
 # TS: type ToolSetName = "all" | "coding" | "read_only"
 type ToolSetName = Literal["all", "coding", "read_only"]
@@ -26,6 +35,7 @@ type ToolSetName = Literal["all", "coding", "read_only"]
 # expanded names, so changing a preset here never changes existing sessions.
 TOOL_SETS: dict[ToolSetName, tuple[str, ...]] = {
     "all": tuple(TOOL_CLASSES),  # TS: Object.keys(TOOL_CLASSES); dicts keep insertion order
+    # The web tools are in `all` only: they reach the network, so a narrower preset leaves them out (ADR-045).
     # `todo` is in every preset: it changes nothing outside the conversation (ADR-042).
     "coding": ("read", "bash", "edit", "write", "todo"),
     "read_only": ("read", "grep", "find", "ls", "todo"),
@@ -41,10 +51,16 @@ def allows_mcp(names: Sequence[str]) -> bool:
     return not WRITE_TOOLS.isdisjoint(names)  # TS: names.some((n) => WRITE_TOOLS.has(n))
 
 
-def build_tools(names: Sequence[str], *, bash: bool) -> list[Tool]:
+def build_tools(names: Sequence[str], *, bash: bool, web: bool = False, search_key: str | None = None) -> list[Tool]:
     """Instances of the named tools, in order.
 
     `bash` is dropped unless enabled: the server setting overrides what a session stores,
-    since the tool runs unsandboxed. Unknown names (a tool removed since) are skipped.
+    since the tool runs unsandboxed. The web tools likewise unless `web` (ADR-045); `web_search`
+    gets the user's `search_key`. Unknown names (a tool removed since) are skipped.
     """
-    return [TOOL_CLASSES[name]() for name in names if name in TOOL_CLASSES and (bash or name != "bash")]
+    tools: list[Tool] = []
+    for name in names:
+        if name not in TOOL_CLASSES or (name == "bash" and not bash) or (name in WEB_TOOLS and not web):
+            continue
+        tools.append(WebSearchTool(search_key) if name == "web_search" else TOOL_CLASSES[name]())
+    return tools
