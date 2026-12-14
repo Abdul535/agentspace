@@ -6,6 +6,7 @@ roles, which exist for the person reading the chat. Before every model call,
 `AgentMessage` and `convertToLlm` (`coding-agent/src/core/messages.ts`).
 """
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
@@ -70,6 +71,7 @@ SUMMARY_SUFFIX = "\n</summary>"
 
 # How many paths an undo note names before it only counts the rest, so a big undo can't fill the context.
 UNDO_NOTE_MAX_PATHS = 50
+UNDO_NOTE_MAX_PATH_CHARS = 200
 
 
 def escape_summary(text: str) -> str:
@@ -79,10 +81,17 @@ def escape_summary(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def shorten(path: str, limit: int = UNDO_NOTE_MAX_PATH_CHARS) -> str:
+    """`path`, cut to `limit` characters with an ellipsis when longer."""
+    return path if len(path) <= limit else path[: limit - 1] + "…"
+
+
 def undo_note(message: FileUndoMessage) -> str:
     """What the model reads about an undo: which files went back, so it doesn't trust what it remembers of them."""
     verbs = {"added": "removed", "modified": "restored", "deleted": "restored"}
-    shown = [f"- {f.path} ({verbs[f.change]})" for f in message.files[:UNDO_NOTE_MAX_PATHS]]
+    # Each path is JSON-quoted and cut short: a file name can hold newlines, and must stay data on its own line
+    # rather than forge lines of this app message.
+    shown = [f"- {json.dumps(shorten(f.path))} ({verbs[f.change]})" for f in message.files[:UNDO_NOTE_MAX_PATHS]]
     if len(message.files) > UNDO_NOTE_MAX_PATHS:
         shown.append(f"- and {len(message.files) - UNDO_NOTE_MAX_PATHS} more")
     turns = "one turn" if message.turns == 1 else f"{message.turns} turns"
