@@ -1,7 +1,8 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, BookOpen, Brain, ChevronRight, RotateCw } from "lucide-react";
+import { AlertCircle, BookOpen, Brain, ChevronRight, RotateCw, Undo2 } from "lucide-react";
+import { Fragment, type ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
@@ -14,6 +15,7 @@ import type {
   ApprovalRequest,
   AssistantMessage,
   CompactionSummaryMessage,
+  FileUndoMessage,
   Message,
   ToolResultMessage,
 } from "@/lib/api/client";
@@ -43,6 +45,7 @@ export function MessageList({
   toolDetails,
   approvals,
   running,
+  afterMessage,
 }: {
   messages: Message[];
   draft: string | null;
@@ -53,55 +56,68 @@ export function MessageList({
   approvals: Approvals;
   /** A run is going: a discarded try at the end awaits its retry, and a call with no result is still running rather than unfinished. */
   running: boolean;
+  /** Extra controls placed after a message, by its index: each turn's undo (ADR-050). */
+  afterMessage?: Map<number, ReactNode>;
 }) {
   const results = new Map<string, ToolResultMessage>();
   for (const message of messages) {
     if (message.role === "tool_result") results.set(message.tool_call_id, message);
   }
 
+  // One transcript message as the chat shows it; null for roles shown elsewhere (tool results render in their call).
+  const renderMessage = (message: Message, index: number): ReactNode => {
+    if (message.role === "user") {
+      const text = textOf(message.content);
+      return (
+        <div key={index} className="flex max-w-[85%] flex-col items-end gap-2 self-end">
+          <ImageThumbnails srcs={imagesOf(message.content).map(imageSrc)} className="justify-end" />
+          <UserText text={text} />
+        </div>
+      );
+    }
+    if (message.role === "assistant") {
+      if (message.retried) {
+        // Last, with no run going: Stop (or a server restart) came during the wait, before the retry.
+        const stopped = !running && index === messages.length - 1;
+        return (
+          <DiscardedTry key={index} message={message} try={tryNumber(messages, index)} stopped={stopped} />
+        );
+      }
+      const previous = messages[index - 1];
+      return (
+        <AssistantReply
+          key={index}
+          message={message}
+          afterRetries={previous?.role === "assistant" && previous.retried === true}
+          results={results}
+          pendingTools={pendingTools}
+          toolOutput={toolOutput}
+          toolDetails={toolDetails}
+          approvals={approvals}
+          running={running}
+        />
+      );
+    }
+    if (message.role === "notice") {
+      return <Notice key={index} text={message.text} />;
+    }
+    if (message.role === "compaction_summary") {
+      return <CompactionDivider key={index} message={message} />;
+    }
+    if (message.role === "file_undo") {
+      return <UndoDivider key={index} message={message} />;
+    }
+    return null;
+  };
+
   return (
     <div className="flex flex-col gap-6">
-      {messages.map((message, index) => {
-        if (message.role === "user") {
-          const text = textOf(message.content);
-          return (
-            <div key={index} className="flex max-w-[85%] flex-col items-end gap-2 self-end">
-              <ImageThumbnails srcs={imagesOf(message.content).map(imageSrc)} className="justify-end" />
-              <UserText text={text} />
-            </div>
-          );
-        }
-        if (message.role === "assistant") {
-          if (message.retried) {
-            // Last, with no run going: Stop (or a server restart) came during the wait, before the retry.
-            const stopped = !running && index === messages.length - 1;
-            return (
-              <DiscardedTry key={index} message={message} try={tryNumber(messages, index)} stopped={stopped} />
-            );
-          }
-          const previous = messages[index - 1];
-          return (
-            <AssistantReply
-              key={index}
-              message={message}
-              afterRetries={previous?.role === "assistant" && previous.retried === true}
-              results={results}
-              pendingTools={pendingTools}
-              toolOutput={toolOutput}
-              toolDetails={toolDetails}
-              approvals={approvals}
-              running={running}
-            />
-          );
-        }
-        if (message.role === "notice") {
-          return <Notice key={index} text={message.text} />;
-        }
-        if (message.role === "compaction_summary") {
-          return <CompactionDivider key={index} message={message} />;
-        }
-        return null;
-      })}
+      {messages.map((message, index) => (
+        <Fragment key={index}>
+          {renderMessage(message, index)}
+          {afterMessage?.get(index)}
+        </Fragment>
+      ))}
       {draftThinking && <Thinking text={draftThinking} streaming={!draft} />}
       {draft !== null && (
         <Streamdown plugins={plugins} isAnimating animated={streamAnimation}>
@@ -151,6 +167,50 @@ function Notice({ text }: { text: string }) {
       <span className="text-balance text-center">{text}</span>
       <div className="h-px flex-1 bg-border" />
     </div>
+  );
+}
+
+// What an undo did to each path, as the divider lists it.
+const UNDONE: Record<FileUndoMessage["files"][number]["change"], string> = {
+  added: "removed",
+  modified: "restored",
+  deleted: "brought back",
+};
+
+// Where the user undid file changes (ADR-050): which files went back. The model reads it before the next prompt.
+function UndoDivider({ message }: { message: FileUndoMessage }) {
+  const count = message.files.length;
+  const turns = message.turns === 1 ? "a turn" : `${message.turns} turns`;
+  return (
+    <Collapsible className="flex flex-col gap-2">
+      <CollapsibleTrigger
+        disabled={count === 0}
+        className="group flex items-center gap-3 text-xs text-muted-foreground hover:text-foreground disabled:hover:text-muted-foreground"
+      >
+        <div className="h-px flex-1 bg-border" />
+        <span className="flex items-center gap-1.5 text-balance">
+          {count > 0 && <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />}
+          <Undo2 className="size-3.5" strokeWidth={1.75} aria-hidden />
+          Undid the file changes of {turns} ·{" "}
+          <span className="tabular-nums">{count === 0 ? "no file differed" : `${count} file${count === 1 ? "" : "s"} put back`}</span>
+        </span>
+        <div className="h-px flex-1 bg-border" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="border">
+          {message.files.map((file) => (
+            <li key={file.path} className="flex items-center justify-between gap-3 border-b px-2.5 py-1.5 last:border-b-0">
+              <span className="truncate font-mono text-xs" title={file.path}>
+                {file.path}
+              </span>
+              <span className="shrink-0 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+                {UNDONE[file.change]}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

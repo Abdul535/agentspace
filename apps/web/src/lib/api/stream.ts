@@ -60,6 +60,18 @@ export async function* streamCompact(sessionId: string, signal: AbortSignal): As
   );
 }
 
+/** Put the files back to before a turn, later turns' changes included (ADR-050); streams like `streamPrompt`. */
+export async function* streamUndo(sessionId: string, snapshotId: string, signal: AbortSignal): AsyncGenerator<RunStreamItem> {
+  const path = `${encodeURIComponent(sessionId)}/snapshots/${encodeURIComponent(snapshotId)}/undo`;
+  yield* readEvents(
+    await fetch(`/api/sessions/${path}`, {
+      method: "POST",
+      headers: { ...(await authHeaders()), accept: "text/event-stream" },
+      signal,
+    }),
+  );
+}
+
 /**
  * Attach to a session's run: a `run_snapshot` first, then live events until the run ends.
  *

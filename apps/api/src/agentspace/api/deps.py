@@ -13,7 +13,7 @@ from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, Unknown
 from agentspace.auth import AuthUser, require_user
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
-from agentspace.runs import QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
+from agentspace.runs import Claim, QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
 from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
 from agentspace.session.models import LOCAL_USER_ID, RunKind, SessionRow, UserRow
@@ -177,10 +177,11 @@ async def queue_run(
     *,
     prompt: UserMessage | None = None,
     refuse: Refuse | None = None,
+    claim: Claim | None = None,
 ) -> QueuedRun:
     """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy, 429 at the cap, 422 no work."""
     try:
-        return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse)
+        return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse, claim=claim)
     except SessionBusyError as exc:
         # TS: raising HTTPException ends the request with that status, like `throw new HTTPException(409)` in Hono.
         raise HTTPException(status.HTTP_409_CONFLICT, "This session is already running a prompt.") from exc

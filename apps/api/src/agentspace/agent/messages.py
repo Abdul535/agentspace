@@ -33,10 +33,28 @@ class CompactionSummaryMessage(BaseModel):
     timestamp: int = Field(default_factory=now_ms)
 
 
+class UndoneFile(BaseModel):
+    """One path an undo put back: `added` files were removed, `modified` and `deleted` ones were written back."""
+
+    path: str
+    change: Literal["added", "modified", "deleted"]
+    """How the path had changed since the snapshot (what the undo reversed)."""
+
+
+class FileUndoMessage(BaseModel):
+    """The user undid the file changes of one or more turns (ADR-050); the model reads it before the next prompt."""
+
+    role: Literal["file_undo"] = "file_undo"
+    files: list[UndoneFile]
+    turns: int
+    """How many turns' changes were undone: the one picked and every later one that changed files."""
+    timestamp: int = Field(default_factory=now_ms)
+
+
 # Any message a transcript can hold; `role` tells them apart when parsing JSON.
 # TS: type AgentMessage = Message | NoticeMessage | ..., one flat union narrowed by `role`.
 type AgentMessage = Annotated[
-    UserMessage | AssistantMessage | ToolResultMessage | NoticeMessage | CompactionSummaryMessage,
+    UserMessage | AssistantMessage | ToolResultMessage | NoticeMessage | CompactionSummaryMessage | FileUndoMessage,
     Field(discriminator="role"),
 ]
 
@@ -50,6 +68,9 @@ SUMMARY_PREFIX = (
 )
 SUMMARY_SUFFIX = "\n</summary>"
 
+# How many paths an undo note names before it only counts the rest, so a big undo can't fill the context.
+UNDO_NOTE_MAX_PATHS = 50
+
 
 def escape_summary(text: str) -> str:
     """The summary with every angle bracket escaped, so no tag inside it can close the wrapper early."""
@@ -58,10 +79,33 @@ def escape_summary(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def undo_note(message: FileUndoMessage) -> str:
+    """What the model reads about an undo: which files went back, so it doesn't trust what it remembers of them."""
+    verbs = {"added": "removed", "modified": "restored", "deleted": "restored"}
+    shown = [f"- {f.path} ({verbs[f.change]})" for f in message.files[:UNDO_NOTE_MAX_PATHS]]
+    if len(message.files) > UNDO_NOTE_MAX_PATHS:
+        shown.append(f"- and {len(message.files) - UNDO_NOTE_MAX_PATHS} more")
+    turns = "one turn" if message.turns == 1 else f"{message.turns} turns"
+    listing = "\n".join(shown) if shown else "(no file differed by then)"
+    return (
+        "(From the app, not a request.) The user undid the file changes of "
+        f"{turns}. These files are back to how they were before:\n{listing}\n"
+        "Read a file again before relying on what you remember of it."
+    )
+
+
+def undo_summary(message: FileUndoMessage) -> str:
+    """One line for a reader (an export): how many files an undo put back."""
+    count = len(message.files)
+    files = "1 file" if count == 1 else f"{count} files"
+    turns = "1 turn" if message.turns == 1 else f"{message.turns} turns"
+    return f"File changes undone ({turns}): {files} put back as they were."
+
+
 def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
-    """The default converter: summaries become user messages, notices are dropped, the rest pass through."""
+    """The default converter: summaries and undo notes become user messages, notices are dropped, the rest pass."""
     out: list[Message] = []
-    for m in messages:
+    for index, m in enumerate(messages):
         # TS: `match` on classes is a switch over `instanceof` checks.
         match m:
             case CompactionSummaryMessage():
@@ -72,6 +116,10 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
                 )
             case UserMessage() | AssistantMessage() | ToolResultMessage():
                 out.append(m)
+            case FileUndoMessage():
+                # Only once something follows: a note at the end would make the agent reply to it on its own.
+                if index < len(messages) - 1:
+                    out.append(UserMessage(content=undo_note(m), timestamp=m.timestamp))
             case NoticeMessage():
                 pass
     return out

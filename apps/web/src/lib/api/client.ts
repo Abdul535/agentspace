@@ -26,6 +26,10 @@ export type SessionDetail = Schemas["SessionDetail"];
 export type Message = Schemas["AgentMessage"];
 export type NoticeMessage = Schemas["NoticeMessage"];
 export type CompactionSummaryMessage = Schemas["CompactionSummaryMessage"];
+export type FileUndoMessage = Schemas["FileUndoMessage"];
+// A turn that wrote files and how undoing it would change them (ADR-050).
+export type TurnSnapshot = Schemas["TurnSnapshotPublic"];
+export type FileChange = Schemas["FileChange"];
 export type UserMessage = Schemas["UserMessage"];
 export type AssistantMessage = Schemas["AssistantMessage"];
 export type ToolResultMessage = Schemas["ToolResultMessage"];

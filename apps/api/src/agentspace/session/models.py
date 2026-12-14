@@ -224,8 +224,9 @@ class TodoRow(SQLModel, table=True):
 # server stopped or went silent (ADR-029).
 type RunStatus = Literal["queued", "running", "done", "aborted", "error", "interrupted"]
 
-# What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), or a compaction.
-type RunKind = Literal["continue", "compact"]
+# What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), a compaction,
+# or an undo of file changes (ADR-050).
+type RunKind = Literal["continue", "compact", "undo"]
 
 # A run that holds its session's slot: waiting for a worker or driven by one.
 ACTIVE_STATUSES = "status IN ('queued', 'running')"

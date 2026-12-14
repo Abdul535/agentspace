@@ -150,9 +150,20 @@ ADR-003 stays as it is for steps 1–25.
     text). A keyboard-driven `/` menu in the composer lists templates then skills, a
     Templates page creates, edits and deletes them, and the chat folds a skill command
     into a "Skill: <name>" block.
-38. [ ] **Undo file changes.** Snapshot the workspace before each turn's writes
+38. [x] **Undo file changes.** (built, ADR-050) Snapshot the workspace before each turn's writes
     and let the user roll a turn back. *opencode:* `snapshot.ts`. pi has no
     equivalent.
+    Built as follows (ADR-050): `workspace/snapshots.py` keeps a shadow git repo
+    outside the workspace (next to it locally, in the sandbox's home for a
+    sandbox) and drives it through `Workspace.exec`, so both backends work and the
+    user's own `.git` is never touched. The first non-read-only tool call of a run
+    captures "before"; the run's end captures "after" (`undo/turns.py`), with
+    `.gitignore`, `.git`, `node_modules`, files over 10 MiB and workspaces over
+    20,000 files or 200 MiB left out or marked unavailable with why. Undo is a run
+    kind (`undo`) queued like any other run, so it never races the agent; undoing
+    a turn also undoes the turns after it. The model gets a note listing the files
+    put back before its next prompt. Each turn in the chat has an "Undo file
+    changes" control with a confirm that lists the files.
 39. [ ] **Versioned workspace.** Keep every snapshot as a history of the
     workspace's files: browse, diff and restore any version, and give each
     branch (step 25) its own line of versions. Builds on step 38.

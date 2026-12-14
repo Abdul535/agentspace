@@ -11,6 +11,7 @@ ADR-009 places the threshold and overflow checks in `stream_run` in the sessions
 """
 
 import logging
+import posixpath
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +47,8 @@ from agentspace.runs import ActiveRun, LoopFn
 from agentspace.session.models import RunKind, SessionRow
 from agentspace.tools import allows_mcp, build_tools
 from agentspace.tools.subagent import SUBAGENT, Delegate, SubagentTool
+from agentspace.undo.store import SnapshotStore
+from agentspace.undo.turns import TurnRecorder, undo_files
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import SandboxWorkspace
@@ -58,6 +61,7 @@ from agentspace.workspace.sandboxes import (
     skills_folder,
     workspace_folder,
 )
+from agentspace.workspace.snapshots import WorkspaceSnapshots
 
 log = logging.getLogger(__name__)
 
@@ -71,6 +75,13 @@ class Run:
     provider: Provider
     workspace: Path
     active: ActiveRun
+
+
+# The folder next to the session folders that holds each local session's shadow repository (ADR-050).
+SNAPSHOTS_FOLDER = ".snapshots"
+
+# Told when a sandbox starts, is ready, or fails to start.
+type OnStatus = Callable[[WorkspaceStatus, str | None], Awaitable[None]]
 
 
 # Looks up the session model in the catalog when the run needs it; None when the catalog doesn't know it.
@@ -92,6 +103,72 @@ def model_lookup(model: str, catalog: OpenRouterCatalog) -> ModelLookup:
     return lookup
 
 
+def session_workspace(
+    session: SessionRow,
+    folder: Path,
+    *,
+    settings: Settings,
+    sandboxes: Sandboxes | None,
+    skills: list[Skill],
+    on_status: OnStatus,
+) -> tuple[Workspace, list[Skill], WorkspaceSnapshots]:
+    """The session's workspace, its skills as tools reach them (copied into a sandbox, or in place), and snapshots.
+
+    `folder` is the session's folder on this server (the local backend). The shadow repository sits next to the
+    workspace folder, never inside it (ADR-050).
+    """
+    if settings.workspace_backend == "local":
+        workspace = LocalWorkspace(folder, read_roots=[skill.base_dir for skill in skills])
+        git_dir = (folder.parent / SNAPSHOTS_FOLDER / session.workspace_session_id).resolve()
+        return workspace, skills, WorkspaceSnapshots(workspace, git_dir=str(git_dir))
+    if sandboxes is None:
+        raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
+    open_box = session_box(
+        sandboxes,
+        # A subagent's session shares its parent's sandbox (ADR-052).
+        name=sandbox_name(settings.sandbox_prefix, session.workspace_session_id),
+        labels={"agentspace.session": session.workspace_session_id, "agentspace.prefix": settings.sandbox_prefix},
+        skills=skills,
+        on_status=on_status,
+    )
+    # Opened on the first tool call, not here: a run that only chats never wakes or pays for a sandbox.
+    sandbox = SandboxWorkspace(
+        open_box,
+        root=workspace_folder(sandboxes.home),
+        read_roots=[skills_folder(sandboxes.home)],
+        default_timeout=settings.sandbox_exec_timeout_seconds,
+    )
+    git_dir = posixpath.join(sandboxes.home, ".agentspace", "snapshots")
+    copied = [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
+    return sandbox, copied, WorkspaceSnapshots(sandbox, git_dir=git_dir)
+
+
+def undo_recipe(
+    session: SessionRow,
+    folder: Path,
+    active: ActiveRun,
+    *,
+    settings: Settings,
+    sandboxes: Sandboxes | None,
+    store: SnapshotStore,
+) -> LoopFn:
+    """An undo run (ADR-050): open the workspace (waking a sleeping sandbox) and put the claimed turns' files back."""
+
+    async def undo(emit: Emit) -> None:
+        """The run's whole body; it never calls the model."""
+
+        async def on_status(status: WorkspaceStatus, error: str | None) -> None:
+            """The same "starting the computer" states a turn shows."""
+            await emit(WorkspaceStatusEvent(status=status, error=error))
+
+        _, _, snapshots = session_workspace(
+            session, folder, settings=settings, sandboxes=sandboxes, skills=[], on_status=on_status
+        )
+        await undo_files(snapshots, store, run_id=active.run_id, emit=emit)
+
+    return undo
+
+
 def run_recipe(
     run: Run,
     kind: RunKind,
@@ -104,6 +181,7 @@ def run_recipe(
     allow_tool: AllowTool | None = None,
     search_key: str | None = None,
     delegate: Delegate | None = None,
+    snapshot_store: SnapshotStore | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -115,6 +193,8 @@ def run_recipe(
     (none: it lasts for this run only). `search_key` is the user's Tavily key for `web_search` (ADR-045).
     `delegate` runs a child for the `subagent` tool (ADR-052); none, or a child's run, leaves the tool out.
     A child's run works in its parent's workspace, without MCP tools, with `subagent_max_turns`.
+    With `snapshot_store`, a turn that writes files snapshots them first, so it can be undone (ADR-050); a
+    child's run takes none, since its writes fall inside its parent's turn, which snapshotted before calling it.
     """
     session = run.session
     active = run.active
@@ -143,6 +223,8 @@ def run_recipe(
 
     if kind == "compact":
         return compact_only
+    if kind == "undo":
+        raise ValueError("An undo run is built with `undo_recipe`.")
 
     async def find_model() -> ModelInfo | None:
         """The model's catalog entry, or None when there's no catalog or it doesn't know the model."""
@@ -155,6 +237,8 @@ def run_recipe(
     # A subagent works in its parent's sandbox, on the same files (ADR-052).
     box_name = sandbox_name(settings.sandbox_prefix, session.workspace_session_id)
     child = session.parent_session_id is not None
+    # Takes the turn's snapshots once the workspace is open; None without a store, or in a child's run (ADR-050).
+    recorder: TurnRecorder | None = None
 
     async def context_files_for(workspace: Workspace) -> list[ContextFile]:
         """The workspace's AGENTS.md and CLAUDE.md for this run's prompt (ADR-041)."""
@@ -168,33 +252,17 @@ def run_recipe(
                 return []
         return await load_context_files(workspace)
 
-    def workspace_for(emit: Emit, skills: list[Skill]) -> tuple[Workspace, list[Skill]]:
-        """This run's workspace, and the skills as its tools reach them (copied into a sandbox, or in place)."""
-        if settings.workspace_backend == "local":
-            return LocalWorkspace(run.workspace, read_roots=[skill.base_dir for skill in skills]), skills
-        if sandboxes is None:
-            raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
+    def workspace_for(emit: Emit, skills: list[Skill]) -> tuple[Workspace, list[Skill], WorkspaceSnapshots]:
+        """This run's workspace, its skills as its tools reach them, and its snapshots (ADR-050)."""
 
         async def on_status(status: WorkspaceStatus, error: str | None) -> None:
             """Tell the UI the sandbox is starting, ready or failed, so a wait is never blank."""
             if not finished:
                 await emit(WorkspaceStatusEvent(status=status, error=error))
 
-        open_box = session_box(
-            sandboxes,
-            name=box_name,
-            labels={"agentspace.session": session.workspace_session_id, "agentspace.prefix": settings.sandbox_prefix},
-            skills=skills,
-            on_status=on_status,
+        return session_workspace(
+            session, run.workspace, settings=settings, sandboxes=sandboxes, skills=skills, on_status=on_status
         )
-        # Opened on the first tool call, not here: a run that only chats never wakes or pays for a sandbox.
-        workspace = SandboxWorkspace(
-            open_box,
-            root=workspace_folder(sandboxes.home),
-            read_roots=[skills_folder(sandboxes.home)],
-            default_timeout=settings.sandbox_exec_timeout_seconds,
-        )
-        return workspace, [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
 
     async def agent(
         emit: Emit,
@@ -222,7 +290,11 @@ def run_recipe(
 
         async def before_tool_call(ctx: BeforeToolCallContext) -> BeforeToolCallResult | None:
             """A tool not loaded yet is refused first, so the user is never asked about a call that can't run."""
-            return await offer.before_tool_call(ctx) or await approvals.before_tool_call(ctx)
+            decision = await offer.before_tool_call(ctx) or await approvals.before_tool_call(ctx)
+            # Allowed calls only, so a denied write never costs a snapshot (ADR-050).
+            if decision is None and recorder is not None:
+                await recorder.before_tool_call(ctx.tool_call.name)
+            return decision
 
         await run_loop(
             provider=run.provider,
@@ -286,6 +358,9 @@ def run_recipe(
         try:
             await run_once(emit)
         finally:
+            # Also on a stop or a failure: what the turn wrote so far can be undone too (ADR-050).
+            if recorder is not None:
+                await recorder.finish(len(active.messages))
             finished = True
 
     async def run_once(emit: Emit) -> None:
@@ -301,7 +376,17 @@ def run_recipe(
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
         # One workspace for the whole run, so a retry after compaction reuses the sandbox it opened.
-        workspace, skills = workspace_for(emit, found_skills)
+        workspace, skills, snapshots = workspace_for(emit, found_skills)
+        if snapshot_store is not None and not child:
+            nonlocal recorder
+            recorder = TurnRecorder(
+                snapshots,
+                snapshot_store,
+                session_id=session.id,
+                user_id=session.user_id,
+                run_id=active.run_id,
+                start_index=active.history_size,
+            )
         # Read once per run, so an edit shows on the next run; the UI says what was followed, cut or skipped.
         context_files = await context_files_for(workspace)
         if context_files:

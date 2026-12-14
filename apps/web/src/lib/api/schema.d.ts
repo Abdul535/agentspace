@@ -296,6 +296,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Snapshots
+         * @description The session's turns that wrote files, oldest first, each with what undoing it would change.
+         *
+         *     Read from the database only: listing never wakes a sleeping sandbox.
+         */
+        get: operations["list_snapshots_sessions__session_id__snapshots_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/snapshots/{snapshot_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Turn
+         * @description Put the files back to how they were before this turn, undoing every later turn's file changes too.
+         *
+         *     Queued as a run, so nothing else runs on the session meanwhile, and streamed like `.../compact`. The run
+         *     saves a `file_undo` message, or a notice saying why it failed. Needs no model or API key.
+         */
+        post: operations["undo_turn_sessions__session_id__snapshots__snapshot_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models": {
         parameters: {
             query?: never;
@@ -790,7 +835,7 @@ export interface components {
             new_messages: components["schemas"]["AgentMessage"][];
         };
         AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"];
         /**
          * AgentStartEvent
          * @description A run started.
@@ -1058,6 +1103,36 @@ export interface components {
         };
         /** @enum {string} */
         ExportFormat: "markdown" | "html";
+        /**
+         * FileChange
+         * @description One path that differs between two snapshots, seen from the earlier one.
+         */
+        FileChange: {
+            /** Path */
+            path: string;
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "added" | "modified" | "deleted";
+        };
+        /**
+         * FileUndoMessage
+         * @description The user undid the file changes of one or more turns (ADR-050); the model reads it before the next prompt.
+         */
+        FileUndoMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "file_undo";
+            /** Files */
+            files: components["schemas"]["UndoneFile"][];
+            /** Turns */
+            turns: number;
+            /** Timestamp */
+            timestamp?: number;
+        };
         /** @enum {string} */
         FireOutcome: "firing" | "queued" | "skipped" | "failed";
         /**
@@ -1828,6 +1903,8 @@ export interface components {
             tokens: number;
         };
         /** @enum {string} */
+        SnapshotStatus: "recording" | "ready" | "unavailable" | "undone";
+        /** @enum {string} */
         StopReason: "stop" | "length" | "tool_use" | "error" | "aborted";
         /**
          * StreamedNumber
@@ -2120,6 +2197,29 @@ export interface components {
             tool_results: components["schemas"]["ToolResultMessage"][];
         };
         /**
+         * TurnSnapshotPublic
+         * @description One turn that wrote files, as the chat shows it under the turn.
+         */
+        TurnSnapshotPublic: {
+            /** Id */
+            id: string;
+            /** Start Index */
+            start_index: number;
+            /** End Index */
+            end_index: number | null;
+            status: components["schemas"]["SnapshotStatus"];
+            /** Reason */
+            reason: string | null;
+            /** Files */
+            files: components["schemas"]["FileChange"][] | null;
+            /** Undo Files */
+            undo_files: components["schemas"]["FileChange"][] | null;
+            /** Later Turns */
+            later_turns: number;
+            /** Undoable */
+            undoable: boolean;
+        };
+        /**
          * TurnStartEvent
          * @description A new turn: one model request plus the tool calls it makes.
          */
@@ -2131,6 +2231,19 @@ export interface components {
             type: "turn_start";
             /** Turn */
             turn: number;
+        };
+        /**
+         * UndoneFile
+         * @description One path an undo put back: `added` files were removed, `modified` and `deleted` ones were written back.
+         */
+        UndoneFile: {
+            /** Path */
+            path: string;
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "added" | "modified" | "deleted";
         };
         /**
          * Usage
@@ -2696,6 +2809,76 @@ export interface operations {
                     "text/markdown": string;
                     "text/html": string;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_snapshots_sessions__session_id__snapshots_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnSnapshotPublic"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    undo_turn_sessions__session_id__snapshots__snapshot_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The run's events, as SSE. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AgentEvent"];
+                };
+            };
+            /** @description A run is going; wait for it to finish, then undo. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

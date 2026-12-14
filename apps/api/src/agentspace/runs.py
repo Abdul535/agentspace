@@ -139,6 +139,8 @@ class RunRefusedError(Exception):
 
 # Says why a run of this transcript would be pointless, or None to queue it.
 type Refuse = Callable[[list[AgentMessage]], str | None]
+# Records what the run with this id needs inside the queueing transaction, or says why it can't be queued.
+type Claim = Callable[[AsyncSession, str], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
@@ -395,12 +397,14 @@ class RunManager:
         *,
         prompt: UserMessage | None = None,
         refuse: Refuse | None = None,
+        claim: Claim | None = None,
     ) -> QueuedRun:
         """Queue a run of the session for a worker, saving `prompt` first; one transaction (ADR-037 §3).
 
         Raises `SessionBusyError` if the session has a run, `TooManyRunsError` if the user is at their cap,
-        and `RunRefusedError` if `refuse` finds nothing for the run to do, or the session is a subagent's.
-        Nothing is queued or saved then.
+        and `RunRefusedError` if `refuse` finds nothing for the run to do, the session is a subagent's, or
+        `claim` refuses. Nothing is queued or saved then. `claim` writes what the run will need (an undo's
+        target, ADR-050) in the same transaction, while the session's slot is held.
         """
         # A subagent's session exists to answer its parent's call; it only runs inside that call (ADR-052).
         if session.parent_session_id is not None:
@@ -435,6 +439,8 @@ class RunManager:
             # No other run can append now, so this is the full transcript, and it stays so until we commit.
             history = await store.messages(session.id)
             if refuse is not None and (reason := refuse(history)):
+                raise RunRefusedError(reason)
+            if claim is not None and (reason := await claim(db, run_id)):
                 raise RunRefusedError(reason)
             # Written before the commit: once committed, a worker may append, and `begin` clears the Stream.
             start_id = await self.log.begin(session.id, run_id, len(history))

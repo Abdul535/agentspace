@@ -12,7 +12,13 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Literal, Protocol
 
-from agentspace.agent.messages import AgentMessage, CompactionSummaryMessage, NoticeMessage
+from agentspace.agent.messages import (
+    AgentMessage,
+    CompactionSummaryMessage,
+    FileUndoMessage,
+    NoticeMessage,
+    undo_summary,
+)
 from agentspace.ai.messages import (
     AssistantMessage,
     ImageContent,
@@ -225,6 +231,8 @@ class MarkdownWriter:
                 return f"### Earlier messages were summarized · {when(message.timestamp)}\n\n{message.summary}\n\n"
             case NoticeMessage():
                 return f"*{message.text}*\n\n"
+            case FileUndoMessage():
+                return f"*{undo_summary(message)}*\n\n"
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks as they are (tool output fenced and cut), each image as a note."""
@@ -368,6 +376,8 @@ class HtmlWriter:
                 return self.box("Earlier messages were summarized", when(message.timestamp), body, " summary")
             case NoticeMessage():
                 return f'<p class="notice">{esc(message.text)}</p>\n'
+            case FileUndoMessage():
+                return f'<p class="notice">{esc(undo_summary(message))}</p>\n'
 
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks escaped (tool output cut), images embedded while the budget lasts."""
