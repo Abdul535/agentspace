@@ -142,6 +142,11 @@ const RESULTS: Record<string, { ok: boolean; text: (name: string) => string }> =
     text: () => "That sign-in link expired or was already used. Press Sign in on the server to start again.",
   },
   failed: { ok: false, text: (name) => `Sign-in to ${name} didn't finish. The reason is on its card below.` },
+  wrong_browser: {
+    ok: false,
+    text: (name) =>
+      `That sign-in to ${name} was started in another browser, so it wasn't used. Press Sign in here to start again.`,
+  },
 };
 
 // The banner after coming back from a provider's sign-in page; dismissing it clears the URL.

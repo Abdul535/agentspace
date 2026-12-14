@@ -21,7 +21,7 @@ from typing import Annotated, Literal, Self
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Security, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ColumnElement
@@ -36,7 +36,7 @@ from agentspace.mcp.client import McpClient, McpError, StdioClient
 from agentspace.mcp.egress import BlockedAddressError
 from agentspace.mcp.http import HttpClient, SignInRequiredError
 from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioServer
-from agentspace.mcp.sign_in import McpSignIn, SignInError
+from agentspace.mcp.sign_in import PENDING_TTL, McpSignIn, SignInError
 from agentspace.session.models import McpServerRow, SignInStatus, UserRow, utcnow
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -577,9 +577,18 @@ def web_url_for(request: Request, settings: Settings) -> str:
     )
 
 
+# Ties a sign-in to the browser that started it (ADR-047 §1); one per browser, shared by its tabs.
+BROWSER_COOKIE = "mcp_oauth_browser"
+
+
 @router.post("/{server_id}/sign-in")
 async def start_sign_in(
-    row: ServerRowDep, request: Request, settings: SettingsDep, box: SecretBoxDep, sign_in: SignInDep
+    row: ServerRowDep,
+    request: Request,
+    response: Response,
+    settings: SettingsDep,
+    box: SecretBoxDep,
+    sign_in: SignInDep,
 ) -> SignInStart:
     """Start an OAuth sign-in to a remote server: the provider's page to send the browser to (ADR-047 §1).
 
@@ -589,10 +598,21 @@ async def start_sign_in(
     url = plain_url(row, box)
     if url is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Only a remote (URL) server can be signed in to.")
+    web_url = web_url_for(request, settings)
+    browser = request.cookies.get(BROWSER_COOKIE) or secrets.token_urlsafe(32)
     try:
-        authorization_url = await sign_in.start(row.user_id, row.id, url, web_url_for(request, settings))
+        authorization_url = await sign_in.start(row.user_id, row.id, url, web_url, browser)
     except SignInError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    # HttpOnly: page scripts can't read it. Lax: sent on the provider's top-level redirect back to us.
+    response.set_cookie(
+        BROWSER_COOKIE,
+        browser,
+        max_age=int(PENDING_TTL.total_seconds()),
+        httponly=True,
+        samesite="lax",
+        secure=web_url.startswith("https://"),
+    )
     return SignInStart(authorization_url=authorization_url)
 
 
@@ -606,7 +626,6 @@ async def disconnect(row: ServerRowDep, sign_in: SignInDep, mcp: McpDep) -> None
 @callback_router.get("/mcp-oauth/callback", include_in_schema=False)
 async def sign_in_callback(
     request: Request,
-    settings: SettingsDep,
     sign_in: SignInDep,
     mcp: McpDep,
     state: str | None = None,
@@ -615,11 +634,11 @@ async def sign_in_callback(
     iss: str | None = None,
 ) -> RedirectResponse:
     """The provider sends the browser back here; we finish the sign-in and return it to the MCP page."""
-    done = await sign_in.finish(state, code, error, iss)
+    done = await sign_in.finish(state, code, error, iss, request.cookies.get(BROWSER_COOKIE))
     if done.result == "signed_in" and done.server_id is not None:
         # Connections made before the sign-in hold no token; the next run connects with it.
         await mcp.close_server(done.server_id)
-    web = done.web_url or (settings.public_web_url or "").rstrip("/")
     query = {"sign_in": done.result} if done.server_id is None else {"server": done.server_id, "sign_in": done.result}
-    target = httpx.URL(f"{web}/mcp").copy_merge_params(query)
-    return RedirectResponse(str(target), status_code=status.HTTP_303_SEE_OTHER)
+    # Relative: the browser is on the web app (it came through its `/api` rewrite) and stays there. Nothing saved
+    # with the sign-in, such as the address it started from, can send the browser to another site.
+    return RedirectResponse(str(httpx.URL("/mcp").copy_merge_params(query)), status_code=status.HTTP_303_SEE_OTHER)

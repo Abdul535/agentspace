@@ -56,9 +56,18 @@ stores them encrypted on our server. Runs read them from there and refresh them 
   32 random bytes; the row is keyed by its SHA-256 (a database leak doesn't reveal live states), and it's
   taken with one `DELETE … RETURNING`, so it works once, even if two callbacks race. Pending rows live
   10 minutes. Then the API answers `303` to `/mcp?server=<id>&sign_in=<result>`, where result is a fixed word
-  (`signed_in`, `cancelled`, `expired_link`, `failed`), never free text from the URL. A failure's message is
+  (`signed_in`, `cancelled`, `expired_link`, `wrong_browser`, `failed`), never free text from the URL. A failure's message is
   saved on the server's row, where the page reads it.
 - **The PKCE verifier** is encrypted in the pending row; it never reaches the browser.
+- **Bound to the browser that started it.** `state` alone proves the sign-in is one of ours, not that the
+  person finishing it started it: someone could start a sign-in to their own server and get another person
+  to approve it, which would put that person's tokens on the first one's server (login CSRF). So the start
+  sets an HttpOnly, `SameSite=Lax` cookie `mcp_oauth_browser` (Secure on https, one per browser, 10 minutes),
+  the pending sign-in keeps its hash, and a callback without the same cookie ends as `wrong_browser` before
+  the code is used. Found by the security review after the first commit.
+- **The callback redirects to a relative `/mcp?…`**, never to an address saved with the sign-in. The browser
+  is already on the web app (it came through its `/api` rewrite), so no stored or forged `Origin` can turn
+  our callback into an open redirect.
 - Checks: the authorization endpoint must be `https` (it's a link we hand the browser); token, registration
   and revocation endpoints are reached through the guard, which already refuses anything but public
   addresses; an `iss` on the callback must match the issuer (RFC 9207); the discovered issuer must match the

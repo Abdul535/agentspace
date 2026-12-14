@@ -52,7 +52,7 @@ MESSAGES: dict[SignInStatus, str] = {
 }
 
 # Which word the callback's redirect carries back to the MCP page; never free text from the URL.
-type SignInResult = Literal["signed_in", "cancelled", "expired_link", "failed"]
+type SignInResult = Literal["signed_in", "cancelled", "expired_link", "wrong_browser", "failed"]
 
 
 class SignInError(McpError):
@@ -61,12 +61,10 @@ class SignInError(McpError):
 
 @dataclass(frozen=True)
 class Finished:
-    """Where the callback sends the browser: the MCP page of the web app that started it, with the result."""
+    """How a callback ended, for the MCP page: the result, and the server when the `state` matched one."""
 
     result: SignInResult
     server_id: str | None
-    web_url: str | None
-    """The web app's address from the pending sign-in; None when the `state` matched none."""
 
 
 @dataclass(frozen=True)
@@ -112,8 +110,10 @@ class McpSignIn:
         ) as client:
             yield client
 
-    async def start(self, user_id: str, server_id: str, server_url: str, web_url: str) -> str:
+    async def start(self, user_id: str, server_id: str, server_url: str, web_url: str, browser: str) -> str:
         """Discover, register if needed, and save a pending sign-in; the authorization URL to send the browser to.
+
+        `browser` is the starting browser's id (an HttpOnly cookie): only a callback carrying it may finish.
 
         Raises `SignInError` with a message for the page when the server can't be signed in to.
         """
@@ -135,7 +135,12 @@ class McpSignIn:
             raise SignInError(str(exc)) from exc
         state = secrets.token_urlsafe(32)
         verifier, challenge = oauth.new_pkce()
-        flow = {"verifier": verifier, "server": server.model_dump(), "client": client.model_dump()}
+        flow = {
+            "verifier": verifier,
+            "browser": hash_state(browser),
+            "server": server.model_dump(),
+            "client": client.model_dump(),
+        }
         now = self.now()
         async with self.db_factory() as db:
             # Abandoned sign-ins of this user go now; the callback refuses expired ones anyway.
@@ -156,10 +161,15 @@ class McpSignIn:
             await db.commit()
         return oauth.authorization_url(server, client, state, challenge)
 
-    async def finish(self, state: str | None, code: str | None, error: str | None, iss: str | None) -> Finished:
-        """The callback: take the pending sign-in once, trade the code for tokens and save them."""
+    async def finish(
+        self, state: str | None, code: str | None, error: str | None, iss: str | None, browser: str | None
+    ) -> Finished:
+        """The callback: take the pending sign-in once, trade the code for tokens and save them.
+
+        `browser` is the cookie the callback came with; it must be the one the sign-in started with.
+        """
         if not state or len(state) > 512:
-            return Finished("expired_link", None, None)
+            return Finished("expired_link", None)
         async with self.db_factory() as db:
             # One statement, so two callbacks with the same `state` can't both take it.
             taken = await db.exec(
@@ -170,21 +180,25 @@ class McpSignIn:
             pending = taken.scalars().first()
             await db.commit()
         if pending is None:
-            return Finished("expired_link", None, None)
+            return Finished("expired_link", None)
         try:
             flow = json.loads(self.box.decrypt(pending.user_id, pending.flow))
             server = AuthServer.model_validate(flow["server"])
             client = OAuthClient.model_validate(flow["client"])
         except (SecretError, ValueError, KeyError) as exc:
             log.warning("MCP sign-in %s: unreadable pending sign-in: %s", pending.server_id, exc)
-            return Finished("failed", pending.server_id, None)
+            return Finished("failed", pending.server_id)
 
         def done(result: SignInResult) -> Finished:
-            """The outcome, back on the web app that started it (the redirect URI minus the callback's path)."""
-            return Finished(result, pending.server_id, client.redirect_uri.removesuffix(CALLBACK_PATH))
+            """The outcome for this sign-in's server."""
+            return Finished(result, pending.server_id)
 
         if pending.expires_at < self.now():
             return done("expired_link")
+        # Login CSRF: someone else's sign-in link, approved with this user's account, would otherwise save this
+        # user's tokens on the other person's server. Checked before the code is used.
+        if browser is None or not secrets.compare_digest(hash_state(browser), str(flow.get("browser", ""))):
+            return done("wrong_browser")
         if error is not None:
             # The user pressed "Cancel" (`access_denied`) or the provider refused: an earlier sign-in still stands.
             return done("cancelled" if error == "access_denied" else "failed")

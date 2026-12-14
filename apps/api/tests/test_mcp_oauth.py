@@ -187,7 +187,10 @@ def client(tmp_path: Path, fake: FakeProvider, auth: FakeAuthServer) -> Iterator
     )
     app = create_app(settings)
     use_fakes(app, provider=fake)
-    with TestClient(app, headers={"X-MCP-Admin-Token": ADMIN_TOKEN}, follow_redirects=False) as client:
+    # https, like the web app: the browser cookie is Secure, so it's only sent over https.
+    with TestClient(
+        app, base_url="https://testserver", headers={"X-MCP-Admin-Token": ADMIN_TOKEN}, follow_redirects=False
+    ) as client:
         app.state.mcp.make_http_transport = lambda: GuardedTransport(httpx.MockTransport(auth), resolve=dns())
         yield client
 
@@ -225,7 +228,7 @@ def test_a_server_that_wants_oauth_is_signed_in_and_its_tools_work(client: TestC
     assert registration["redirect_uris"] == [REDIRECT_URI] and registration["token_endpoint_auth_method"] == "none"
 
     back = client.get("/mcp-oauth/callback", params=auth.authorize(started["authorization_url"]))
-    assert back.status_code == 303 and back.headers["location"] == f"{WEB}/mcp?server={server_id}&sign_in=signed_in"
+    assert back.status_code == 303 and back.headers["location"] == f"/mcp?server={server_id}&sign_in=signed_in"
     assert sign_in_state(client, server_id) == {"status": "connected", "error": None}
     assert client.post(f"/mcp-servers/{server_id}/test").json()["ok"] is True
 
@@ -264,7 +267,7 @@ def test_cancelling_at_the_provider_leaves_the_server_as_it_was(client: TestClie
     started = client.post(f"/mcp-servers/{server_id}/sign-in").json()
     state = auth.authorize(started["authorization_url"])["state"]
     back = client.get("/mcp-oauth/callback", params={"error": "access_denied", "state": state})
-    assert back.headers["location"] == f"{WEB}/mcp?server={server_id}&sign_in=cancelled"
+    assert back.headers["location"] == f"/mcp?server={server_id}&sign_in=cancelled"
     assert sign_in_state(client, server_id) is None  # it never asked for a sign-in, and still has none
 
 
@@ -273,13 +276,13 @@ def test_a_callback_with_an_unknown_or_used_state_is_refused(client: TestClient,
     started = client.post(f"/mcp-servers/{server_id}/sign-in").json()
     query = auth.authorize(started["authorization_url"])
     forged = client.get("/mcp-oauth/callback", params={**query, "state": "made-up"})
-    assert forged.headers["location"] == f"{WEB}/mcp?sign_in=expired_link"
-    assert client.get("/mcp-oauth/callback").headers["location"] == f"{WEB}/mcp?sign_in=expired_link"
+    assert forged.headers["location"] == "/mcp?sign_in=expired_link"
+    assert client.get("/mcp-oauth/callback").headers["location"] == "/mcp?sign_in=expired_link"
 
     assert client.get("/mcp-oauth/callback", params=query).headers["location"].endswith("sign_in=signed_in")
     # The same callback again (a reload, or a replay): its pending sign-in was taken the first time.
     replay = client.get("/mcp-oauth/callback", params=query)
-    assert replay.headers["location"] == f"{WEB}/mcp?sign_in=expired_link"
+    assert replay.headers["location"] == "/mcp?sign_in=expired_link"
     # The state is stored only as its hash.
     assert db_rows("SELECT count(*) FROM mcp_oauth_pending") == [(0,)]
 
@@ -290,7 +293,7 @@ def test_a_sign_in_left_too_long_expires(client: TestClient, auth: FakeAuthServe
     query = auth.authorize(started["authorization_url"])
     db_rows("UPDATE mcp_oauth_pending SET expires_at = now() - interval '1 second'")
     back = client.get("/mcp-oauth/callback", params=query)
-    assert back.headers["location"] == f"{WEB}/mcp?server={server_id}&sign_in=expired_link"
+    assert back.headers["location"] == f"/mcp?server={server_id}&sign_in=expired_link"
 
 
 def test_a_code_from_another_issuer_is_never_exchanged(client: TestClient, auth: FakeAuthServer) -> None:
@@ -435,7 +438,8 @@ async def test_a_revoked_sign_in_mid_run_fails_the_call_and_says_to_sign_in_agai
     manager.auth_for = sign_in.auth_for
     try:
         await save_server(sign_in)
-        done = await sign_in.finish(**auth.authorize(await sign_in.start("u1", "srv", URL, WEB)), error=None, iss=None)
+        started = await sign_in.start("u1", "srv", URL, WEB, "b1")
+        done = await sign_in.finish(**auth.authorize(started), error=None, iss=None, browser="b1")
         assert done.result == "signed_in"
         config = HttpServer(id="srv", name="remote", url=URL, headers=())
         [tool] = await manager.tools_for("s1", LocalWorkspace(tmp_path), [config])
@@ -455,8 +459,8 @@ async def test_two_workers_refreshing_at_once_spend_the_refresh_token_once(tmp_p
     workers = workers_for(auth, engine, 2)
     try:
         await save_server(workers[0])
-        authorization_url = await workers[0].start("u1", "srv", URL, WEB)
-        done = await workers[0].finish(**auth.authorize(authorization_url), error=None, iss=None)
+        authorization_url = await workers[0].start("u1", "srv", URL, WEB, "b1")
+        done = await workers[0].finish(**auth.authorize(authorization_url), error=None, iss=None, browser="b1")
         assert done.result == "signed_in"
         auth.access_tokens.clear()
         auth.refresh_delay = 0.3  # the first refresh is still in flight when the second worker asks
@@ -504,3 +508,27 @@ def test_moving_a_server_to_another_url_drops_its_sign_in(client: TestClient, au
     client.patch(f"/mcp-servers/{server_id}", json={"url": "https://mcp.example.com/v2/mcp"})
     assert sign_in_state(client, server_id) is None
     assert db_rows("SELECT count(*) FROM mcp_oauth") == [(0,)]
+
+
+def test_a_sign_in_link_finished_in_another_browser_is_refused(client: TestClient, auth: FakeAuthServer) -> None:
+    # An attacker starts a sign-in to their own server and gets a victim to approve it with the victim's account:
+    # the callback arrives without the starting browser's cookie, so the victim's tokens never land on that server.
+    server_id = add_server(client)
+    started = client.post(f"/mcp-servers/{server_id}/sign-in").json()
+    query = auth.authorize(started["authorization_url"])
+    client.cookies.clear()  # the victim's browser
+    back = client.get("/mcp-oauth/callback", params=query)
+    assert back.headers["location"] == f"/mcp?server={server_id}&sign_in=wrong_browser"
+    assert not [r for r in auth.seen if r.url.path == "/token"]
+    assert db_rows("SELECT count(*) FROM mcp_oauth WHERE access_token IS NOT NULL") == [(0,)]
+
+
+def test_the_browser_cookie_is_http_only_and_kept_across_sign_ins(client: TestClient) -> None:
+    server_id = add_server(client)
+    first = client.post(f"/mcp-servers/{server_id}/sign-in")
+    cookie = first.headers["set-cookie"]
+    assert "mcp_oauth_browser=" in cookie and "HttpOnly" in cookie and "SameSite=lax" in cookie and "Secure" in cookie
+    # A second sign-in (another tab) reuses the same browser id, so the first tab's link still works.
+    value = client.cookies["mcp_oauth_browser"]
+    client.post(f"/mcp-servers/{server_id}/sign-in")
+    assert client.cookies["mcp_oauth_browser"] == value
