@@ -60,8 +60,11 @@ BACKGROUND_NOTE = (
 )
 """What the model reads after starting a background command."""
 
-OUTPUT_CHECK_SECONDS = 1.0
-"""How often a background command's output size is checked against its cap."""
+OUTPUT_CHECK_MIN_SECONDS = 0.01
+"""The soonest the output size is checked again: how long a runaway writer has to overshoot its cap."""
+
+OUTPUT_CHECK_MAX_SECONDS = 1.0
+"""The longest between output size checks, for a command whose output grows slowly or not at all."""
 
 
 # TS: class BashTool extends Tool<BashParams>
@@ -164,10 +167,15 @@ async def run_command(
                     await helper
 
     saved_as = f"{FULL_OUTPUT_DIR}/{log.name}"
-    # TS: render_output reads a possibly large file (blocking); asyncify runs it on a worker thread.
-    text, details = await asyncify(render_output)(log, saved_as)
-    if details["truncated"]:
-        text = await save_full_output(workspace, log, saved_as, text)
+    try:
+        # TS: render_output reads a possibly large file (blocking); asyncify runs it on a worker thread.
+        text, details = await asyncify(render_output)(log, saved_as)
+        if details["truncated"]:
+            text = await save_full_output(workspace, log, saved_as, text)
+    except BaseException:
+        # Cancelled mid-read (a server shutting down): nobody will read this output, and it can be huge.
+        log.unlink(missing_ok=True)
+        raise
     # TS: `|=` merges into the dict in place, like Object.assign(details, {...}).
     details |= {"exit_code": exit_code, "wall_time_seconds": round(time.monotonic() - started, 1)}
     if too_big:
@@ -191,12 +199,25 @@ def size_label(size: int) -> str:
 
 
 async def guard_size(log: Path, max_bytes: int, running: "asyncio.Task[int]") -> None:
-    """Cancel `running` once the output file passes `max_bytes`, then return."""
+    """Cancel `running` once the output file passes `max_bytes`, then return.
+
+    The file can't be watched for growth portably, so it's polled: soon after the start, then again before
+    the cap could be reached at the rate the output is growing. A command like `yes` writes over a GB a
+    second, so a fixed one-second poll let it run gigabytes past a cap; this one stops it within
+    `OUTPUT_CHECK_MIN_SECONDS` of writing, while a quiet command costs one check a second.
+    """
+    delay, size, checked = OUTPUT_CHECK_MIN_SECONDS, 0, time.monotonic()
     while not running.done():
-        await asyncio.sleep(OUTPUT_CHECK_SECONDS)
-        if log.stat().st_size > max_bytes:
+        await asyncio.sleep(delay)
+        now, new_size = time.monotonic(), log.stat().st_size
+        if new_size > max_bytes:
             running.cancel()
             return
+        rate = (new_size - size) / max(now - checked, 1e-6)  # bytes a second since the last check
+        # Half the time the cap is away at this rate, so a steady writer is caught near it, never far past.
+        until_cap = (max_bytes - new_size) / rate / 2 if rate > 0 else OUTPUT_CHECK_MAX_SECONDS
+        delay = min(max(until_cap, OUTPUT_CHECK_MIN_SECONDS), OUTPUT_CHECK_MAX_SECONDS)
+        size, checked = new_size, now
 
 
 async def watch_output(log: Path, on_update: OnUpdate) -> None:

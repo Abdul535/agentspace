@@ -1,14 +1,17 @@
 import asyncio
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from agentspace.agent.tool import ToolContext, ToolResult
 from agentspace.ai.messages import joined_text
 from agentspace.tools import TOOL_SETS, build_tools
+from agentspace.tools import bash as bash_module
 from agentspace.tools.bash import BashParams, BashTool, read_tail
 from agentspace.tools.read import MAX_BYTES, MAX_LINES
 from agentspace.workspace.local import LocalWorkspace
@@ -83,6 +86,36 @@ async def test_cancelling_the_run_kills_the_command(ctx: ToolContext, ws: Path) 
     with pytest.raises(asyncio.CancelledError):
         await task
     assert_dead(int(pid_file.read_text()))
+
+
+async def test_cancelling_while_the_output_is_read_back_deletes_the_temp_copy(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run cancelled after the command ended (a server shutting down mid-read) leaves no output file behind."""
+    logs: list[Path] = []
+    # TS: a threading.Event is a flag one thread sets and another waits on, like a Promise you resolve by hand.
+    reading, release = threading.Event(), threading.Event()
+    real_new_log_file, real_render = bash_module.new_log_file, bash_module.render_output
+
+    def new_log_file() -> Path:
+        logs.append(real_new_log_file())
+        return logs[-1]
+
+    def slow_render(log: Path, saved_as: str) -> tuple[str, dict[str, Any]]:
+        reading.set()
+        release.wait(5)  # stands in for reading back a huge output
+        return real_render(log, saved_as)
+
+    monkeypatch.setattr(bash_module, "new_log_file", new_log_file)
+    monkeypatch.setattr(bash_module, "render_output", slow_render)
+    task = asyncio.create_task(bash(ctx, "echo hi"))
+    while not reading.is_set():
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    assert not logs[0].exists()
 
 
 async def test_long_output_keeps_the_tail_and_saves_the_rest_in_the_workspace(ctx: ToolContext) -> None:

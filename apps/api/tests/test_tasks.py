@@ -253,7 +253,8 @@ def test_at_the_cap_a_background_call_fails_and_says_why(tmp_path: Path) -> None
 def test_huge_output_is_cut_for_the_model_and_a_runaway_command_is_stopped(tmp_path: Path) -> None:
     provider = HoldingProvider(
         [
-            bash("seq 1 200000", "big"),
+            # ~110 KB: past what the model is shown (50 KB), under the 200 KB cap below.
+            bash("seq 1 20000", "big"),
             bash("yes", "runaway"),
             text_reply("Both started."),
             text_reply("Read one."),
@@ -268,7 +269,7 @@ def test_huge_output_is_cut_for_the_model_and_a_runaway_command_is_stopped(tmp_p
         big, runaway = by_call["big"], by_call["runaway"]
         # The end of the output, with where the whole of it is; the panel's tail stays small.
         assert big["status"] == "done"
-        assert "200000" in big["result"] and "Full output: .agentspace/bash/" in big["result"]
+        assert "20000" in big["result"] and "Full output: .agentspace/bash/" in big["result"]
         assert len(big["result"]) < 60_000
         assert len(big["output_tail"]) <= 4000
         assert runaway["status"] == "failed"
