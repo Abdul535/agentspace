@@ -176,8 +176,17 @@ ADR-003 stays as it is for steps 1–25.
     before each call. `web_search` (`tools/web_search.py`) calls Tavily with the user's own key,
     saved on the API keys page as an optional key; without one it says where to add it. Both
     need `AGENTSPACE_ENABLE_WEB_TOOLS` and are in the `all` preset only.
-42. [ ] **Browser automation.** A tool that drives a real browser (open, click,
+42. [x] **Browser automation.** (built, ADR-051) A tool that drives a real browser (open, click,
     type, read, screenshot) inside the sandbox. Needs step 28.
+    Built as follows (ADR-051): one `browser` tool, behind `AGENTSPACE_ENABLE_BROWSER` and in the `all`
+    preset. Our own Python driver runs Playwright's headless Chromium in the session's sandbox, started
+    through `Workspace.spawn` and spoken to in JSON lines (the server sends the driver's source as the
+    first line). Playwright and Chromium are installed on first use. The model points at elements by refs
+    (`e5`) from a snapshot that every action returns. There is one browser per session, closed after 10
+    idle minutes and started fresh (with a note) after the sandbox slept. Limits: 30 s per page, 10 s
+    per action, 90 s before a silent driver is killed, screenshots through ADR-015's limits with a
+    caption a blind model can read. It asks before each call, and with no sandbox each call says it
+    needs one. The card shows the action and an inline screenshot.
 43. [ ] **Multimodal output.** Tools and the model can return files and images
     the chat shows and the user can download (charts, slides, generated images),
     not only text. Builds on step 21 (images in).
