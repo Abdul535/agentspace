@@ -89,6 +89,9 @@ export type ScheduleCreate = Schemas["ScheduleCreate"];
 export type ScheduleStatus = Schemas["ScheduleStatus"];
 export type Frequency = Schedule["frequency"];
 export type ScheduleFire = Schemas["FirePublic"];
+// `@` mentions (ADR-064): what the composer sends, and the block a sent prompt keeps for each.
+export type Mention = Schemas["Mention"];
+export type MentionContent = Schemas["MentionContent"];
 
 /** Turn an openapi-fetch error body into a readable message. */
 export function errorMessage(error: unknown): string {

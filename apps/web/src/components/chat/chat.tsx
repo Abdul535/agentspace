@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   FolderTree,
   FoldVertical,
+  Gauge,
   KeyRound,
   ListChecks,
   Loader2,
@@ -32,6 +33,8 @@ import {
 } from "@/components/chat/branching";
 import { Composer } from "@/components/chat/composer";
 import { ContextFilesNote } from "@/components/chat/context-files-note";
+import { ContextPanel, windowSummary } from "@/components/chat/context-panel";
+import type { MentionRules } from "@/components/chat/mention-menu";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
@@ -53,8 +56,9 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { BranchPublic } from "@/lib/api/client";
 import type { PreviewApp } from "@/lib/api/previews";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
-import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
+import { useAgents, useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
+import { type MentionPick, toMention } from "@/lib/mentions";
 import { playbookProgress } from "@/lib/playbooks";
 import { cn } from "@/lib/utils";
 
@@ -69,6 +73,8 @@ const TerminalPanel = dynamic(() => import("@/components/terminal/terminal-panel
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
   const [input, setInput] = useState("");
+  // The `@` picks going with the next prompt (ADR-064); here, so a refused send can put them back with the text.
+  const [mentions, setMentions] = useState<MentionPick[]>([]);
   // Queued messages the run never reached go back into the input, ahead of anything typed since.
   const run = useAgentRun(sessionId, session.data?.running ?? false, (texts) =>
     setInput((current) => [...texts, current].filter(Boolean).join("\n\n")),
@@ -94,9 +100,12 @@ export function Chat({ sessionId }: { sessionId: string }) {
       />,
     ]),
   );
-  // The right-hand panel: Activity, Files (ADR-058), Terminal (ADR-062) or an app's Preview (ADR-061), one at a
-  // time; closed by default so the chat gets the width.
-  const [sidePanel, setSidePanel] = useState<"activity" | "files" | "terminal" | "preview" | null>(null);
+  // The right-hand panel: Context (ADR-064), Activity, Files (ADR-058), Terminal (ADR-062) or an app's Preview
+  // (ADR-061), one at a time; closed by default so the chat gets the width.
+  const [sidePanel, setSidePanel] = useState<"context" | "activity" | "files" | "terminal" | "preview" | null>(null);
+  // A file the Context panel asked the Files panel to open; the panel remounts on it.
+  const [filesFocus, setFilesFocus] = useState<string | null>(null);
+  const contextOpen = sidePanel === "context";
   const [previewApp, setPreviewApp] = useState<PreviewApp | null>(null);
   const previewOpen = sidePanel === "preview" && previewApp !== null;
   const activityOpen = sidePanel === "activity";
@@ -105,6 +114,19 @@ export function Chat({ sessionId }: { sessionId: string }) {
   // Once opened, the terminal stays mounted while another panel shows, so its shell and screen live on.
   const [terminalUsed, setTerminalUsed] = useState(false);
   const catalog = useModels();
+  const contextLimit = catalog.data?.models.find((m) => m.id === session.data?.model)?.context_length;
+  // What `@` may offer in this chat: its agent's skills, and whether it can hand work to another agent (ADR-064).
+  const agents = useAgents(Boolean(session.data?.agent_id));
+  const chatAgent = agents.data?.find((a) => a.id === session.data?.agent_id) ?? null;
+  const mentionRules: MentionRules | null = session.data
+    ? {
+        sessionId,
+        agent: chatAgent && { id: chatAgent.id, name: chatAgent.name, skills: chatAgent.skills },
+        handOffBlocked: !(chatAgent ? chatAgent.tools : session.data.tools).includes("subagent")
+          ? `${chatAgent ? chatAgent.name : "This chat"} can't start subagents, so it can't hand work to another agent.`
+          : null,
+      }
+    : null;
   // A model the catalog doesn't know (or a catalog that's down) may attach; the provider then decides.
   const canAttach = catalog.data?.models.find((m) => m.id === session.data?.model)?.image_input ?? true;
   // Runs are paid with the user's own key (ADR-026): with none saved, say so before they type, not after they send.
@@ -240,6 +262,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
     );
   }
 
+  // The context window's fill, said on the Context button's tooltip so it is one hover away (ADR-064).
+  const windowNote = windowSummary(messages, contextLimit);
   // With a side panel open the header is short of room, so its buttons drop their labels below 1800px.
   const labelClass = sidePanel !== null ? "sr-only min-[1800px]:not-sr-only" : undefined;
 
@@ -262,114 +286,149 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   </span>
                 </>
               )}
-              <h1 className="truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
-              <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
+              <h1 className="min-w-0 truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
+              {/* Beside a side panel below xl the header is short of room: the panel toggles must stay in reach. */}
+              <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
+                <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
+              </span>
               {/* A subagent never runs again, so its model only says what it ran with; a chat's is on the message box. */}
               {parentId && (
                 <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
               )}
               {/* Pushes cost and the actions to the right, which the model picker used to do. */}
               <div className="flex-1" />
-              <SessionCost messages={messages} copied={branchedAt ?? 0} />
+              <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
+                <SessionCost messages={messages} copied={branchedAt ?? 0} />
+              </span>
+            </>
+          ) : (
+            <Skeleton className="mr-auto h-4 w-48" />
+          )}
+          {/* The actions never shrink, so a long title truncates instead of pushing them out of view. */}
+          <div className="flex shrink-0 items-center gap-1">
+            {session.data && (
               <ExportSession
                 sessionId={sessionId}
                 empty={messages.length === 0}
                 running={run.running}
                 iconOnly={sidePanel !== null}
               />
-            </>
-          ) : (
-            <Skeleton className="mr-auto h-4 w-48" />
-          )}
-          {session.data && !parentId && (
-            <Tooltip>
-              {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-              <TooltipTrigger asChild>
-                <span tabIndex={playbookBlock ? 0 : undefined}>
+            )}
+            {session.data && !parentId && (
+              <Tooltip>
+                {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+                <TooltipTrigger asChild>
+                  <span tabIndex={playbookBlock ? 0 : undefined}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={playbookBlock !== null}
+                      onClick={() => setRunningPlaybook(true)}
+                    >
+                      <ListChecks />
+                      <span className={labelClass}>Playbook</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
+              </Tooltip>
+            )}
+            {session.data && !parentId && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={run.running ? 0 : undefined}>
+                    <Button variant="ghost" size="sm" disabled={run.running} onClick={run.compact}>
+                      <FoldVertical />
+                      <span className={labelClass}>Compact</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {run.running
+                    ? "Wait for the agent to finish, then compact"
+                    : "Summarize older messages so the model reads less"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {/* Hidden below lg, where the panels themselves are hidden. */}
+            {session.data && (
+              <Tooltip>
+                <TooltipTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    disabled={playbookBlock !== null}
-                    onClick={() => setRunningPlaybook(true)}
+                    size="icon"
+                    className={cn("hidden lg:inline-flex", contextOpen && "bg-accent")}
+                    aria-label={contextOpen ? "Hide context" : "Show context"}
+                    aria-expanded={contextOpen}
+                    aria-controls="context-panel"
+                    onClick={() => setSidePanel((open) => (open === "context" ? null : "context"))}
                   >
-                    <ListChecks />
-                    <span className={labelClass}>Playbook</span>
+                    <Gauge />
                   </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
-            </Tooltip>
-          )}
-          {session.data && !parentId && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span tabIndex={run.running ? 0 : undefined}>
-                  <Button variant="ghost" size="sm" disabled={run.running} onClick={run.compact}>
-                    <FoldVertical />
-                    <span className={labelClass}>Compact</span>
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {run.running
-                  ? "Wait for the agent to finish, then compact"
-                  : "Summarize older messages so the model reads less"}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          {/* Hidden below lg, where the panels themselves are hidden. */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={cn("hidden lg:inline-flex", filesOpen && "bg-accent")}
-                aria-label={filesOpen ? "Hide files" : "Show files"}
-                aria-expanded={filesOpen}
-                aria-controls="files-panel"
-                onClick={() => setSidePanel((open) => (open === "files" ? null : "files"))}
-              >
-                <FolderTree />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
-            </TooltipContent>
-          </Tooltip>
-          {session.data && (
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {contextOpen
+                    ? "Hide this chat's context"
+                    : `Outputs, files, tools and skills${windowNote ? ` · ${windowNote}` : ""}`}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  className={cn("hidden lg:inline-flex", terminalOpen && "bg-accent")}
-                  aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
-                  aria-expanded={terminalOpen}
-                  aria-controls="terminal-panel"
+                  className={cn("hidden lg:inline-flex", filesOpen && "bg-accent")}
+                  aria-label={filesOpen ? "Hide files" : "Show files"}
+                  aria-expanded={filesOpen}
+                  aria-controls="files-panel"
                   onClick={() => {
-                    setTerminalUsed(true);
-                    setSidePanel((open) => (open === "terminal" ? null : "terminal"));
+                    setFilesFocus(null);
+                    setSidePanel((open) => (open === "files" ? null : "files"));
                   }}
                 >
-                  <SquareTerminal />
+                  <FolderTree />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
-                {terminalOpen ? "Hide the terminal (its shell keeps running)" : "Open a shell on this chat's computer"}
+                {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
               </TooltipContent>
             </Tooltip>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="-mr-2 hidden lg:inline-flex"
-            aria-label={activityOpen ? "Hide activity" : "Show activity"}
-            aria-expanded={activityOpen}
-            aria-controls="activity-panel"
-            onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
-          >
-            {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
-          </Button>
+            {session.data && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn("hidden lg:inline-flex", terminalOpen && "bg-accent")}
+                    aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
+                    aria-expanded={terminalOpen}
+                    aria-controls="terminal-panel"
+                    onClick={() => {
+                      setTerminalUsed(true);
+                      setSidePanel((open) => (open === "terminal" ? null : "terminal"));
+                    }}
+                  >
+                    <SquareTerminal />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {terminalOpen ? "Hide the terminal (its shell keeps running)" : "Open a shell on this chat's computer"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="-mr-2 hidden lg:inline-flex"
+              aria-label={activityOpen ? "Hide activity" : "Show activity"}
+              aria-expanded={activityOpen}
+              aria-controls="activity-panel"
+              onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
+            >
+              {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
+            </Button>
+          </div>
         </header>
 
         {session.data && branchedAt !== null && (
@@ -509,7 +568,16 @@ export function Chat({ sessionId }: { sessionId: string }) {
               running={run.running}
               canAttach={canAttach}
               queued={run.queued}
-              onSend={run.send}
+              onSend={(content, images, picks) =>
+                run.send(content, images, picks.map(toMention), () => {
+                  // Refused before any run started (a deleted file, a skill the agent can't use): give it all back.
+                  setInput((current) => current || content);
+                  setMentions((current) => (current.length > 0 ? current : picks));
+                })
+              }
+              mentions={mentions}
+              onMentionsChange={setMentions}
+              mentionRules={parentId ? null : mentionRules}
               onQueue={run.queue}
               onStop={run.stop}
               controls={
@@ -550,9 +618,24 @@ export function Chat({ sessionId }: { sessionId: string }) {
           onClose={() => setSidePanel(null)}
         />
       )}
+      {contextOpen && (
+        <ContextPanel
+          messages={messages}
+          pendingTools={run.pendingTools}
+          model={session.data?.model ?? null}
+          loading={session.isPending}
+          running={busy}
+          onOpenFile={(path) => {
+            setFilesFocus(path);
+            setSidePanel("files");
+          }}
+        />
+      )}
       {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
       {filesOpen && (
         <FilesPanel
+          key={filesFocus ?? "files"}
+          initialFile={filesFocus}
           sessionId={sessionId}
           messages={messages}
           snapshots={snapshots.data ?? []}

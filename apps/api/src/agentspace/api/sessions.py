@@ -16,6 +16,9 @@ from agentspace.agent.compaction import build_context, can_compact
 from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, NoticeMessage
+from agentspace.agent.skills import Skill
+from agentspace.agent.skills import load_skills as load_skill_folder
+from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.ai.images import MAX_INPUT_BYTES, ImageError, base64_size, process_image
 from agentspace.ai.messages import (
@@ -29,6 +32,7 @@ from agentspace.api.agents import owned as owned_agent
 from agentspace.api.deps import (
     RunnableSessionDep,
     RunsDep,
+    SandboxesDep,
     SessionRowDep,
     SettingsDep,
     StoreDep,
@@ -36,11 +40,14 @@ from agentspace.api.deps import (
     queue_run,
 )
 from agentspace.config import Settings
+from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.tools import TOOL_SETS, ToolSetName
+from agentspace.workspace.browse import open_files
+from agentspace.workspace.sandboxes import Sandboxes, sandbox_skill, skills_folder
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])  # TS: a sub-router, like `new Hono().basePath("/sessions")`
 
@@ -165,15 +172,17 @@ class ImageInput(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    """A new user message to run the agent on: text, images (ADR-015), or both."""
+    """A new user message to run the agent on: text, images (ADR-015), `@` mentions (ADR-064), or any of them."""
 
     content: str = ""
     images: list[ImageInput] = Field(default=[], max_length=5)
+    mentions: list[Mention] = Field(default=[], max_length=MAX_MENTIONS)
+    """Files, skills and agents the user `@`-mentioned; each is checked and resolved when the prompt is sent."""
 
 
 async def prompt_message(body: MessageCreate) -> UserMessage:
     """The body as the user message to save: text first, then each image shrunk to send. 422 if it is unusable."""
-    if not body.content.strip() and not body.images:
+    if not body.content.strip() and not body.images and not body.mentions:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Send some text or an image.")
     if not body.images:
         return UserMessage(content=body.content)
@@ -326,17 +335,79 @@ def no_transform(response: Response) -> None:
 
 # The queueing happens in dependencies: a route's body only runs once the SSE headers are sent, too late for a 4xx.
 async def queue_prompt(
-    # Listed first, so a bad image is refused before anything else is checked.
-    prompt: Annotated[UserMessage, Depends(prompt_message)],
+    body: MessageCreate,
     session: RunnableSessionDep,
     store: StoreDep,
     runs: RunsDep,
+    settings: SettingsDep,
+    sandboxes: SandboxesDep,
 ) -> QueuedRun:
-    """Queue a run on the new prompt, which is saved with it; the session takes its title from a first prompt."""
+    """Queue a run on the new prompt, which is saved with it; the session takes its title from a first prompt.
+
+    Its `@` mentions are resolved first (ADR-064), so a missing file or a skill the agent can't use is a 4xx and no
+    run is queued.
+    """
+    prompt = await prompt_message(body)
+    if body.mentions:
+        prompt = await with_mentions(prompt, body.mentions, session, store, settings, sandboxes)
     queued = await queue_run(runs, session, store, "continue", prompt=prompt)
     if session.title is None:
         await store.set_title(session, prompt.text()[:80] or "Image")
     return queued
+
+
+# Each way a mention can be refused as the status the web app shows it with.
+MENTION_STATUS: dict[MentionErrorKind, int] = {
+    "bad_path": status.HTTP_400_BAD_REQUEST,
+    "missing": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "not_allowed": status.HTTP_403_FORBIDDEN,
+    "asleep": status.HTTP_409_CONFLICT,
+    "too_big": status.HTTP_422_UNPROCESSABLE_CONTENT,
+    "failed": status.HTTP_502_BAD_GATEWAY,
+}
+
+
+async def with_mentions(
+    prompt: UserMessage,
+    mentions: list[Mention],
+    session: SessionRow,
+    store: SessionStore,
+    settings: Settings,
+    sandboxes: Sandboxes | None,
+) -> UserMessage:
+    """The prompt with its mentions resolved and added after its text (ADR-064), or the mention's error as a 4xx."""
+    # Most messages mention nothing: skip the agent read so they queue as fast as before.
+    if not mentions:
+        return prompt
+    # Read now, as the run will: an agent deleted since the chat loaded refuses here, not halfway through a run.
+    agent = await store.db.get(AgentRow, session.agent_id) if session.agent_id else None
+
+    async def find_agent(agent_id: str) -> AgentRow | None:
+        """The caller's agent, or None for a missing one or someone else's (the same answer for both)."""
+        row = await store.db.get(AgentRow, agent_id)
+        return row if row is not None and row.user_id == store.user_id else None
+
+    async def load_skills() -> list[Skill]:
+        """The shelf's skills where the run's tools reach them: in a sandbox, their copies (ADR-035)."""
+        skills, _ = await asyncify(load_skill_folder)(settings.resolved_skills_dir)
+        if settings.workspace_backend == "local" or sandboxes is None:
+            return skills
+        return [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
+
+    scope = MentionScope(
+        session=session,
+        agent=agent,
+        open_files=lambda: open_files(session, settings=settings, sandboxes=sandboxes),
+        load_skills=load_skills,
+        find_agent=find_agent,
+    )
+    try:
+        blocks = await resolve_mentions(mentions, scope)
+    except MentionError as exc:
+        raise HTTPException(MENTION_STATUS[exc.kind], str(exc)) from exc
+    text: list[UserContent] = [TextContent(text=prompt.content)] if isinstance(prompt.content, str) else prompt.content
+    # A prompt of mentions alone keeps no empty text block.
+    return UserMessage(content=[*[b for b in text if not (isinstance(b, TextContent) and not b.text)], *blocks])
 
 
 def nothing_to_continue(messages: list[AgentMessage]) -> str | None:

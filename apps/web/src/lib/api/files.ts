@@ -63,6 +63,7 @@ export const filesKeys = {
   folder: (sessionId: string, path: string) => ["files", sessionId, "folder", path] as const,
   content: (sessionId: string, path: string) => ["files", sessionId, "content", path] as const,
   diff: (sessionId: string, snapshotId: string, path: string) => ["files", sessionId, "diff", snapshotId, path] as const,
+  search: (sessionId: string, query: string) => ["files", sessionId, "search", query] as const,
 };
 
 // Typed errors are answers, not hiccups: retrying them only delays the state the panel should show.
@@ -86,6 +87,26 @@ export function useFolder(sessionId: string, path: string, enabled = true) {
     // The agent changes files under the same key: always look again when asked (focus, a run's event).
     staleTime: 0,
     retry,
+  });
+}
+
+/** Workspace files whose path contains `query`, for the `@` picker (ADR-064); asleep or empty says so instead. */
+export function useFileSearch(sessionId: string, query: string, enabled: boolean) {
+  return useQuery({
+    queryKey: filesKeys.search(sessionId, query),
+    queryFn: async ({ signal }) => {
+      const { data, error } = await api.GET("/sessions/{session_id}/files/search", {
+        params: { path: { session_id: sessionId }, query: { q: query } },
+        signal,
+      });
+      if (error || !data) throw new Error(errorMessage(error));
+      return data;
+    },
+    enabled,
+    // Keeps the last matches on screen while the next keystroke's search runs, so the list never blanks.
+    placeholderData: (previous) => previous,
+    staleTime: 10_000,
+    retry: 1,
   });
 }
 

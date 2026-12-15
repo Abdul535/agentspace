@@ -37,6 +37,7 @@ from agentspace.ai.messages import (
     UserMessage,
     images_of,
     joined_text,
+    mentions_of,
 )
 from agentspace.ai.provider import Context, DoneEvent, ErrorEvent, Provider
 
@@ -145,13 +146,16 @@ def estimate_tokens(message: AgentMessage) -> int:
 
 
 def content_chars(content: str | list[UserContent]) -> int:
-    """Characters of text, plus a fixed count per image (its base64 length says nothing about its tokens)."""
-    return len(joined_text(content)) + IMAGE_CHARS * len(images_of(content))
+    """Characters of text and mentions' text (ADR-064), plus a fixed count per image (its base64 says nothing)."""
+    mentioned = sum(len(m.text) for m in mentions_of(content))
+    return len(joined_text(content)) + mentioned + IMAGE_CHARS * len(images_of(content))
 
 
 def with_image_marks(content: str | list[UserContent]) -> str:
-    """The text, with `[image]` for each image, so the summarizer knows one was there without being sent it."""
-    return joined_text(content) + " [image]" * len(images_of(content))
+    """The text, with `[image]` for each image and `[@kind name]` for each mention (ADR-064), so the summarizer
+    knows they were there without being sent them."""
+    marks = "".join(f" [@{m.kind} {m.name}]" for m in mentions_of(content))
+    return joined_text(content) + marks + " [image]" * len(images_of(content))
 
 
 def context_tokens(context: Sequence[AgentMessage]) -> int:

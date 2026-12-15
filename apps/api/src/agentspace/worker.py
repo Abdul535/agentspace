@@ -180,7 +180,15 @@ def recipe_builder(services: Services) -> BuildLoop:
         return loop
 
     # TS: `build` is a closure declared above, so the children it starts are built by the same recipe.
-    subagents = Subagents(services.runs, build, services.settings, known_models(services), services.tasks)
+    async def find_agent(user_id: str, agent_id: str) -> AgentRow | None:
+        """One of the user's agents, for a hand-off to an `@`-mentioned one (ADR-064)."""
+        async with services.db_factory() as db:
+            row = await db.get(AgentRow, agent_id)
+        return row if row is not None and row.user_id == user_id else None
+
+    subagents = Subagents(
+        services.runs, build, services.settings, known_models(services), services.tasks, find_agent=find_agent
+    )
     return build
 
 

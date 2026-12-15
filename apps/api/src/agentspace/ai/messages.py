@@ -68,9 +68,49 @@ class FileContent(BaseModel):
     """What the chat may render inline; `none` is download-only."""
 
 
+# What a prompt's `@` mention points at (ADR-064): a workspace file, a skill, or one of the user's custom agents.
+type MentionKind = Literal["file", "skill", "agent"]
+
+
+class MentionContent(BaseModel):
+    """Something the user `@`-mentioned in a prompt (ADR-064), resolved on the server when the prompt was sent.
+
+    The chat shows it as a chip; the model reads `text` in its place (`as_model_text`), so what it read is
+    exactly what was attached then, whatever later happens to the file, skill or agent.
+    """
+
+    type: Literal["mention"] = "mention"
+    kind: MentionKind
+    name: str
+    """The file's path from the workspace root, the skill's name, or the agent's name."""
+    text: str
+    """What the model reads: the file's contents (capped), the skill's instructions, or the hand-off note."""
+    agent_id: str | None = None
+    """For an agent: its id, which the `subagent` tool's `agent` argument is checked against."""
+    size: int | None = None
+    """For a file: its size in bytes."""
+    attached: Literal["full", "cut", "reference"] = "full"
+    """For a file: attached whole, cut at the cap, or only named (binary, or too big to read)."""
+
+
 # What a user message or a tool result can hold; `type` tells the blocks apart when parsing JSON.
-# TS: (TextContent | ImageContent | FileContent), narrowed by `type`.
-type UserContent = Annotated[TextContent | ImageContent | FileContent, Field(discriminator="type")]
+# TS: (TextContent | ImageContent | FileContent | MentionContent), narrowed by `type`.
+type UserContent = Annotated[TextContent | ImageContent | FileContent | MentionContent, Field(discriminator="type")]
+
+
+def mentions_of(content: str | list[UserContent]) -> list[MentionContent]:
+    """The mention blocks of `content`, in order; none for a plain string."""
+    if isinstance(content, str):
+        return []
+    return [block for block in content if isinstance(block, MentionContent)]
+
+
+def as_model_text(content: str | list[UserContent]) -> str | list[UserContent]:
+    """`content` with each mention swapped for the text block the model reads (ADR-064); the rest unchanged."""
+    if not mentions_of(content):
+        return content
+    assert isinstance(content, list)  # mentions_of() found blocks, so it's the list form
+    return [TextContent(text=b.text) if isinstance(b, MentionContent) else b for b in content]
 
 
 # Stands in for each image when the model can't see images (ADR-015), after pi's `blockImages`.

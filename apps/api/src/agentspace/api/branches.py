@@ -41,6 +41,11 @@ async def create_branch(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "A subagent's chat is part of its parent's; branch that one."
         )
+    # An edit is resent as text and images; its mentions would need the new chat's files, which aren't copied yet.
+    if body.prompt is not None and body.prompt.mentions:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "An edited message can't carry @ mentions. Send them after it."
+        )
     # Checked first, so a prompt without a key is refused before anything is saved.
     prompt = await prompt_message(body.prompt) if body.prompt is not None else None
     if prompt is not None:

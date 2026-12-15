@@ -26,17 +26,20 @@ export function FilesPanel({
   snapshots,
   snapshotsLoading,
   running,
+  initialFile = null,
 }: {
   sessionId: string;
   messages: Message[];
   snapshots: TurnSnapshot[];
   snapshotsLoading: boolean;
   running: boolean;
+  /** A file to open straight away, e.g. one picked in the Context panel (ADR-064). */
+  initialFile?: string | null;
 }) {
   const queryClient = useQueryClient();
   // Open folders and the open file live here, so switching tabs or viewing a file keeps the tree as it was.
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [openFile, setOpenFile] = useState<string | null>(initialFile);
   const [picked, setPicked] = useState<PickedChange | null>(null);
   const fetching = useIsFetching({ queryKey: filesKeys.all(sessionId) }) > 0;
   const changes = changeCount(snapshots);

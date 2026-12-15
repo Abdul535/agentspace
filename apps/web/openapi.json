@@ -1087,6 +1087,75 @@
         }
       }
     },
+    "/sessions/{session_id}/files/search": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Search Files",
+        "description": "Files whose path contains `q` (any case), names first; or `asleep` / `empty`. Never wakes the sandbox.",
+        "operationId": "search_files_sessions__session_id__files_search_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FileMatches"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkspaceAway"
+                    }
+                  ],
+                  "title": "Response Search Files Sessions  Session Id  Files Search Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path leads outside the workspace."
+          },
+          "404": {
+            "description": "No such session (or it is someone else's), file or folder."
+          },
+          "422": {
+            "description": "A file where a folder was expected, or the other way round."
+          },
+          "502": {
+            "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/files/content": {
       "get": {
         "tags": [
@@ -4010,6 +4079,28 @@
           }
         }
       },
+      "AgentMention": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "agent",
+            "title": "Kind",
+            "default": "agent"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "AgentMention",
+        "description": "One of the user's custom agents, by id (ADR-059)."
+      },
       "AgentMessage": {
         "oneOf": [
           {
@@ -4979,6 +5070,61 @@
         "title": "FileContent",
         "description": "A file the model showed the user (ADR-056): a reference to its saved copy, never the bytes."
       },
+      "FileMatches": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status",
+            "default": "ready"
+          },
+          "query": {
+            "type": "string",
+            "title": "Query"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Paths"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "query",
+          "paths",
+          "truncated"
+        ],
+        "title": "FileMatches",
+        "description": "Files of the workspace whose path matches a search, best first: the `@` picker's Files group (ADR-064)."
+      },
+      "FileMention": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "file",
+            "title": "Kind",
+            "default": "file"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "title": "FileMention",
+        "description": "A workspace file, by its path from the workspace root."
+      },
       "FileUndoMessage": {
         "properties": {
           "role": {
@@ -5691,6 +5837,96 @@
         "title": "McpToolSummary",
         "description": "One tool a server offers, as the test shows it."
       },
+      "Mention": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/FileMention"
+          },
+          {
+            "$ref": "#/components/schemas/SkillMention"
+          },
+          {
+            "$ref": "#/components/schemas/AgentMention"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "kind",
+          "mapping": {
+            "agent": "#/components/schemas/AgentMention",
+            "file": "#/components/schemas/FileMention",
+            "skill": "#/components/schemas/SkillMention"
+          }
+        }
+      },
+      "MentionContent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "mention",
+            "title": "Type",
+            "default": "mention"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MentionKind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "attached": {
+            "type": "string",
+            "enum": [
+              "full",
+              "cut",
+              "reference"
+            ],
+            "title": "Attached",
+            "default": "full"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "text"
+        ],
+        "title": "MentionContent",
+        "description": "Something the user `@`-mentioned in a prompt (ADR-064), resolved on the server when the prompt was sent.\n\nThe chat shows it as a chip; the model reads `text` in its place (`as_model_text`), so what it read is\nexactly what was attached then, whatever later happens to the file, skill or agent."
+      },
+      "MentionKind": {
+        "type": "string",
+        "enum": [
+          "file",
+          "skill",
+          "agent"
+        ]
+      },
       "MessageCreate": {
         "properties": {
           "content": {
@@ -5706,11 +5942,20 @@
             "maxItems": 5,
             "title": "Images",
             "default": []
+          },
+          "mentions": {
+            "items": {
+              "$ref": "#/components/schemas/Mention"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Mentions",
+            "default": []
           }
         },
         "type": "object",
         "title": "MessageCreate",
-        "description": "A new user message to run the agent on: text, images (ADR-015), or both."
+        "description": "A new user message to run the agent on: text, images (ADR-015), `@` mentions (ADR-064), or any of them."
       },
       "MessageEndEvent": {
         "properties": {
@@ -7587,6 +7832,28 @@
         "title": "SkillList",
         "description": "Every skill a run would list, plus problems with the ones it skipped or would warn about."
       },
+      "SkillMention": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "skill",
+            "title": "Kind",
+            "default": "skill"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "SkillMention",
+        "description": "A skill on the shelf, by name (ADR-016)."
+      },
       "SkillOption": {
         "properties": {
           "name": {
@@ -8784,6 +9051,9 @@
           },
           {
             "$ref": "#/components/schemas/FileContent"
+          },
+          {
+            "$ref": "#/components/schemas/MentionContent"
           }
         ],
         "discriminator": {
@@ -8791,6 +9061,7 @@
           "mapping": {
             "file": "#/components/schemas/FileContent",
             "image": "#/components/schemas/ImageContent",
+            "mention": "#/components/schemas/MentionContent",
             "text": "#/components/schemas/TextContent"
           }
         }

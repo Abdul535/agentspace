@@ -11,6 +11,7 @@ import {
   type AutoRetry,
   type ContextFileNote,
   errorMessage,
+  type Mention,
   type Message,
 } from "./client";
 import { textOf } from "./content";
@@ -333,9 +334,22 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   // Leaving the page stops listening, never the run.
   useEffect(() => () => controller.current?.abort(), []);
 
-  // `images` are data URLs from the composer (ADR-015).
-  function send(content: string, images: string[] = []) {
-    void listen((signal) => streamPrompt(sessionId, content, images, signal));
+  // `images` are data URLs from the composer (ADR-015), `mentions` its `@` picks (ADR-064). When the server refuses
+  // the prompt before any run starts (a deleted file, a skill the agent can't use), `onRefused` gets it back, so
+  // the composer can restore what was typed instead of losing it.
+  function send(content: string, images: string[] = [], mentions: Mention[] = [], onRefused?: () => void) {
+    void listen(async function* (signal) {
+      let started = false;
+      try {
+        for await (const item of streamPrompt(sessionId, content, images, signal, mentions)) {
+          started = true;
+          yield item;
+        }
+      } catch (e) {
+        if (!started && e instanceof HttpError) onRefused?.();
+        throw e;
+      }
+    });
   }
 
   // Have the agent answer the transcript as it stands, e.g. after an error, a stop or a server restart.

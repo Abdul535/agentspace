@@ -382,6 +382,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/files/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Files
+         * @description Files whose path contains `q` (any case), names first; or `asleep` / `empty`. Never wakes the sandbox.
+         */
+        get: operations["search_files_sessions__session_id__files_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/files/content": {
         parameters: {
             query?: never;
@@ -1310,6 +1330,19 @@ export interface components {
             new_messages: components["schemas"]["AgentMessage"][];
         };
         AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
+        /**
+         * AgentMention
+         * @description One of the user's custom agents, by id (ADR-059).
+         */
+        AgentMention: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "agent";
+            /** Id */
+            id: string;
+        };
         AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"];
         /**
          * AgentOptions
@@ -1750,6 +1783,37 @@ export interface components {
             preview: components["schemas"]["OutputPreview"];
         };
         /**
+         * FileMatches
+         * @description Files of the workspace whose path matches a search, best first: the `@` picker's Files group (ADR-064).
+         */
+        FileMatches: {
+            /**
+             * Status
+             * @default ready
+             * @constant
+             */
+            status: "ready";
+            /** Query */
+            query: string;
+            /** Paths */
+            paths: string[];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /**
+         * FileMention
+         * @description A workspace file, by its path from the workspace root.
+         */
+        FileMention: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "file";
+            /** Path */
+            path: string;
+        };
+        /**
          * FileUndoMessage
          * @description The user undid the file changes of one or more turns (ADR-050); the model reads it before the next prompt.
          */
@@ -2033,9 +2097,41 @@ export interface components {
             /** Description */
             description: string | null;
         };
+        Mention: components["schemas"]["FileMention"] | components["schemas"]["SkillMention"] | components["schemas"]["AgentMention"];
+        /**
+         * MentionContent
+         * @description Something the user `@`-mentioned in a prompt (ADR-064), resolved on the server when the prompt was sent.
+         *
+         *     The chat shows it as a chip; the model reads `text` in its place (`as_model_text`), so what it read is
+         *     exactly what was attached then, whatever later happens to the file, skill or agent.
+         */
+        MentionContent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "mention";
+            kind: components["schemas"]["MentionKind"];
+            /** Name */
+            name: string;
+            /** Text */
+            text: string;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Size */
+            size?: number | null;
+            /**
+             * Attached
+             * @default full
+             * @enum {string}
+             */
+            attached: "full" | "cut" | "reference";
+        };
+        /** @enum {string} */
+        MentionKind: "file" | "skill" | "agent";
         /**
          * MessageCreate
-         * @description A new user message to run the agent on: text, images (ADR-015), or both.
+         * @description A new user message to run the agent on: text, images (ADR-015), `@` mentions (ADR-064), or any of them.
          */
         MessageCreate: {
             /**
@@ -2048,6 +2144,11 @@ export interface components {
              * @default []
              */
             images: components["schemas"]["ImageInput"][];
+            /**
+             * Mentions
+             * @default []
+             */
+            mentions: components["schemas"]["Mention"][];
         };
         /**
          * MessageEndEvent
@@ -2798,6 +2899,19 @@ export interface components {
             listing_tokens: number;
         };
         /**
+         * SkillMention
+         * @description A skill on the shelf, by name (ADR-016).
+         */
+        SkillMention: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "skill";
+            /** Name */
+            name: string;
+        };
+        /**
          * SkillOption
          * @description A skill the form can grant.
          */
@@ -3393,7 +3507,7 @@ export interface components {
              */
             cost: components["schemas"]["Cost"];
         };
-        UserContent: components["schemas"]["TextContent"] | components["schemas"]["ImageContent"] | components["schemas"]["FileContent"];
+        UserContent: components["schemas"]["TextContent"] | components["schemas"]["ImageContent"] | components["schemas"]["FileContent"] | components["schemas"]["MentionContent"];
         /**
          * UserMessage
          * @description A prompt from the person using the session.
@@ -4103,6 +4217,58 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FolderListing"] | components["schemas"]["WorkspaceAway"];
+                };
+            };
+            /** @description The path leads outside the workspace. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such session (or it is someone else's), file or folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A file where a folder was expected, or the other way round. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    search_files_sessions__session_id__files_search_get: {
+        parameters: {
+            query?: {
+                q?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileMatches"] | components["schemas"]["WorkspaceAway"];
                 };
             };
             /** @description The path leads outside the workspace. */
