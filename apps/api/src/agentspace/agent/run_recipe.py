@@ -38,6 +38,7 @@ from agentspace.agent.retry import RetryPolicy
 from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import Tool, ToolContext, ToolError
 from agentspace.agent.tool_search import ToolOffer
+from agentspace.agents.policy import AgentPolicy
 from agentspace.ai.catalog import CatalogError, ModelInfo, OpenRouterCatalog
 from agentspace.ai.messages import AssistantMessage, Message, strip_images
 from agentspace.ai.overflow import is_context_overflow
@@ -188,6 +189,7 @@ def run_recipe(
     snapshot_store: SnapshotStore | None = None,
     background: Background | None = None,
     output_store: OutputStore | None = None,
+    agent_policy: AgentPolicy | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -205,6 +207,9 @@ def run_recipe(
     With `background`, `bash` and `subagent` can start background tasks, and the run gets the `task` tool to check
     on and stop them (ADR-055); never in a child's run, which ends before anyone could read their results.
     With `output_store`, the run gets `show_file`, which saves files the user should see there (ADR-056).
+    With `agent_policy`, the run is limited to that custom agent's tools, skills and MCP servers (ADR-059 §3);
+    `run.session` must already be `agent_policy.session(...)`, and `mcp_servers` the agent's. A call to any other
+    tool gets the agent's refusal. None is the built-in default agent.
     """
     session = run.session
     active = run.active
@@ -340,6 +345,8 @@ def run_recipe(
                 get_follow_up_messages=follow_ups if follower else active.take_follow_ups,
                 finish_turn=follower.finish_turn if follower else None,
                 convert_to_llm=to_llm,
+                # A tool the agent doesn't allow was never built, so its call lands here (ADR-059 §3).
+                unknown_tool=agent_policy.refuse if agent_policy else None,
                 # A rate limit, 5xx or dropped connection is tried again in the turn, with backoff (ADR-049).
                 retry=RetryPolicy(max_attempts=settings.auto_retry_max_attempts),
             ),
@@ -417,6 +424,9 @@ def run_recipe(
         # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
         found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
+        if agent_policy is not None:
+            # Before the workspace is made: a skill left out is neither listed nor readable (ADR-016 §4).
+            found_skills = agent_policy.skills_for(found_skills)
         # One workspace for the whole run, so a retry after compaction reuses the sandbox it opened.
         workspace, skills, snapshots = workspace_for(emit, found_skills)
         if snapshot_store is not None and not child:
@@ -438,8 +448,13 @@ def run_recipe(
         # Never for a read-only session: an MCP tool can do anything its server does, writes included.
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
         # Nor for a subagent: MCP connections are per session, and a child must not take over its parent's (ADR-052).
-        if mcp and mcp_servers and allows_mcp(session.tools) and not child:
+        # An agent's granted servers join even without write tools: the user chose them for it (ADR-059 §3).
+        mcp_allowed = agent_policy.allows_mcp if agent_policy else allows_mcp(session.tools)
+        if mcp and mcp_servers and mcp_allowed and not child:
             tools.extend(await mcp.tools_for(session.id, workspace, list(mcp_servers)))
+        if agent_policy is not None:
+            # Last, over every tool the run gathered, so nothing appended above can slip past the allow-list.
+            tools = agent_policy.filter(tools)
         # Big MCP tool sets wait behind `tool_search`; what earlier runs loaded is offered again (ADR-048).
         offer = ToolOffer(tools, history=active.messages, threshold_tokens=settings.tool_search_threshold_tokens)
         # Every tool, deferred ones included, so a loaded MCP tool still asks first (ADR-039).

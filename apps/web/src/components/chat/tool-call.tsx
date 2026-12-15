@@ -102,6 +102,8 @@ export function ToolCallView({
   // Live while the run streams; afterwards from the saved result, so a reload still says the user skipped it.
   const settled = outcome ?? settledFrom(result?.details);
   const skipped = settled?.outcome === "deny" || settled?.outcome === "timeout";
+  // A call to a tool the chat's agent doesn't have, refused by the server (ADR-059 §3): it never ran.
+  const refusedBy = result?.details?.refused === "not_allowed" ? String(result.details.agent ?? "this agent") : null;
 
   return (
     <Collapsible className="rounded-lg border bg-card text-sm">
@@ -120,7 +122,14 @@ export function ToolCallView({
           ) : (
             pending && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Running" />
           )}
-          {failed && <span className="text-xs text-destructive">{skipped ? "not run" : "failed"}</span>}
+          {failed &&
+            (refusedBy ? (
+              <span className="font-mono text-[10.5px] tracking-[0.06em] text-destructive uppercase">
+                Not allowed
+              </span>
+            ) : (
+              <span className="text-xs text-destructive">{skipped ? "not run" : "failed"}</span>
+            ))}
           {loaded !== null && (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
               {loaded === 0 ? "No match" : `${loaded} loaded`}
@@ -133,6 +142,11 @@ export function ToolCallView({
       </CollapsibleTrigger>
       {approval && onAnswer && <ApprovalCard request={approval} onAnswer={onAnswer} />}
       {settled && !approval && <ApprovalOutcome outcome={settled} />}
+      {refusedBy && (
+        <p className="border-t px-3 py-1.5 text-xs text-pretty text-muted-foreground">
+          Not run: {refusedBy} isn&apos;t allowed to use {call.name}. Add it on the Agents page if it should be.
+        </p>
+      )}
       <OutputCards files={files} className="border-t p-2" />
       {pending && liveOutput && (
         // column-reverse keeps the view pinned to the newest line as output grows, with no scroll code.

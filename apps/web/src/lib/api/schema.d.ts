@@ -1078,10 +1078,161 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agents
+         * @description The caller's agents, sorted by name, each with how many chats run as it.
+         */
+        get: operations["list_agents_agents_get"];
+        put?: never;
+        /**
+         * Create Agent
+         * @description Save a new agent; 409 when the name is taken or the user is at the limit, 422 for an unknown pick.
+         */
+        post: operations["create_agent_agents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/default": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Default Agent
+         * @description The built-in agent: what a chat with no agent runs as.
+         */
+        get: operations["get_default_agent_agents_default_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Options
+         * @description What an agent can be given: the grantable tools, the skills, and the caller's MCP servers.
+         */
+        get: operations["get_agent_options_agents_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Draft
+         * @description Draft an agent from a description with one model call; nothing is saved. 409 without a key, 502 no draft.
+         */
+        post: operations["draft_agents_draft_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/{agent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent
+         * @description One of the caller's agents.
+         */
+        get: operations["get_agent_agents__agent_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Agent
+         * @description Delete an agent. Its chats keep their transcript but can't run again (ADR-059 §2).
+         *
+         *     A run already going finishes with what it read when it started; the chat's next run is refused.
+         */
+        delete: operations["delete_agent_agents__agent_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Agent
+         * @description Save a new version; 409 when another tab saved first or the new name is taken, 422 for an unknown pick.
+         *
+         *     Its chats use it from their next run (ADR-059 §2).
+         */
+        patch: operations["update_agent_agents__agent_id__patch"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AgentCreate
+         * @description A new agent. Every list is explicit: empty means none (least privilege).
+         */
+        AgentCreate: {
+            name: components["schemas"]["Name"];
+            /** @default  */
+            description: components["schemas"]["Description"];
+            instructions: components["schemas"]["Instructions"];
+            model: components["schemas"]["Model"];
+            /** @default [] */
+            tools: components["schemas"]["Picks"];
+            /** @default [] */
+            skills: components["schemas"]["Picks"];
+            /** @default [] */
+            mcp_servers: components["schemas"]["Picks"];
+        };
+        /**
+         * AgentDraft
+         * @description A drafted agent, cleaned up: every pick is one that exists. Shown in the form, never saved by itself.
+         */
+        AgentDraft: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Instructions */
+            instructions: string;
+            /** Tools */
+            tools: string[];
+            /** Skills */
+            skills: string[];
+            /** Mcp Servers */
+            mcp_servers: string[];
+        };
         /**
          * AgentEndEvent
          * @description The run is over; lists every message it added to the transcript.
@@ -1099,6 +1250,59 @@ export interface components {
         AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
         AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"];
         /**
+         * AgentOptions
+         * @description Everything an agent can be given, for the form and the drafter.
+         */
+        AgentOptions: {
+            /** Tools */
+            tools: components["schemas"]["ToolOption"][];
+            /** Skills */
+            skills: components["schemas"]["SkillOption"][];
+            /** Mcp Servers */
+            mcp_servers: components["schemas"]["ServerOption"][];
+            /** Mcp Enabled */
+            mcp_enabled: boolean;
+        };
+        /**
+         * AgentPublic
+         * @description An agent as the API returns it.
+         */
+        AgentPublic: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Instructions */
+            instructions: string;
+            /** Model */
+            model: string;
+            /** Tools */
+            tools: string[];
+            /** Skills */
+            skills: string[];
+            /** Mcp Servers */
+            mcp_servers: string[];
+            /** Version */
+            version: number;
+            /**
+             * Chats
+             * @default 0
+             */
+            chats: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
          * AgentStartEvent
          * @description A run started.
          */
@@ -1108,6 +1312,21 @@ export interface components {
              * @enum {string}
              */
             type: "agent_start";
+        };
+        /**
+         * AgentUpdate
+         * @description Fields to change, and the version they were edited from; unset fields stay.
+         */
+        AgentUpdate: {
+            /** Version */
+            version: number;
+            name?: components["schemas"]["Name"] | null;
+            description?: components["schemas"]["Description"] | null;
+            instructions?: components["schemas"]["Instructions"] | null;
+            model?: components["schemas"]["Model"] | null;
+            tools?: components["schemas"]["Picks"] | null;
+            skills?: components["schemas"]["Picks"] | null;
+            mcp_servers?: components["schemas"]["Picks"] | null;
         };
         /**
          * Answer
@@ -1373,6 +1592,32 @@ export interface components {
         /** @enum {string} */
         Decision: "once" | "always" | "deny";
         /**
+         * DefaultAgent
+         * @description The built-in agent a chat without one runs as; read-only, but it can be duplicated.
+         */
+        DefaultAgent: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Instructions */
+            instructions: string;
+            /** Model */
+            model: string;
+            /** Tools */
+            tools: string[];
+        };
+        Description: string;
+        /**
+         * DraftRequest
+         * @description What the agent should do, in the user's words.
+         */
+        DraftRequest: {
+            /** Description */
+            description: string;
+            model?: components["schemas"]["Model"] | null;
+        };
+        /**
          * EmbedStep
          * @description A step that runs another of the user's playbooks here, by id so a rename never breaks it.
          */
@@ -1544,6 +1789,7 @@ export interface components {
             /** Data */
             data: string;
         };
+        Instructions: string;
         /**
          * Interval
          * @description Every `minutes` of real elapsed time, whatever the wall clock does.
@@ -1776,6 +2022,7 @@ export interface components {
             /** Event */
             event: components["schemas"]["ThinkingDeltaEvent"] | components["schemas"]["TextDeltaEvent"] | components["schemas"]["ToolCallEndEvent"];
         };
+        Model: string;
         /**
          * ModelCatalog
          * @description Every model a session can switch to, plus which ones to pin.
@@ -1820,6 +2067,7 @@ export interface components {
              */
             image_input: boolean;
         };
+        Name: string;
         /**
          * NoticeMessage
          * @description A line in the chat for the person using it, such as a model switch; never sent to the model.
@@ -1860,6 +2108,7 @@ export interface components {
         };
         /** @enum {string} */
         OutputPreview: "image" | "svg" | "pdf" | "text" | "html" | "none";
+        Picks: string[];
         /**
          * PlaybookCreate
          * @description A new playbook.
@@ -2198,6 +2447,18 @@ export interface components {
             status: components["schemas"]["ScheduleStatus"];
         };
         /**
+         * ServerOption
+         * @description One of the caller's MCP servers the form can grant.
+         */
+        ServerOption: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Enabled */
+            enabled: boolean;
+        };
+        /**
          * SessionCreate
          * @description Fields for a new session; anything left out uses the app's defaults.
          */
@@ -2212,6 +2473,8 @@ export interface components {
             thinking_level?: components["schemas"]["ThinkingLevel"] | null;
             /** Title */
             title?: string | null;
+            /** Agent Id */
+            agent_id?: string | null;
         };
         /**
          * SessionDetail
@@ -2262,6 +2525,15 @@ export interface components {
             branched_from_session_id?: string | null;
             /** Branched At */
             branched_at?: number | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Agent Name */
+            agent_name?: string | null;
+            /**
+             * Agent Deleted
+             * @default false
+             */
+            agent_deleted: boolean;
             /** Messages */
             messages: components["schemas"]["AgentMessage"][];
             /** Can Continue */
@@ -2328,6 +2600,15 @@ export interface components {
             branched_from_session_id?: string | null;
             /** Branched At */
             branched_at?: number | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Agent Name */
+            agent_name?: string | null;
+            /**
+             * Agent Deleted
+             * @default false
+             */
+            agent_deleted: boolean;
         };
         /**
          * SessionUpdate
@@ -2339,6 +2620,8 @@ export interface components {
             thinking_level?: components["schemas"]["ThinkingLevel"] | null;
             /** Allowed Tools */
             allowed_tools?: string[] | null;
+            /** Agent Id */
+            agent_id?: string | null;
         };
         /**
          * SignInStart
@@ -2393,6 +2676,16 @@ export interface components {
             diagnostics: string[];
             /** Listing Tokens */
             listing_tokens: number;
+        };
+        /**
+         * SkillOption
+         * @description A skill the form can grant.
+         */
+        SkillOption: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
         };
         /**
          * SkillPublic
@@ -2711,6 +3004,23 @@ export interface components {
             /** Tool Name */
             tool_name: string;
             partial: components["schemas"]["ToolResult"];
+        };
+        /**
+         * ToolOption
+         * @description A tool the form can grant, and whether this server can run it.
+         */
+        ToolOption: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /**
+             * Available
+             * @default true
+             */
+            available: boolean;
+            /** Unavailable Reason */
+            unavailable_reason?: string | null;
         };
         /**
          * ToolResult
@@ -5069,6 +5379,227 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": components["schemas"]["AgentEvent"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agents_agents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPublic"][];
+                };
+            };
+        };
+    };
+    create_agent_agents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_default_agent_agents_default_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DefaultAgent"];
+                };
+            };
+        };
+    };
+    get_agent_options_agents_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOptions"];
+                };
+            };
+        };
+    };
+    draft_agents_draft_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentDraft"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agent_agents__agent_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_agent_agents__agent_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_agent_agents__agent_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentPublic"];
                 };
             };
             /** @description Validation Error */

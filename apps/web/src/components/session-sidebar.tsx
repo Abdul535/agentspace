@@ -2,6 +2,7 @@
 
 import {
   Archive,
+  Bot,
   BookOpen,
   CalendarClock,
   FileText,
@@ -146,6 +147,17 @@ export function SessionSidebar() {
         >
           <FileText className="size-4" strokeWidth={1.5} />
           Templates
+        </Link>
+        <Link
+          href="/agents"
+          aria-current={pathname === "/agents" ? "page" : undefined}
+          className={cn(
+            "flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            "aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:shadow-[inset_2px_0_0_var(--primary)]",
+          )}
+        >
+          <Bot className="size-4" strokeWidth={1.5} />
+          Agents
         </Link>
         <Link
           href="/playbooks"

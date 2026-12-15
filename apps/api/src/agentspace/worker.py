@@ -20,6 +20,8 @@ from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
 from agentspace.agent.loop import Emit, can_continue
 from agentspace.agent.run_recipe import Run, model_lookup, run_recipe, undo_recipe
+from agentspace.agents.models import AgentRow
+from agentspace.agents.policy import AgentPolicy
 from agentspace.ai.catalog import CatalogError
 from agentspace.ai.messages import AssistantMessage, UserMessage
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
@@ -111,6 +113,10 @@ def recipe_builder(services: Services) -> BuildLoop:
                         reason = "done" if copied else "error"
                         await emit(AgentEndEvent(reason=reason, new_messages=run.messages[run.history_size :]))
                         return
+                if session.agent_deleted:
+                    # The API refuses these too; this covers an agent deleted after the run was queued (ADR-059 §2).
+                    await fail_visibly(emit, session, agent_deleted(session))
+                    return
                 try:
                     provider = (await services.providers(db, session.user_id))(session.provider)
                 except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
@@ -122,6 +128,18 @@ def recipe_builder(services: Services) -> BuildLoop:
                 servers = (
                     [] if compact else await enabled_server_configs(db, settings, services.secret_box, session.user_id)
                 )
+                # Read on every run, so an edit to the agent applies from the chat's next run (ADR-059 §2).
+                agent: AgentPolicy | None = None
+                if session.agent_id is not None and not compact:
+                    row = await db.get(AgentRow, session.agent_id)
+                    if row is None or row.user_id != session.user_id:
+                        # Deleted between reading the session and here: the same refusal as above.
+                        await fail_visibly(emit, session, agent_deleted(session))
+                        return
+                    agent = AgentPolicy.of(row, servers)
+                    servers = list(agent.servers)
+                    # Its instructions and tools, on a copy: subagents and the recipe read them from the session.
+                    session = agent.session(session)
                 # Read only when the tools are on; a missing key leaves `web_search` explaining how to add one.
                 search_key = (
                     await read_key(db, services.secret_box, session.user_id, TAVILY)
@@ -156,6 +174,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 snapshot_store=snapshots,
                 background=services.tasks.for_session(session),
                 output_store=outputs,
+                agent_policy=agent,
             )(emit)
 
         return loop
@@ -163,6 +182,11 @@ def recipe_builder(services: Services) -> BuildLoop:
     # TS: `build` is a closure declared above, so the children it starts are built by the same recipe.
     subagents = Subagents(services.runs, build, services.settings, known_models(services), services.tasks)
     return build
+
+
+def agent_deleted(session: SessionRow) -> str:
+    """What to tell the user when their chat's agent was deleted, so it can't run any more (ADR-059 §2)."""
+    return f"This chat's agent ({session.agent_name}) was deleted, so it can't run. Start a new chat to keep going."
 
 
 def refusal(provider: str, exc: Exception) -> str:

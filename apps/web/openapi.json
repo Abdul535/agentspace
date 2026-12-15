@@ -3284,10 +3284,415 @@
           }
         }
       }
+    },
+    "/agents": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "List Agents",
+        "description": "The caller's agents, sorted by name, each with how many chats run as it.",
+        "operationId": "list_agents_agents_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentPublic"
+                  },
+                  "type": "array",
+                  "title": "Response List Agents Agents Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Create Agent",
+        "description": "Save a new agent; 409 when the name is taken or the user is at the limit, 422 for an unknown pick.",
+        "operationId": "create_agent_agents_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/agents/default": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get Default Agent",
+        "description": "The built-in agent: what a chat with no agent runs as.",
+        "operationId": "get_default_agent_agents_default_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefaultAgent"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/agents/options": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get Agent Options",
+        "description": "What an agent can be given: the grantable tools, the skills, and the caller's MCP servers.",
+        "operationId": "get_agent_options_agents_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOptions"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/agents/draft": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Draft",
+        "description": "Draft an agent from a description with one model call; nothing is saved. 409 without a key, 502 no draft.",
+        "operationId": "draft_agents_draft_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentDraft"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/agents/{agent_id}": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Get Agent",
+        "description": "One of the caller's agents.",
+        "operationId": "get_agent_agents__agent_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Update Agent",
+        "description": "Save a new version; 409 when another tab saved first or the new name is taken, 422 for an unknown pick.\n\nIts chats use it from their next run (ADR-059 \u00a72).",
+        "operationId": "update_agent_agents__agent_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Delete Agent",
+        "description": "Delete an agent. Its chats keep their transcript but can't run again (ADR-059 \u00a72).\n\nA run already going finishes with what it read when it started; the chat's next run is refused.",
+        "operationId": "delete_agent_agents__agent_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AgentCreate": {
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "description": {
+            "$ref": "#/components/schemas/Description",
+            "default": ""
+          },
+          "instructions": {
+            "$ref": "#/components/schemas/Instructions"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model"
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Picks",
+            "default": []
+          },
+          "skills": {
+            "$ref": "#/components/schemas/Picks",
+            "default": []
+          },
+          "mcp_servers": {
+            "$ref": "#/components/schemas/Picks",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "instructions",
+          "model"
+        ],
+        "title": "AgentCreate",
+        "description": "A new agent. Every list is explicit: empty means none (least privilege)."
+      },
+      "AgentDraft": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skills"
+          },
+          "mcp_servers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mcp Servers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "instructions",
+          "tools",
+          "skills",
+          "mcp_servers"
+        ],
+        "title": "AgentDraft",
+        "description": "A drafted agent, cleaned up: every pick is one that exists. Shown in the form, never saved by itself."
+      },
       "AgentEndEvent": {
         "properties": {
           "type": {
@@ -3441,6 +3846,124 @@
           }
         }
       },
+      "AgentOptions": {
+        "properties": {
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ToolOption"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillOption"
+            },
+            "type": "array",
+            "title": "Skills"
+          },
+          "mcp_servers": {
+            "items": {
+              "$ref": "#/components/schemas/ServerOption"
+            },
+            "type": "array",
+            "title": "Mcp Servers"
+          },
+          "mcp_enabled": {
+            "type": "boolean",
+            "title": "Mcp Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tools",
+          "skills",
+          "mcp_servers",
+          "mcp_enabled"
+        ],
+        "title": "AgentOptions",
+        "description": "Everything an agent can be given, for the form and the drafter."
+      },
+      "AgentPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Skills"
+          },
+          "mcp_servers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mcp Servers"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "chats": {
+            "type": "integer",
+            "title": "Chats",
+            "default": 0
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "instructions",
+          "model",
+          "tools",
+          "skills",
+          "mcp_servers",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AgentPublic",
+        "description": "An agent as the API returns it."
+      },
       "AgentStartEvent": {
         "properties": {
           "type": {
@@ -3453,6 +3976,90 @@
         "type": "object",
         "title": "AgentStartEvent",
         "description": "A run started."
+      },
+      "AgentUpdate": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Description"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instructions": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Instructions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Model"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tools": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Picks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Picks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mcp_servers": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Picks"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "AgentUpdate",
+        "description": "Fields to change, and the version they were edited from; unset fields stay."
       },
       "Answer": {
         "properties": {
@@ -3957,6 +4564,73 @@
           "deny"
         ]
       },
+      "DefaultAgent": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "instructions",
+          "model",
+          "tools"
+        ],
+        "title": "DefaultAgent",
+        "description": "The built-in agent a chat without one runs as; read-only, but it can be duplicated."
+      },
+      "Description": {
+        "type": "string",
+        "maxLength": 200
+      },
+      "DraftRequest": {
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Description"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Model"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "description"
+        ],
+        "title": "DraftRequest",
+        "description": "What the agent should do, in the user's words."
+      },
       "EmbedStep": {
         "properties": {
           "kind": {
@@ -4341,6 +5015,11 @@
         ],
         "title": "ImageInput",
         "description": "An image attached to a prompt, as base64; its type is read from the bytes, not trusted from the client."
+      },
+      "Instructions": {
+        "type": "string",
+        "maxLength": 20000,
+        "minLength": 1
       },
       "Interval": {
         "properties": {
@@ -4897,6 +5576,11 @@
         "title": "MessageUpdateEvent",
         "description": "Assistant messages only: one streamed piece of the message being generated."
       },
+      "Model": {
+        "type": "string",
+        "maxLength": 200,
+        "minLength": 1
+      },
       "ModelCatalog": {
         "properties": {
           "default_model": {
@@ -5019,6 +5703,11 @@
         "title": "ModelInfo",
         "description": "One model the picker can offer."
       },
+      "Name": {
+        "type": "string",
+        "maxLength": 60,
+        "minLength": 1
+      },
       "NoticeMessage": {
         "properties": {
           "role": {
@@ -5097,6 +5786,13 @@
           "html",
           "none"
         ]
+      },
+      "Picks": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "maxItems": 100
       },
       "PlaybookCreate": {
         "properties": {
@@ -5963,6 +6659,30 @@
         "title": "ScheduleUpdate",
         "description": "Pause or resume a schedule."
       },
+      "ServerOption": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "enabled"
+        ],
+        "title": "ServerOption",
+        "description": "One of the caller's MCP servers the form can grant."
+      },
       "SessionCreate": {
         "properties": {
           "provider": {
@@ -6028,6 +6748,17 @@
               }
             ],
             "title": "Title"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
           }
         },
         "type": "object",
@@ -6133,6 +6864,33 @@
               }
             ],
             "title": "Branched At"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "agent_deleted": {
+            "type": "boolean",
+            "title": "Agent Deleted",
+            "default": false
           },
           "messages": {
             "items": {
@@ -6286,6 +7044,33 @@
               }
             ],
             "title": "Branched At"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "agent_deleted": {
+            "type": "boolean",
+            "title": "Agent Deleted",
+            "default": false
           }
         },
         "type": "object",
@@ -6341,6 +7126,17 @@
               }
             ],
             "title": "Allowed Tools"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
           }
         },
         "type": "object",
@@ -6470,6 +7266,25 @@
         ],
         "title": "SkillList",
         "description": "Every skill a run would list, plus problems with the ones it skipped or would warn about."
+      },
+      "SkillOption": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description"
+        ],
+        "title": "SkillOption",
+        "description": "A skill the form can grant."
       },
       "SkillPublic": {
         "properties": {
@@ -7131,6 +7946,41 @@
         ],
         "title": "ToolExecutionUpdateEvent",
         "description": "Partial output of a running tool call, e.g. bash output so far. Replaces the previous update; never saved."
+      },
+      "ToolOption": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "default": true
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description"
+        ],
+        "title": "ToolOption",
+        "description": "A tool the form can grant, and whether this server can run it."
       },
       "ToolResult": {
         "properties": {
