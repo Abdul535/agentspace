@@ -8,15 +8,18 @@ pseudo-terminals with an interactive bash, so raw mode, echo and the start marke
 
 import asyncio
 import contextlib
+import fcntl
 import os
 import pty
 import signal
+import struct
+import termios
 from collections.abc import Mapping
 from pathlib import Path
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import DirEntry, PathKind
-from agentspace.workspace.sandbox import OnBytes, OnOutput
+from agentspace.workspace.sandbox import OnBytes, OnOutput, TerminalSize
 
 
 class HostBox:
@@ -102,7 +105,9 @@ class HostBox:
             if proc.returncode is None:
                 await proc.wait()
 
-    async def terminal(self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes) -> "HostTerminal":
+    async def terminal(
+        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+    ) -> "HostTerminal":
         """An interactive bash on a new pseudo-terminal, without rc files, `env` added to a plain environment."""
         if self.terminal_error is not None:
             error, self.terminal_error = self.terminal_error, None
@@ -123,6 +128,8 @@ class HostBox:
         )
         os.close(child)
         terminal = HostTerminal(proc, main, on_output)
+        if size is not None:
+            await terminal.resize(size)
         self.terminals.append(terminal)
         return terminal
 
@@ -138,6 +145,7 @@ class HostTerminal:
         self._lost = False
         self._closed = asyncio.Event()
         self.pings = 0
+        self.size: TerminalSize | None = None
         self.sent: list[bytes] = []
         """Everything typed into it, for tests that check what reached the terminal."""
         os.set_blocking(main, False)
@@ -187,6 +195,11 @@ class HostTerminal:
     async def keep_awake(self) -> None:
         """Count the ping."""
         self.pings += 1
+
+    async def resize(self, size: TerminalSize) -> None:
+        """Set the pseudo-terminal's size, as a sandbox's resize call does."""
+        self.size = size
+        fcntl.ioctl(self._main, termios.TIOCSWINSZ, struct.pack("HHHH", size.rows, size.cols, 0, 0))
 
     async def kill(self) -> None:
         """Kill everything in the terminal's session and close it."""

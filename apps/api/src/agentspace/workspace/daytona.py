@@ -34,7 +34,7 @@ from daytona.handle.async_pty_handle import AsyncPtyHandle
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import DirEntry, PathKind
-from agentspace.workspace.sandbox import OnBytes, OnOutput
+from agentspace.workspace.sandbox import OnBytes, OnOutput, TerminalSize
 from agentspace.workspace.sandboxes import Found, SandboxNameTakenError, SandboxSpec
 
 log = logging.getLogger(__name__)
@@ -186,8 +186,11 @@ class DaytonaBox:
             # A leftover process dies with the sandbox's next stop; nothing the user can act on.
             log.warning("Killing a Daytona command in %s failed: %s", self.id, exc)
 
-    async def terminal(self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes) -> "DaytonaTerminal":
+    async def terminal(
+        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+    ) -> "DaytonaTerminal":
         """A new PTY session; `env` goes as a WebSocket subprotocol, never in the URL (the SDK's own choice)."""
+        start = size or TerminalSize(cols=TERMINAL_COLUMNS, rows=24)
         session = f"agentspace-{uuid.uuid4().hex}"
         async with _vendor_call("open a terminal"):
             handle = await self._sandbox.process.create_pty_session(
@@ -195,7 +198,7 @@ class DaytonaBox:
                 on_data=on_output,
                 cwd=cwd,
                 envs=dict(env) or None,
-                pty_size=PtySize(cols=TERMINAL_COLUMNS, rows=24),
+                pty_size=PtySize(cols=start.cols, rows=start.rows),
             )
         return DaytonaTerminal(self._sandbox, handle, session)
 
@@ -240,6 +243,11 @@ class DaytonaTerminal:
         """Daytona's auto-stop counts API calls, so one call resets it (spike: an open socket doesn't)."""
         async with _vendor_call("keep the sandbox awake"):
             await self._sandbox.refresh_activity()
+
+    async def resize(self, size: TerminalSize) -> None:
+        """Daytona's resize call; the shell gets SIGWINCH from the sandbox's kernel."""
+        async with _vendor_call("resize the terminal"):
+            await self._handle.resize(PtySize(cols=size.cols, rows=size.rows))
 
     async def kill(self) -> None:
         """Kill the PTY session (its shell, and the program `exec`ed in it) and close the socket."""

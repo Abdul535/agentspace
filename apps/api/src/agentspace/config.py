@@ -146,7 +146,8 @@ class Settings(BaseSettings):
     routes refuse all while unset. Not used with `daytona`, where a server can reach only its user's sandbox."""
     public_web_url: str | None = None
     """The web app's address as users open it (`https://app.example.com`), for the MCP sign-in redirect URI
-    `<it>/api/mcp-oauth/callback` (ADR-047). Unset (local), the sign-in uses the address the browser came from."""
+    `<it>/api/mcp-oauth/callback` (ADR-047), and the only page allowed to open terminal sockets (ADR-062). Unset
+    (local), the sign-in uses the address the browser came from and any page may open a socket with a ticket."""
     mcp_wait_seconds: float = 10
     """How long a run waits for its MCP servers to connect before going on without the slow ones."""
     mcp_call_timeout_seconds: float = 60
@@ -168,6 +169,12 @@ class Settings(BaseSettings):
     """How many scheduled runs one user may keep (ADR-046)."""
     scheduler_tick_seconds: float = Field(default=15, gt=0)
     """How often each worker's scheduler looks for due schedules (ADR-046)."""
+    max_terminals_per_user: int = Field(default=3, ge=1)
+    """How many in-browser terminals one user may have open at once, across every chat and tab (ADR-062)."""
+    terminal_idle_seconds: float = Field(default=900, gt=0)
+    """A terminal nobody types into for this long is closed, so a forgotten tab can't keep a sandbox awake."""
+    terminal_reconnect_seconds: float = Field(default=60, gt=0)
+    """How long a terminal's shell waits for its browser to reconnect after the connection drops."""
 
     openrouter_api_key: str | None = Field(default=None, validation_alias="OPENROUTER_API_KEY")
     """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-026).

@@ -24,9 +24,13 @@ from agentspace.api.sessions import router as sessions_router
 from agentspace.api.skills import router as skills_router
 from agentspace.api.snapshots import router as snapshots_router
 from agentspace.api.tasks import router as tasks_router
+from agentspace.api.terminal import router as terminal_router
+from agentspace.api.terminal import socket_router as terminal_socket_router
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
 from agentspace.services import open_services
+from agentspace.terminal.hub import TerminalHub
+from agentspace.terminal.store import TerminalStore
 from agentspace.worker import Worker
 
 log = logging.getLogger(__name__)
@@ -52,11 +56,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.tasks = services.tasks
             app.state.mcp = services.mcp
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
+            # This server's in-browser terminals (ADR-062); leaving the block ends them, before Redis closes.
+            store = TerminalStore(services.redis, settings.redis_prefix, max_per_user=settings.max_terminals_per_user)
+            hub = TerminalHub(
+                store,
+                idle_seconds=settings.terminal_idle_seconds,
+                reconnect_seconds=settings.terminal_reconnect_seconds,
+            )
+            app.state.terminals = hub
             worker = Worker.from_services(services) if settings.embedded_worker else None
             if worker is not None:
                 worker.open()
             try:
-                yield
+                async with hub:
+                    yield
             finally:
                 # Stop taking runs first; leaving `open_services` then drains the ones going (ADR-030 §3).
                 if worker is not None:
@@ -92,6 +105,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(playbooks_router, dependencies=signed_in)
     app.include_router(playbook_runs_router, dependencies=signed_in)
     app.include_router(agents_router, dependencies=signed_in)
+    app.include_router(terminal_router, dependencies=signed_in)
+    # Signed in through its one-use ticket: a browser can't send a bearer header on a WebSocket (ADR-062).
+    app.include_router(terminal_socket_router)
     return app
 
 

@@ -3604,6 +3604,81 @@
           }
         }
       }
+    },
+    "/sessions/{session_id}/terminal": {
+      "post": {
+        "tags": [
+          "terminal"
+        ],
+        "summary": "Terminal Ticket",
+        "description": "A one-use ticket to open (or resume) a terminal in the chat's workspace, or why one can't open now.\n\nNever wakes or creates a sandbox unless `start` is set.",
+        "operationId": "terminal_ticket_sessions__session_id__terminal_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TerminalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TerminalTicket"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TerminalAway"
+                    }
+                  ],
+                  "title": "Response Terminal Ticket Sessions  Session Id  Terminal Post"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session, or it is someone else's."
+          },
+          "429": {
+            "description": "The user has the most terminals open (`code: too_many_terminals`)."
+          },
+          "502": {
+            "description": "The sandbox couldn't be reached or started."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -7562,6 +7637,115 @@
           "timed_out",
           "interrupted"
         ]
+      },
+      "TerminalAway": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "asleep",
+              "empty",
+              "off"
+            ],
+            "title": "Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "message"
+        ],
+        "title": "TerminalAway",
+        "description": "No shell can open now: the sandbox is asleep, there is none yet, or terminals are off on this server."
+      },
+      "TerminalRequest": {
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Cols",
+            "default": 80
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rows",
+            "default": 24
+          },
+          "start": {
+            "type": "boolean",
+            "title": "Start",
+            "default": false
+          },
+          "resume": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TerminalResume"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "TerminalRequest",
+        "description": "What the panel asks for: a new shell (optionally waking the computer), or to resume one."
+      },
+      "TerminalResume": {
+        "properties": {
+          "terminal_id": {
+            "type": "string",
+            "pattern": "^term_[A-Za-z0-9_-]{8,64}$",
+            "title": "Terminal Id"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "terminal_id",
+          "cursor"
+        ],
+        "title": "TerminalResume",
+        "description": "Reattach to a terminal after the connection dropped."
+      },
+      "TerminalTicket": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status",
+            "default": "ready"
+          },
+          "ticket": {
+            "type": "string",
+            "title": "Ticket"
+          },
+          "terminal_id": {
+            "type": "string",
+            "title": "Terminal Id"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket",
+          "terminal_id",
+          "expires_in"
+        ],
+        "title": "TerminalTicket",
+        "description": "A ticket to open the socket with, within `expires_in` seconds."
       },
       "TextContent": {
         "properties": {
