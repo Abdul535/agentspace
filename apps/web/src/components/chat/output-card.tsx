@@ -34,7 +34,7 @@ import { cn } from "@/lib/utils";
 const CSV_ROWS = 50;
 
 // A byte count the way people read it.
-function sizeLabel(size: number): string {
+export function sizeLabel(size: number): string {
   if (size < 1024) return `${size} B`;
   if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
   return `${(size / 1024 / 1024).toFixed(1)} MB`;
@@ -91,7 +91,7 @@ function csvRows(text: string): string[][] {
 }
 
 /** The file itself, at card size or full size. Every renderer here is safe for untrusted bytes. */
-function Preview({ file, output, full }: { file: FileContent; output: LoadedOutput; full: boolean }) {
+export function Preview({ file, output, full }: { file: FileContent; output: LoadedOutput; full: boolean }) {
   const frame = full ? "h-[85vh] w-[min(90vw,64rem)]" : "h-72 w-full";
   switch (file.preview) {
     case "image":

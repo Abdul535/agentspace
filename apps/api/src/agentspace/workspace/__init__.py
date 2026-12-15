@@ -67,12 +67,22 @@ class Process(Protocol):
         ...
 
 
-# TS: like an interface — any class with these methods fits, no "implements" needed.
-def too_big(shown_path: str, size: int, max_bytes: int) -> ToolError:
+class FileTooBigError(ToolError):
+    """A read refused because the file is over its `max_bytes`; a `ToolError`, so tools show it as before."""
+
+    def __init__(self, shown_path: str, size: int, max_bytes: int) -> None:
+        """Keeps the sizes, so a route can say how big the file is (ADR-058)."""
+        super().__init__(f"{shown_path} is {size / 1024 / 1024:.1f} MB; the limit is {max_bytes / 1024 / 1024:.1f} MB.")
+        self.size = size
+        self.max_bytes = max_bytes
+
+
+def too_big(shown_path: str, size: int, max_bytes: int) -> FileTooBigError:
     """The error for a file over a read's `max_bytes`, in MB, naming the path as given."""
-    return ToolError(f"{shown_path} is {size / 1024 / 1024:.1f} MB; the limit is {max_bytes / 1024 / 1024:.1f} MB.")
+    return FileTooBigError(shown_path, size, max_bytes)
 
 
+# TS: like an interface — any class with these methods fits, no "implements" needed.
 class Workspace(Protocol):
     """A session's files and commands, wherever they live.
 

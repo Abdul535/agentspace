@@ -14,6 +14,7 @@ import {
   type Message,
 } from "./client";
 import { textOf } from "./content";
+import { mayHaveWritten, refreshFiles } from "./files";
 import { queryKeys } from "./queries";
 import {
   HttpError,
@@ -246,6 +247,10 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
       if (event.type === "tool_execution_end" && event.result.details?.task_id) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.tasks(sessionId) });
       }
+      // A tool that may write finished: the files panel looks again at what it shows (ADR-058).
+      if (event.type === "tool_execution_end" && mayHaveWritten(event.result.tool_name)) {
+        void refreshFiles(queryClient, sessionId);
+      }
       // A failed compaction leaves no message behind, so its reason is kept to show once the run ends.
       if (event.type === "compaction_end" && event.error) error = event.error;
       // The agent hears why its tool failed and replies; the error stays visible once the run ends too.
@@ -299,6 +304,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           queryClient.invalidateQueries({ queryKey: queryKeys.snapshots(sessionId) }),
           // The run may have started background tasks, or brought one's result in (ADR-055).
           queryClient.invalidateQueries({ queryKey: queryKeys.tasks(sessionId) }),
+          // An undo or a branch's copy changes files without a tool call; any run may have (ADR-058).
+          refreshFiles(queryClient, sessionId),
         ]);
         setState({ ...idle, error });
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.

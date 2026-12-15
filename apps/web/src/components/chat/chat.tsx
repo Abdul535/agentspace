@@ -3,6 +3,7 @@
 import {
   AlertCircle,
   ArrowLeft,
+  FolderTree,
   FoldVertical,
   KeyRound,
   ListChecks,
@@ -37,6 +38,7 @@ import { ThinkingPicker } from "@/components/chat/thinking-picker";
 import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
+import { FilesPanel } from "@/components/files/files-panel";
 import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
 import { RunPlaybookDialog } from "@/components/playbooks/run-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -48,6 +50,7 @@ import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
 import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
 import { playbookProgress } from "@/lib/playbooks";
+import { cn } from "@/lib/utils";
 
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
@@ -77,8 +80,10 @@ export function Chat({ sessionId }: { sessionId: string }) {
       />,
     ]),
   );
-  // Closed by default so the chat gets the full width; the header button opens it.
-  const [activityOpen, setActivityOpen] = useState(false);
+  // The right-hand panel: Activity or Files (ADR-058), one at a time; closed by default so the chat gets the width.
+  const [sidePanel, setSidePanel] = useState<"activity" | "files" | null>(null);
+  const activityOpen = sidePanel === "activity";
+  const filesOpen = sidePanel === "files";
   const catalog = useModels();
   // A model the catalog doesn't know (or a catalog that's down) may attach; the provider then decides.
   const canAttach = catalog.data?.models.find((m) => m.id === session.data?.model)?.image_input ?? true;
@@ -213,6 +218,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
     );
   }
 
+  // With a side panel open the header is short of room, so its buttons drop their labels below 1800px.
+  const labelClass = sidePanel !== null ? "sr-only min-[1800px]:not-sr-only" : undefined;
+
   return (
     <div className="flex h-full">
       <div className="flex min-w-0 flex-1 flex-col">
@@ -251,7 +259,12 @@ export function Chat({ sessionId }: { sessionId: string }) {
               {!parentId && (
                 <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
               )}
-              <ExportSession sessionId={sessionId} empty={messages.length === 0} running={run.running} />
+              <ExportSession
+                sessionId={sessionId}
+                empty={messages.length === 0}
+                running={run.running}
+                iconOnly={sidePanel !== null}
+              />
             </>
           ) : (
             <Skeleton className="mr-auto h-4 w-48" />
@@ -268,7 +281,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                     onClick={() => setRunningPlaybook(true)}
                   >
                     <ListChecks />
-                    Playbook
+                    <span className={labelClass}>Playbook</span>
                   </Button>
                 </span>
               </TooltipTrigger>
@@ -276,18 +289,41 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </Tooltip>
           )}
           {session.data && !parentId && (
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={run.running}
-              title="Summarize older messages so the model reads less"
-              onClick={run.compact}
-            >
-              <FoldVertical />
-              Compact
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span tabIndex={run.running ? 0 : undefined}>
+                  <Button variant="ghost" size="sm" disabled={run.running} onClick={run.compact}>
+                    <FoldVertical />
+                    <span className={labelClass}>Compact</span>
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {run.running
+                  ? "Wait for the agent to finish, then compact"
+                  : "Summarize older messages so the model reads less"}
+              </TooltipContent>
+            </Tooltip>
           )}
-          {/* Hidden below lg, where the panel itself is hidden. */}
+          {/* Hidden below lg, where the panels themselves are hidden. */}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn("hidden lg:inline-flex", filesOpen && "bg-accent")}
+                aria-label={filesOpen ? "Hide files" : "Show files"}
+                aria-expanded={filesOpen}
+                aria-controls="files-panel"
+                onClick={() => setSidePanel((open) => (open === "files" ? null : "files"))}
+              >
+                <FolderTree />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
+            </TooltipContent>
+          </Tooltip>
           <Button
             variant="ghost"
             size="icon"
@@ -295,7 +331,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             aria-label={activityOpen ? "Hide activity" : "Show activity"}
             aria-expanded={activityOpen}
             aria-controls="activity-panel"
-            onClick={() => setActivityOpen((open) => !open)}
+            onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
           >
             {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
           </Button>
@@ -432,6 +468,15 @@ export function Chat({ sessionId }: { sessionId: string }) {
         }}
       />
       {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
+      {filesOpen && (
+        <FilesPanel
+          sessionId={sessionId}
+          messages={messages}
+          snapshots={snapshots.data ?? []}
+          snapshotsLoading={snapshots.isPending}
+          running={busy}
+        />
+      )}
     </div>
   );
 }
