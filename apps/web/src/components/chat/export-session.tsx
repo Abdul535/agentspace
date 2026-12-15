@@ -33,7 +33,18 @@ function saveFile(blob: Blob, filename: string) {
 }
 
 /** The chat header's export button: download the session as Markdown or HTML (ADR-043). */
-export function ExportSession({ sessionId, empty, running }: { sessionId: string; empty: boolean; running: boolean }) {
+export function ExportSession({
+  sessionId,
+  empty,
+  running,
+  iconOnly = false,
+}: {
+  sessionId: string;
+  empty: boolean;
+  running: boolean;
+  // Hide the label (not from screen readers) when a side panel leaves the header short of room.
+  iconOnly?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const download = useMutation({
     mutationFn: async (format: ExportFormat) => {
@@ -66,7 +77,7 @@ export function ExportSession({ sessionId, empty, running }: { sessionId: string
             <PopoverTrigger asChild>
               <Button variant="ghost" size="sm" disabled={blocked !== null}>
                 <Download />
-                Export
+                <span className={iconOnly ? "sr-only min-[1800px]:not-sr-only" : undefined}>Export</span>
               </Button>
             </PopoverTrigger>
           </span>

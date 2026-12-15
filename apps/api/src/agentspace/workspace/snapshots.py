@@ -9,6 +9,7 @@ import base64
 import binascii
 import contextlib
 import os
+import posixpath
 import re
 import shlex
 import tempfile
@@ -30,6 +31,22 @@ TREE_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 MARK = "agentspace-snapshot:"
 # How much of a failed script's output a `SnapshotError` quotes.
 ERROR_TAIL_CHARS = 300
+# The folder next to the session folders that holds each local session's shadow repository.
+SNAPSHOTS_FOLDER = ".snapshots"
+# The most patch text one file's diff returns (ADR-058); a bigger one is "too big to show".
+DIFF_MAX_BYTES = 512 * 1024
+# A diff whose head pipe closed early: git got SIGPIPE (128 + 13), which is fine.
+SIGPIPE_EXIT = 141
+
+
+def local_git_dir(workspaces_dir: Path, workspace_session_id: str) -> str:
+    """Where a local session's shadow repository lives: next to the session folders, never inside one."""
+    return str((workspaces_dir / SNAPSHOTS_FOLDER / workspace_session_id).resolve())
+
+
+def sandbox_git_dir(home: str) -> str:
+    """Where a sandbox's shadow repository lives: next to the workspace folder, with the MCP logs."""
+    return posixpath.join(home, ".agentspace", "snapshots")
 
 
 @dataclass(frozen=True)
@@ -50,6 +67,16 @@ class FileChange(BaseModel):
     path: str
     """Relative to the workspace root, with `/` separators."""
     change: Literal["added", "modified", "deleted"]
+
+
+class FileDiff(BaseModel):
+    """One file's change between two snapshot trees, as a unified diff (ADR-058)."""
+
+    path: str
+    patch: str | None
+    """The unified diff (`git diff` output); None when the file is binary or the diff is over the cap."""
+    binary: bool
+    too_big: bool
 
 
 class SnapshotError(Exception):
@@ -144,6 +171,37 @@ echo "{MARK} tree $tree"
             if status[:1] in STATUS:
                 changes.append(FileChange(path=path, change=STATUS[status[:1]]))
         return sorted(changes, key=lambda c: c.path)
+
+    async def diff(self, before: str, after: str, path: str, *, max_bytes: int = DIFF_MAX_BYTES) -> FileDiff:
+        """How `path` changed from tree `before` to tree `after`: a unified diff, or a note that it is binary or big.
+
+        `path` is taken literally (no pathspec magic), so it can only name that one file.
+        """
+        start, end = f"{MARK} diff\n", f"\n{MARK} end"
+        # head stops reading past the cap; PIPESTATUS keeps git's own exit code, so a failed diff isn't "no change".
+        output = await self._run(
+            f"""
+export GIT_LITERAL_PATHSPECS=1
+echo "{MARK} diff"
+g diff --no-color --no-ext-diff --no-textconv --no-renames -U3 {_tree(before)} {_tree(after)} -- {shlex.quote(path)} \\
+  | head -c {max_bytes + 1}
+code=${{PIPESTATUS[0]}}
+echo
+echo "{MARK} end $code"
+"""
+        )
+        if start not in output or end not in output:
+            raise SnapshotError(f"Comparing the file failed: {_tail(output)}")
+        # The rest of the end marker's line is git's exit code.
+        code = output.rsplit(end, 1)[1].split("\n", 1)[0].strip()
+        if code not in ("0", str(SIGPIPE_EXIT)):
+            raise SnapshotError(f"Comparing the file failed: {_tail(output)}")
+        patch = output.split(start, 1)[1].rsplit(end, 1)[0]
+        if len(patch.encode()) > max_bytes:
+            return FileDiff(path=path, patch=None, binary=False, too_big=True)
+        if any(line.startswith("Binary files ") for line in patch.splitlines()):
+            return FileDiff(path=path, patch=None, binary=True, too_big=False)
+        return FileDiff(path=path, patch=patch, binary=False, too_big=False)
 
     async def restore(self, tree: str) -> list[FileChange]:
         """Put the workspace's files back as they were in `tree`, and return what changed since (now undone).

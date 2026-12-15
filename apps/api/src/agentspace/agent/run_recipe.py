@@ -11,7 +11,6 @@ ADR-009 places the threshold and overflow checks in `stream_run` in the sessions
 """
 
 import logging
-import posixpath
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,7 +68,7 @@ from agentspace.workspace.sandboxes import (
     skills_folder,
     workspace_folder,
 )
-from agentspace.workspace.snapshots import WorkspaceSnapshots
+from agentspace.workspace.snapshots import WorkspaceSnapshots, local_git_dir, sandbox_git_dir
 
 log = logging.getLogger(__name__)
 
@@ -84,9 +83,6 @@ class Run:
     workspace: Path
     active: ActiveRun
 
-
-# The folder next to the session folders that holds each local session's shadow repository (ADR-050).
-SNAPSHOTS_FOLDER = ".snapshots"
 
 # Told when a sandbox starts, is ready, or fails to start.
 type OnStatus = Callable[[WorkspaceStatus, str | None], Awaitable[None]]
@@ -127,8 +123,8 @@ def session_workspace(
     """
     if settings.workspace_backend == "local":
         workspace = LocalWorkspace(folder, read_roots=[skill.base_dir for skill in skills])
-        git_dir = (folder.parent / SNAPSHOTS_FOLDER / session.workspace_session_id).resolve()
-        return workspace, skills, WorkspaceSnapshots(workspace, git_dir=str(git_dir))
+        git_dir = local_git_dir(folder.parent, session.workspace_session_id)
+        return workspace, skills, WorkspaceSnapshots(workspace, git_dir=git_dir)
     if sandboxes is None:
         raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
     open_box = session_box(
@@ -146,7 +142,7 @@ def session_workspace(
         read_roots=[skills_folder(sandboxes.home)],
         default_timeout=settings.sandbox_exec_timeout_seconds,
     )
-    git_dir = posixpath.join(sandboxes.home, ".agentspace", "snapshots")
+    git_dir = sandbox_git_dir(sandboxes.home)
     copied = [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
     return sandbox, copied, WorkspaceSnapshots(sandbox, git_dir=git_dir)
 

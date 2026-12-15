@@ -1018,6 +1018,284 @@
         }
       }
     },
+    "/sessions/{session_id}/files": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "List Folder",
+        "description": "One folder of the session's workspace, folders first; or `asleep` / `empty`. Never wakes the sandbox.",
+        "operationId": "list_folder_sessions__session_id__files_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 4096,
+              "default": ".",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/FolderListing"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkspaceAway"
+                    }
+                  ],
+                  "title": "Response List Folder Sessions  Session Id  Files Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path leads outside the workspace."
+          },
+          "404": {
+            "description": "No such session (or it is someone else's), file or folder."
+          },
+          "422": {
+            "description": "A file where a folder was expected, or the other way round."
+          },
+          "502": {
+            "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/files/content": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Read File",
+        "description": "A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.",
+        "operationId": "read_file_sessions__session_id__files_content_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "download",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Download"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's bytes, as an attachment typed from its content. `X-File-Preview` says how the panel may show it (ADR-056 \u00a74) and `X-File-Size` its size.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The sandbox is asleep (`code: asleep`) or there is no workspace (`code: empty`)."
+          },
+          "413": {
+            "description": "Over the preview or download cap; the body has the file's `size`."
+          },
+          "400": {
+            "description": "The path leads outside the workspace."
+          },
+          "404": {
+            "description": "No such session (or it is someone else's), file or folder."
+          },
+          "422": {
+            "description": "A file where a folder was expected, or the other way round."
+          },
+          "502": {
+            "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/snapshots/{snapshot_id}/diff": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Turn Diff",
+        "description": "How one turn changed one of its files, from its \"before\" tree to its \"after\" tree (ADR-050).",
+        "operationId": "turn_diff_sessions__session_id__snapshots__snapshot_id__diff_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "snapshot_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Snapshot Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TurnFileDiff"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WorkspaceAway"
+                    }
+                  ],
+                  "title": "Response Turn Diff Sessions  Session Id  Snapshots  Snapshot Id  Diff Get"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path leads outside the workspace."
+          },
+          "404": {
+            "description": "No such session (or it is someone else's), file or folder."
+          },
+          "422": {
+            "description": "A file where a folder was expected, or the other way round."
+          },
+          "502": {
+            "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          },
+          "409": {
+            "description": "Still going."
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/workspace/wake": {
+      "post": {
+        "tags": [
+          "files"
+        ],
+        "summary": "Wake Workspace",
+        "description": "Start the session's sleeping sandbox so the panel can read it; a no-op when it runs or there is none.",
+        "operationId": "wake_workspace_sessions__session_id__workspace_wake_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WakeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The path leads outside the workspace."
+          },
+          "404": {
+            "description": "No such session (or it is someone else's), file or folder."
+          },
+          "422": {
+            "description": "A file where a folder was expected, or the other way round."
+          },
+          "502": {
+            "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/branches": {
       "post": {
         "tags": [
@@ -3955,6 +4233,44 @@
         ],
         "title": "FirePublic",
         "description": "One time a schedule fired, and what came of it."
+      },
+      "FolderListing": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status",
+            "default": "ready"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceEntry"
+            },
+            "type": "array",
+            "title": "Entries"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "entries",
+          "total",
+          "truncated"
+        ],
+        "title": "FolderListing",
+        "description": "One folder of a workspace that is there to read."
       },
       "Frequency": {
         "oneOf": [
@@ -6949,6 +7265,58 @@
         "title": "TurnEndEvent",
         "description": "A turn finished: the reply and the results of its tool calls."
       },
+      "TurnFileDiff": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status",
+            "default": "ready"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "added",
+              "modified",
+              "deleted"
+            ],
+            "title": "Change"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patch"
+          },
+          "binary": {
+            "type": "boolean",
+            "title": "Binary"
+          },
+          "too_big": {
+            "type": "boolean",
+            "title": "Too Big"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "change",
+          "patch",
+          "binary",
+          "too_big"
+        ],
+        "title": "TurnFileDiff",
+        "description": "How one turn changed one file."
+      },
       "TurnSnapshotPublic": {
         "properties": {
           "id": {
@@ -7221,6 +7589,80 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WakeResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "empty"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "WakeResult",
+        "description": "The workspace after a wake: running, or there was none to wake."
+      },
+      "WorkspaceAway": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "asleep",
+              "empty"
+            ],
+            "title": "Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "message"
+        ],
+        "title": "WorkspaceAway",
+        "description": "No files to show now: the sandbox is asleep (wake it to look), or there is no workspace yet."
+      },
+      "WorkspaceEntry": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "dir"
+            ],
+            "title": "Kind"
+          },
+          "heavy": {
+            "type": "boolean",
+            "title": "Heavy"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "path",
+          "kind",
+          "heavy"
+        ],
+        "title": "WorkspaceEntry",
+        "description": "One file or folder in a listing."
       },
       "WorkspaceStatusEvent": {
         "properties": {

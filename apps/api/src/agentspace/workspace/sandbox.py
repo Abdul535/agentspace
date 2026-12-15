@@ -21,6 +21,7 @@ from asyncer import asyncify
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, PathKind, too_big
 from agentspace.workspace.file_lock import key_lock
+from agentspace.workspace.paths import OutsideWorkspaceError
 
 log = logging.getLogger(__name__)
 
@@ -164,7 +165,7 @@ class SandboxWorkspace:
         """
         resolved = _normalize(self.root, path)
         if not _within(resolved, self.root):
-            raise ToolError(f"Path '{path}' is outside the workspace.")
+            raise OutsideWorkspaceError(path)
         return resolved
 
     def _readable(self, path: str) -> str:

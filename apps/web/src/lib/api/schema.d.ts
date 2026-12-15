@@ -362,6 +362,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Folder
+         * @description One folder of the session's workspace, folders first; or `asleep` / `empty`. Never wakes the sandbox.
+         */
+        get: operations["list_folder_sessions__session_id__files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/files/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read File
+         * @description A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.
+         */
+        get: operations["read_file_sessions__session_id__files_content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/snapshots/{snapshot_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Turn Diff
+         * @description How one turn changed one of its files, from its "before" tree to its "after" tree (ADR-050).
+         */
+        get: operations["turn_diff_sessions__session_id__snapshots__snapshot_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/workspace/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Wake Workspace
+         * @description Start the session's sleeping sandbox so the panel can read it; a no-op when it runs or there is none.
+         */
+        post: operations["wake_workspace_sessions__session_id__workspace_wake_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/branches": {
         parameters: {
             query?: never;
@@ -1414,6 +1494,26 @@ export interface components {
             run_status: components["schemas"]["RunStatus"] | null;
             /** Late */
             late: boolean;
+        };
+        /**
+         * FolderListing
+         * @description One folder of a workspace that is there to read.
+         */
+        FolderListing: {
+            /**
+             * Status
+             * @default ready
+             * @constant
+             */
+            status: "ready";
+            /** Path */
+            path: string;
+            /** Entries */
+            entries: components["schemas"]["WorkspaceEntry"][];
+            /** Total */
+            total: number;
+            /** Truncated */
+            truncated: boolean;
         };
         Frequency: components["schemas"]["Interval"] | components["schemas"]["Cron"];
         /** HTTPValidationError */
@@ -2681,6 +2781,31 @@ export interface components {
             tool_results: components["schemas"]["ToolResultMessage"][];
         };
         /**
+         * TurnFileDiff
+         * @description How one turn changed one file.
+         */
+        TurnFileDiff: {
+            /**
+             * Status
+             * @default ready
+             * @constant
+             */
+            status: "ready";
+            /** Path */
+            path: string;
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "added" | "modified" | "deleted";
+            /** Patch */
+            patch: string | null;
+            /** Binary */
+            binary: boolean;
+            /** Too Big */
+            too_big: boolean;
+        };
+        /**
          * TurnSnapshotPublic
          * @description One turn that wrote files, as the chat shows it under the turn.
          */
@@ -2803,6 +2928,47 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /**
+         * WakeResult
+         * @description The workspace after a wake: running, or there was none to wake.
+         */
+        WakeResult: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "empty";
+        };
+        /**
+         * WorkspaceAway
+         * @description No files to show now: the sandbox is asleep (wake it to look), or there is no workspace yet.
+         */
+        WorkspaceAway: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "asleep" | "empty";
+            /** Message */
+            message: string;
+        };
+        /**
+         * WorkspaceEntry
+         * @description One file or folder in a listing.
+         */
+        WorkspaceEntry: {
+            /** Name */
+            name: string;
+            /** Path */
+            path: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "file" | "dir";
+            /** Heavy */
+            heavy: boolean;
         };
         /**
          * WorkspaceStatusEvent
@@ -3421,6 +3587,235 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    list_folder_sessions__session_id__files_get: {
+        parameters: {
+            query?: {
+                path?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FolderListing"] | components["schemas"]["WorkspaceAway"];
+                };
+            };
+            /** @description The path leads outside the workspace. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such session (or it is someone else's), file or folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A file where a folder was expected, or the other way round. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read_file_sessions__session_id__files_content_get: {
+        parameters: {
+            query: {
+                path: string;
+                download?: boolean;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file's bytes, as an attachment typed from its content. `X-File-Preview` says how the panel may show it (ADR-056 §4) and `X-File-Size` its size. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description The path leads outside the workspace. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such session (or it is someone else's), file or folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The sandbox is asleep (`code: asleep`) or there is no workspace (`code: empty`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Over the preview or download cap; the body has the file's `size`. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A file where a folder was expected, or the other way round. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    turn_diff_sessions__session_id__snapshots__snapshot_id__diff_get: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                snapshot_id: string;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TurnFileDiff"] | components["schemas"]["WorkspaceAway"];
+                };
+            };
+            /** @description The path leads outside the workspace. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such session (or it is someone else's), file or folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Still going. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A file where a folder was expected, or the other way round. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    wake_workspace_sessions__session_id__workspace_wake_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WakeResult"];
+                };
+            };
+            /** @description The path leads outside the workspace. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such session (or it is someone else's), file or folder. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A file where a folder was expected, or the other way round. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

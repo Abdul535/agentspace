@@ -6,6 +6,14 @@ from pathlib import Path
 from agentspace.agent.tool import ToolError
 
 
+class OutsideWorkspaceError(ToolError):
+    """A path that leads outside the workspace; a `ToolError`, so tools show it as before (ADR-058 maps it to 400)."""
+
+    def __init__(self, path: str) -> None:
+        """Names the path as given."""
+        super().__init__(f"Path '{path}' is outside the workspace.")
+
+
 def resolve_in_workspace(workspace: Path, path: str) -> Path:
     """Resolve `path` (relative to the workspace, or absolute) and refuse anything outside the workspace.
 
@@ -16,7 +24,7 @@ def resolve_in_workspace(workspace: Path, path: str) -> Path:
     candidate = Path(path)
     resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
     if not resolved.is_relative_to(root):
-        raise ToolError(f"Path '{path}' is outside the workspace.")
+        raise OutsideWorkspaceError(path)
     return resolved
 
 
