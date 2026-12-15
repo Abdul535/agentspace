@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
 
+from agentspace.agent.approval import ApprovalMode
 from agentspace.ai.messages import ThinkingLevel
 
 
@@ -48,7 +49,10 @@ class SessionRow(SQLModel, table=True):
 
     __tablename__ = "sessions"
     # An agent id always comes with its name; a name alone means the agent was deleted (ADR-059 §2).
-    __table_args__ = (CheckConstraint("agent_id IS NULL OR agent_name IS NOT NULL", name="sessions_agent_has_name"),)
+    __table_args__ = (
+        CheckConstraint("agent_id IS NULL OR agent_name IS NOT NULL", name="sessions_agent_has_name"),
+        CheckConstraint("approval_mode IN ('ask', 'full')", name="sessions_approval_mode_known"),
+    )
 
     # TS: `lambda: ...` is an arrow function, here `() => crypto.randomUUID()` without dashes.
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -68,6 +72,11 @@ class SessionRow(SQLModel, table=True):
         default_factory=list, sa_column=Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
     )
     """Tools the user said "always allow" for (ADR-039): their calls run without asking."""
+    # A server default too, so the old code can still insert sessions during a deploy.
+    approval_mode: ApprovalMode = Field(
+        default="ask", sa_column=Column(String, nullable=False, server_default=text("'ask'"))
+    )
+    """Whether risky tools ask first (`ask`) or every call runs without asking (`full`, ADR-063)."""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     archived_at: datetime | None = None

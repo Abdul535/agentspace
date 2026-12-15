@@ -6,6 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from agentspace.agent.approval import ApprovalMode
 from agentspace.agent.messages import AgentMessage
 from agentspace.agents.models import AgentRow
 from agentspace.ai.messages import ThinkingLevel
@@ -135,6 +136,14 @@ class SessionStore:
     async def set_allowed_tools(self, session: SessionRow, tools: list[str]) -> SessionRow:
         """Replace the tools the session always allows; one left out asks again from the next run."""
         session.allowed_tools = tools
+        self.db.add(session)
+        await self.db.commit()
+        return session
+
+    async def set_approval_mode(self, session: SessionRow, mode: ApprovalMode) -> SessionRow:
+        """Ask before risky tools, or let every call run without asking (ADR-063); the next run reads it."""
+        session.approval_mode = mode
+        session.updated_at = utcnow()
         self.db.add(session)
         await self.db.commit()
         return session

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
-from agentspace.agent.approval import Answer
+from agentspace.agent.approval import Answer, ApprovalMode
 from agentspace.agent.compaction import build_context, can_compact
 from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
@@ -76,6 +76,8 @@ class SessionPublic(BaseModel):
     updated_at: datetime
     allowed_tools: list[str] = []
     """Tools the user said "always allow" for: their calls run without asking (ADR-039)."""
+    approval_mode: ApprovalMode = "ask"
+    """Whether risky tools ask first (`ask`) or every call runs without asking (`full`, ADR-063)."""
     running: bool = False
     """Whether a run is in progress; a client that just loaded can attach to it at `GET .../events`."""
     awaiting_approval: bool = False
@@ -125,6 +127,8 @@ class SessionUpdate(BaseModel):
     thinking_level: ThinkingLevel | None = None
     allowed_tools: list[str] | None = Field(default=None, max_length=200)
     """The whole list of tools to always allow; leave one out and it asks again (ADR-039)."""
+    approval_mode: ApprovalMode | None = None
+    """Ask before risky tools (`ask`), or run every call without asking (`full`, ADR-063)."""
     agent_id: str | None = None
     """Run as this agent (ADR-059), or as the default one when sent as null; only before the chat's first message.
     Its model replaces the chat's, unless `model` is sent too."""
@@ -268,6 +272,13 @@ async def update_session(
     if body.allowed_tools is not None:
         # Deduped in order: the list is shown back to the user as is.
         await store.set_allowed_tools(session, list(dict.fromkeys(body.allowed_tools)))
+    if body.approval_mode is not None and body.approval_mode != (previous := session.approval_mode):
+        await store.set_approval_mode(session, body.approval_mode)
+        # In the transcript too, so whoever reads the chat later sees when the agent stopped asking.
+        names = {"ask": "Ask first", "full": "Full access"}
+        await store.append(
+            session, NoticeMessage(text=f"Switched approvals from {names[previous]} to {names[body.approval_mode]}")
+        )
     return public(session, running=False)
 
 

@@ -16,6 +16,7 @@ import {
   type ScheduleCreate,
   type ScheduleStatus,
   type SessionDetail,
+  type ApprovalMode,
   type ThinkingLevel,
 } from "./client";
 import { mcpAdminHeaders } from "./mcp-admin-token";
@@ -146,6 +147,8 @@ export type SessionChange = {
   model?: string;
   thinking_level?: ThinkingLevel;
   allowed_tools?: string[];
+  /** Ask before risky tools, or let every call run without asking (ADR-063). */
+  approval_mode?: ApprovalMode;
   /** Only before the first message (ADR-059); null runs it as the default agent. */
   agent_id?: string | null;
 };

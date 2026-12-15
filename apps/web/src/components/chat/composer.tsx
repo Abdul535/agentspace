@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp, CircleAlert, ImagePlus, Loader2, Square, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { COMMAND_MENU_ID, CommandMenu, commandOptionId } from "@/components/chat/command-menu";
 import { imageOutline } from "@/components/chat/image-thumbnails";
@@ -42,6 +42,7 @@ function attachHint(canAttach: boolean, running: boolean): string {
  * (read once it would stop); the button stops the run. Images can be pasted, dropped or
  * attached when the model can see them (ADR-015); they go with the next prompt, not with steering.
  * A leading `/` opens the command menu, and a `/name args` is expanded on the server before it is sent (ADR-044).
+ * `controls` (the model and approval pickers) sit in a row under the input, next to what they affect.
  */
 export function Composer({
   value,
@@ -53,6 +54,7 @@ export function Composer({
   onQueue,
   onStop,
   blockedReason = null,
+  controls,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -65,6 +67,8 @@ export function Composer({
   onStop: () => void;
   /** Why nothing can be sent right now (e.g. no API key saved), shown on the send button; null when it can. */
   blockedReason?: string | null;
+  /** Settings for the next message, shown under the input; nothing when left out. */
+  controls?: ReactNode;
 }) {
   const [images, setImages] = useState<string[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -327,6 +331,7 @@ export function Composer({
           </Tooltip>
         )}
       </form>
+      {controls && <div className="-mt-1 -ml-2 flex min-w-0 flex-wrap items-center gap-1">{controls}</div>}
     </div>
   );
 }

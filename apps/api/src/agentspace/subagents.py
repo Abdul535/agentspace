@@ -296,6 +296,8 @@ class Subagents:
             thinking_level=session.thinking_level,
             # "Always allow" carries over: the user already trusts these tools in this chat (ADR-039).
             allowed_tools=[name for name in session.allowed_tools if name in tools],
+            # A helper never asks more, or less, than the chat that started it (ADR-063).
+            approval_mode=session.approval_mode,
             # The child runs as its parent's agent, so it is held to the same allow-lists (ADR-059 §2).
             agent_id=session.agent_id,
             agent_name=session.agent_name,

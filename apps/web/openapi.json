@@ -4291,6 +4291,13 @@
         "title": "Answer",
         "description": "The user's answer to one approval question."
       },
+      "ApprovalMode": {
+        "type": "string",
+        "enum": [
+          "ask",
+          "full"
+        ]
+      },
       "ApprovalOutcome": {
         "type": "string",
         "enum": [
@@ -7117,6 +7124,10 @@
             "title": "Allowed Tools",
             "default": []
           },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode",
+            "default": "ask"
+          },
           "running": {
             "type": "boolean",
             "title": "Running",
@@ -7297,6 +7308,10 @@
             "title": "Allowed Tools",
             "default": []
           },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode",
+            "default": "ask"
+          },
           "running": {
             "type": "boolean",
             "title": "Running",
@@ -7421,6 +7436,16 @@
               }
             ],
             "title": "Allowed Tools"
+          },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "agent_id": {
             "anyOf": [
