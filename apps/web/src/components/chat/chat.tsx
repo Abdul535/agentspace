@@ -44,12 +44,15 @@ import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { FilesPanel } from "@/components/files/files-panel";
 import { TerminalPanelLoading } from "@/components/terminal/terminal-loading";
 import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
+import { PreviewList } from "@/components/preview/preview-list";
+import { PreviewPane } from "@/components/preview/preview-pane";
 import { RunPlaybookDialog } from "@/components/playbooks/run-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { BranchPublic } from "@/lib/api/client";
+import type { PreviewApp } from "@/lib/api/previews";
 import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
 import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
 import { useAgentRun } from "@/lib/api/use-agent-run";
@@ -92,9 +95,11 @@ export function Chat({ sessionId }: { sessionId: string }) {
       />,
     ]),
   );
-  // The right-hand panel: Activity, Files (ADR-058) or Terminal (ADR-062), one at a time; closed by default so the
-  // chat gets the width.
-  const [sidePanel, setSidePanel] = useState<"activity" | "files" | "terminal" | null>(null);
+  // The right-hand panel: Activity, Files (ADR-058), Terminal (ADR-062) or an app's Preview (ADR-061), one at a
+  // time; closed by default so the chat gets the width.
+  const [sidePanel, setSidePanel] = useState<"activity" | "files" | "terminal" | "preview" | null>(null);
+  const [previewApp, setPreviewApp] = useState<PreviewApp | null>(null);
+  const previewOpen = sidePanel === "preview" && previewApp !== null;
   const activityOpen = sidePanel === "activity";
   const filesOpen = sidePanel === "files";
   const terminalOpen = sidePanel === "terminal";
@@ -484,6 +489,17 @@ export function Chat({ sessionId }: { sessionId: string }) {
           )}
           <TodoPanel messages={messages} running={run.running} />
           {!parentId && <TaskPanel sessionId={sessionId} />}
+          {!parentId && (
+            <PreviewList
+              sessionId={sessionId}
+              busy={busy}
+              openPort={previewOpen ? previewApp.port : null}
+              onOpen={(app) => {
+                setPreviewApp(app);
+                setSidePanel("preview");
+              }}
+            />
+          )}
           {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
           {session.data && !parentId && !agentDeleted && messages.length === 0 && !run.running && (
             <AgentPicker
@@ -520,6 +536,14 @@ export function Chat({ sessionId }: { sessionId: string }) {
           run.runPlaybook(playbook.id, inputs);
         }}
       />
+      {previewOpen && (
+        <PreviewPane
+          key={previewApp.port}
+          sessionId={sessionId}
+          app={previewApp}
+          onClose={() => setSidePanel(null)}
+        />
+      )}
       {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
       {filesOpen && (
         <FilesPanel

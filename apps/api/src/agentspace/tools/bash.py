@@ -45,11 +45,14 @@ class BashParams(BaseModel):
     timeout: Annotated[float | None, Field(gt=0, description="Timeout in seconds (optional, no default timeout)")] = (
         None
     )
+    # The last sentence is how the model learns about live previews (ADR-061): static, so the prompt cache holds.
     background: Annotated[
         bool,
         Field(
             description="Run it as a background task and return at once with its task id, for commands that take "
-            "minutes (builds, test suites, servers that exit). Its result arrives as a message when it ends."
+            "minutes (builds, test suites, servers that exit). Its result arrives as a message when it ends. "
+            "Also for a web app's dev server: while it runs in the workspace folder, the user sees the app live in "
+            "the chat's Preview pane, on whatever port it listens on."
         ),
     ] = False
 

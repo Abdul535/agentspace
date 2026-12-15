@@ -1296,6 +1296,136 @@
         }
       }
     },
+    "/sessions/{session_id}/previews": {
+      "get": {
+        "tags": [
+          "previews"
+        ],
+        "summary": "List Previews",
+        "description": "The apps listening in the session's workspace, by port; or `asleep`. Never wakes the sandbox.",
+        "operationId": "list_previews_sessions__session_id__previews_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PreviewList"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PreviewsAsleep"
+                    }
+                  ],
+                  "title": "Response List Previews Sessions  Session Id  Previews Get"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session, or it is someone else's."
+          },
+          "502": {
+            "description": "The sandbox couldn't be reached."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/previews/{port}/link": {
+      "post": {
+        "tags": [
+          "previews"
+        ],
+        "summary": "Preview Link",
+        "description": "A link to the app on `port`, only while an app in the workspace listens there; it works for hours.",
+        "operationId": "preview_link_sessions__session_id__previews__port__link_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "port",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 65535,
+              "minimum": 1,
+              "title": "Port"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewLinkOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session, or it is someone else's."
+          },
+          "502": {
+            "description": "The sandbox couldn't be reached."
+          },
+          "409": {
+            "description": "Nothing listens on that port (`code: not_listening`), or the sandbox sleeps (`asleep`)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/branches": {
       "post": {
         "tags": [
@@ -6182,6 +6312,96 @@
         ],
         "title": "PlaybookUpdate",
         "description": "Fields to change, and the version they were edited from; unset fields stay."
+      },
+      "PreviewApp": {
+        "properties": {
+          "port": {
+            "type": "integer",
+            "title": "Port"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "folder": {
+            "type": "string",
+            "title": "Folder"
+          }
+        },
+        "type": "object",
+        "required": [
+          "port",
+          "label",
+          "folder"
+        ],
+        "title": "PreviewApp",
+        "description": "One app listening in the workspace."
+      },
+      "PreviewLinkOut": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "expires_at": {
+            "type": "integer",
+            "title": "Expires At"
+          },
+          "app": {
+            "$ref": "#/components/schemas/PreviewApp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "expires_at",
+          "app"
+        ],
+        "title": "PreviewLinkOut",
+        "description": "Where to open one app. The URL is the credential: it is for the owner's own browser only."
+      },
+      "PreviewList": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status",
+            "default": "ready"
+          },
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewApp"
+            },
+            "type": "array",
+            "title": "Apps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "apps"
+        ],
+        "title": "PreviewList",
+        "description": "The apps listening in the session's workspace now, by port; empty when nothing listens."
+      },
+      "PreviewsAsleep": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "asleep",
+            "title": "Status",
+            "default": "asleep"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "title": "PreviewsAsleep",
+        "description": "The session's sandbox is asleep, so nothing listens; wake it, then start the app again."
       },
       "PromptCreate": {
         "properties": {

@@ -133,6 +133,10 @@ class HostBox:
         self.terminals.append(terminal)
         return terminal
 
+    async def preview_url(self, port: int, *, expires_in: int) -> str:
+        """A made-up vendor preview URL that names the port and the lifetime, so a test can see what was asked."""
+        return f"https://{port}-{self._id}-{expires_in}.preview.test"
+
 
 class HostTerminal:
     """A pseudo-terminal on this machine, behind the `Terminal` port; `lose()` plays a sandbox that stopped."""
