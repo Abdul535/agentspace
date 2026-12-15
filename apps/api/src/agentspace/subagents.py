@@ -296,6 +296,9 @@ class Subagents:
             thinking_level=session.thinking_level,
             # "Always allow" carries over: the user already trusts these tools in this chat (ADR-039).
             allowed_tools=[name for name in session.allowed_tools if name in tools],
+            # The child runs as its parent's agent, so it is held to the same allow-lists (ADR-059 §2).
+            agent_id=session.agent_id,
+            agent_name=session.agent_name,
         )
 
     def watched(self, loop: LoopFn, progress: Progress) -> LoopFn:

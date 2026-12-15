@@ -5,6 +5,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import {
   api,
   errorMessage,
+  type AgentCreate,
+  type AgentUpdate,
   type McpServerCreate,
   type McpServerUpdate,
   type PlaybookCreate,
@@ -30,6 +32,9 @@ export const queryKeys = {
   commands: ["commands"] as const,
   schedules: ["schedules"] as const,
   playbooks: ["playbooks"] as const,
+  agents: ["agents"] as const,
+  defaultAgent: ["agents", "default"] as const,
+  agentOptions: ["agents", "options"] as const,
   scheduleFires: (id: string) => ["schedules", id, "fires"] as const,
   snapshots: (id: string) => ["sessions", id, "snapshots"] as const,
   tasks: (id: string) => ["sessions", id, "tasks"] as const,
@@ -137,7 +142,13 @@ export function useModels() {
 }
 
 /** Session settings a PATCH can change; fields left out stay as they are. */
-export type SessionChange = { model?: string; thinking_level?: ThinkingLevel; allowed_tools?: string[] };
+export type SessionChange = {
+  model?: string;
+  thinking_level?: ThinkingLevel;
+  allowed_tools?: string[];
+  /** Only before the first message (ADR-059); null runs it as the default agent. */
+  agent_id?: string | null;
+};
 
 // Switches a session's model, thinking level or always-allowed tools; the cached session keeps its transcript and takes the change.
 export function useUpdateSession(id: string) {
@@ -597,5 +608,101 @@ export function useDeletePlaybook() {
       if (error) throw new Error(errorMessage(error));
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.playbooks, exact: true }),
+  });
+}
+
+// The user's custom agents (ADR-059), sorted by name, each with how many chats run as it.
+export function useAgents(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.agents,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/agents");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    enabled,
+  });
+}
+
+// The built-in agent a chat without one runs as; it changes only with the server's settings.
+export function useDefaultAgent() {
+  return useQuery({
+    queryKey: queryKeys.defaultAgent,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/agents/default");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    staleTime: 60 * 60 * 1000,
+  });
+}
+
+// What an agent can be given: tools, skills and the user's MCP servers, for the form.
+export function useAgentOptions(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.agentOptions,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/agents/options");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    enabled,
+  });
+}
+
+// Saves a new agent; 409 when the name is taken, 422 when a pick no longer exists.
+export function useCreateAgent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: AgentCreate) => {
+      const { data, error } = await api.POST("/agents", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.agents, exact: true }),
+  });
+}
+
+// Saves a new version; a 409 means another tab saved first (its message says to reload). Chats show a rename too.
+export function useUpdateAgent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, change }: { id: string; change: AgentUpdate }) => {
+      const { data, error } = await api.PATCH("/agents/{agent_id}", { params: { path: { agent_id: id } }, body: change });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSettled: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents, exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessions }),
+      ]),
+  });
+}
+
+// Deletes an agent; its chats can be read but no longer run, so they are refetched to say so.
+export function useDeleteAgent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/agents/{agent_id}", { params: { path: { agent_id: id } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.agents, exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessions }),
+      ]),
+  });
+}
+
+// "Describe it": one model call drafts an agent for the user to review; nothing is saved.
+export function useDraftAgent() {
+  return useMutation({
+    mutationFn: async (description: string) => {
+      const { data, error } = await api.POST("/agents/draft", { body: { description } });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
   });
 }

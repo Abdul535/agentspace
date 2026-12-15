@@ -74,6 +74,14 @@ export type PlaybookUpdate = Schemas["PlaybookUpdate"];
 export type PlaybookInput = Schemas["PlaybookInput"];
 export type PlaybookStep = Playbook["steps"][number];
 export type PlaybookStepMessage = Schemas["PlaybookStepMessage"];
+// Custom agents (ADR-059): a saved agent, the bodies that make and change one, the built-in default, what an agent
+// can be given, and a draft written from a description.
+export type Agent = Schemas["AgentPublic"];
+export type AgentCreate = Schemas["AgentCreate"];
+export type AgentUpdate = Schemas["AgentUpdate"];
+export type DefaultAgent = Schemas["DefaultAgent"];
+export type AgentOptions = Schemas["AgentOptions"];
+export type AgentDraft = Schemas["AgentDraft"];
 // Scheduled runs (ADR-046): a schedule, the body that makes one, and each time one fired.
 export type Schedule = Schemas["SchedulePublic"];
 export type ScheduleCreate = Schemas["ScheduleCreate"];

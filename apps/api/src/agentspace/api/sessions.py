@@ -16,6 +16,7 @@ from agentspace.agent.compaction import build_context, can_compact
 from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, NoticeMessage
+from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.ai.images import MAX_INPUT_BYTES, ImageError, base64_size, process_image
 from agentspace.ai.messages import (
     TextContent,
@@ -24,6 +25,7 @@ from agentspace.ai.messages import (
     UserMessage,
 )
 from agentspace.ai.providers import PROVIDERS
+from agentspace.api.agents import owned as owned_agent
 from agentspace.api.deps import (
     RunnableSessionDep,
     RunsDep,
@@ -33,6 +35,7 @@ from agentspace.api.deps import (
     TasksDep,
     queue_run,
 )
+from agentspace.config import Settings
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
@@ -54,6 +57,9 @@ class SessionCreate(BaseModel):
     thinking_level: ThinkingLevel | None = None
     """How hard the model thinks; "off" (the model's own default) when left out."""
     title: str | None = None
+    agent_id: str | None = None
+    """One of the caller's agents to run as (ADR-059); its instructions and allow-lists replace `system_prompt` and
+    `tool_set`, and its model is the default. None: the built-in default agent."""
 
 
 class SessionPublic(BaseModel):
@@ -80,6 +86,12 @@ class SessionPublic(BaseModel):
     """The chat this one was branched from (ADR-054); None if it isn't a branch, or that chat was deleted."""
     branched_at: int | None = None
     """How many messages were copied into this branch; its own messages start here. None if it isn't a branch."""
+    agent_id: str | None = None
+    """The custom agent this chat runs as (ADR-059); None for the default agent, or when it was deleted."""
+    agent_name: str | None = None
+    """That agent's name, for the header; None for the default agent."""
+    agent_deleted: bool = False
+    """Its agent was deleted: the chat can be read but not run."""
 
 
 class BranchPublic(BaseModel):
@@ -113,6 +125,9 @@ class SessionUpdate(BaseModel):
     thinking_level: ThinkingLevel | None = None
     allowed_tools: list[str] | None = Field(default=None, max_length=200)
     """The whole list of tools to always allow; leave one out and it asks again (ADR-039)."""
+    agent_id: str | None = None
+    """Run as this agent (ADR-059), or as the default one when sent as null; only before the chat's first message.
+    Its model replaces the chat's, unless `model` is sent too."""
 
 
 def public(session: SessionRow, running: bool, awaiting_approval: bool = False) -> SessionPublic:
@@ -182,15 +197,24 @@ async def create_session(body: SessionCreate, store: StoreDep, settings: Setting
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"Unknown provider '{provider}'. Known: {', '.join(sorted(PROVIDERS))}.",
         )
+    # TS: `x if c else y` is `c ? x : y`. Another user's agent is the same 404 as a missing one.
+    agent = await owned_agent(store.db, store.user_id, body.agent_id) if body.agent_id else None
     session = await store.create(
         provider=provider,
-        model=body.model or settings.default_model,
-        system_prompt=body.system_prompt or settings.default_system_prompt,
-        tools=list(TOOL_SETS[body.tool_set or settings.default_tool_set]),
+        model=body.model or (agent.model if agent else settings.default_model),
+        # Recorded for reference; a run reads the agent's current instructions (ADR-059 §2).
+        system_prompt=agent.instructions if agent else body.system_prompt or settings.default_system_prompt,
+        tools=agent_session_tools() if agent else list(TOOL_SETS[body.tool_set or settings.default_tool_set]),
         thinking_level=body.thinking_level or "off",
         title=body.title,
+        agent=agent,
     )
     return public(session, running=False)
+
+
+def agent_session_tools() -> list[str]:
+    """What an agent chat stores as its tools: all of them, so the run's tools are the agent's own (ADR-059 §3)."""
+    return list(GRANTABLE_TOOLS)
 
 
 @router.get("")
@@ -221,7 +245,9 @@ async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) ->
 
 
 @router.patch("/{session_id}")
-async def update_session(body: SessionUpdate, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> SessionPublic:
+async def update_session(
+    body: SessionUpdate, session: SessionRowDep, store: StoreDep, runs: RunsDep, settings: SettingsDep
+) -> SessionPublic:
     """Switch the session's model or thinking level; the next run uses them. 409 while a run is in progress.
 
     A real switch also leaves a notice in the transcript for the reader; the model never sees it (ADR-008).
@@ -230,6 +256,9 @@ async def update_session(body: SessionUpdate, session: SessionRowDep, store: Sto
     # It also keeps the notice from landing between a tool call and its result.
     if await is_running(runs, store, session.id):
         raise HTTPException(status.HTTP_409_CONFLICT, "Wait for the current run to finish before switching.")
+    # Sent as null means "the default agent", left out means "no change" (ADR-059 §2).
+    if "agent_id" in body.model_fields_set and body.agent_id != session.agent_id:
+        await switch_agent(session, body.agent_id, store, settings)
     if body.model is not None and body.model != (previous := session.model):
         await store.set_model(session, body.model)
         await store.append(session, NoticeMessage(text=f"Switched model from {previous} to {body.model}"))
@@ -240,6 +269,23 @@ async def update_session(body: SessionUpdate, session: SessionRowDep, store: Sto
         # Deduped in order: the list is shown back to the user as is.
         await store.set_allowed_tools(session, list(dict.fromkeys(body.allowed_tools)))
     return public(session, running=False)
+
+
+async def switch_agent(session: SessionRow, agent_id: str | None, store: SessionStore, settings: Settings) -> None:
+    """Point an empty chat at another agent (or the default), with that agent's model; 404 unknown, 409 started."""
+    agent = await owned_agent(store.db, store.user_id, agent_id) if agent_id else None
+    switched = await store.set_agent(
+        session,
+        agent,
+        model=agent.model if agent else settings.default_model,
+        system_prompt=agent.instructions if agent else settings.default_system_prompt,
+        tools=agent_session_tools() if agent else list(TOOL_SETS[settings.default_tool_set]),
+    )
+    if not switched:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This chat has already started, so it keeps its agent. Start a new chat to use another one.",
+        )
 
 
 @router.post("/{session_id}/archive", status_code=status.HTTP_204_NO_CONTENT)

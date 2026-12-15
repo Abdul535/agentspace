@@ -10,6 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from agentspace.agent.messages import PlaybookStepMessage
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.messages import UserMessage
+from agentspace.ai.provider import Provider
 from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, UnknownProviderError
 from agentspace.auth import AuthUser, require_user
 from agentspace.config import Settings
@@ -152,27 +153,32 @@ def get_tasks(request: Request) -> TaskManager:
 TasksDep = Annotated[TaskManager, Depends(get_tasks)]
 
 
+def provider_or_refusal(lookup: ProviderLookup, provider: str) -> Provider:
+    """The named provider with the caller's key; 422 for an unknown one, 409 `no_api_key` when the key is missing."""
+    try:
+        return lookup(provider)
+    except UnknownProviderError as exc:
+        # TS: `raise ... from exc` is `throw new Error(msg, { cause: exc })`.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    except MissingApiKeyError as exc:
+        label = PROVIDER_LABELS.get(provider, provider)
+        detail = refusal("no_api_key", f"Add your {label} API key in Settings → API keys to start.")
+        raise HTTPException(status.HTTP_409_CONFLICT, detail) from exc
+    except SecretError as exc:
+        label = PROVIDER_LABELS.get(provider, provider)
+        detail = refusal(
+            "no_api_key", f"Your saved {label} key can't be read any more. Add it again in Settings → API keys."
+        )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail) from exc
+
+
 def runnable_session(session: SessionRowDep, lookup: ProviderLookupDep) -> SessionRow:
     """The caller's session, if a run of it can get its provider; 422/409 otherwise, before anything is queued.
 
     The worker builds the provider again when it takes the run (ADR-037); this check gives the error while the
     request can still answer with it.
     """
-    try:
-        lookup(session.provider)
-    except UnknownProviderError as exc:
-        # TS: `raise ... from exc` is `throw new Error(msg, { cause: exc })`.
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    except MissingApiKeyError as exc:
-        label = PROVIDER_LABELS.get(session.provider, session.provider)
-        detail = refusal("no_api_key", f"Add your {label} API key in Settings → API keys to start.")
-        raise HTTPException(status.HTTP_409_CONFLICT, detail) from exc
-    except SecretError as exc:
-        label = PROVIDER_LABELS.get(session.provider, session.provider)
-        detail = refusal(
-            "no_api_key", f"Your saved {label} key can't be read any more. Add it again in Settings → API keys."
-        )
-        raise HTTPException(status.HTTP_409_CONFLICT, detail) from exc
+    provider_or_refusal(lookup, session.provider)
     return session
 
 
@@ -189,7 +195,15 @@ async def queue_run(
     refuse: Refuse | None = None,
     claim: Claim | None = None,
 ) -> QueuedRun:
-    """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy, 429 at the cap, 422 no work."""
+    """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy or agent deleted, 429 at the cap,
+    422 no work."""
+    if session.agent_deleted and kind != "undo":
+        # Running it as the default agent would quietly give it every tool (ADR-059 §2). Undo only puts files back.
+        detail = refusal(
+            "agent_deleted",
+            f"This chat's agent ({session.agent_name}) was deleted, so it can't run. Start a new chat to keep going.",
+        )
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
     try:
         return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse, claim=claim)
     except SessionBusyError as exc:

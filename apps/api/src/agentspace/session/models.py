@@ -47,6 +47,8 @@ class SessionRow(SQLModel, table=True):
     """One session: which provider and model it uses, how hard it thinks, and its system prompt."""
 
     __tablename__ = "sessions"
+    # An agent id always comes with its name; a name alone means the agent was deleted (ADR-059 §2).
+    __table_args__ = (CheckConstraint("agent_id IS NULL OR agent_name IS NOT NULL", name="sessions_agent_has_name"),)
 
     # TS: `lambda: ...` is an arrow function, here `() => crypto.randomUUID()` without dashes.
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -96,6 +98,17 @@ class SessionRow(SQLModel, table=True):
     """How many messages were copied: the branch's own messages start at this position. Not None means a branch."""
     branch_files_tree: str | None = None
     """The source's snapshot tree (ADR-050) the branch's files were copied from; None when there was none to copy."""
+    # Custom agents (ADR-059 §2). `SET NULL` keeps `agent_name`, so a chat whose agent was deleted is told apart
+    # from a default one and refuses to run, instead of quietly getting every tool.
+    agent_id: str | None = Field(default=None, foreign_key="agents.id", ondelete="SET NULL", index=True)
+    """The agent this chat runs as; None for the built-in default, or when its agent was deleted."""
+    agent_name: str | None = None
+    """The agent's name, kept current on rename; set with `agent_id` None means its agent was deleted."""
+
+    @property
+    def agent_deleted(self) -> bool:
+        """Whether this chat's agent was deleted: it then can't run (ADR-059 §2)."""
+        return self.agent_id is None and self.agent_name is not None
 
     @property
     def workspace_session_id(self) -> str:

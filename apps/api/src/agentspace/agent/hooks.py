@@ -95,6 +95,10 @@ type GetMessages = Callable[[], Awaitable[list[AgentMessage]]]
 # TS: type GetTools = () => readonly Tool[]
 type GetTools = Callable[[], Sequence[Tool]]
 
+# The answer to a call naming a tool the run doesn't have; None keeps the loop's plain "not found" error.
+# TS: type UnknownTool = (name: string) => BeforeToolCallResult | undefined
+type UnknownTool = Callable[[str], BeforeToolCallResult | None]
+
 # The transcript as the app keeps it in, the messages the model gets out.
 # TS: type ConvertToLlm = (messages: AgentMessage[]) => Message[]
 type ConvertToLlm = Callable[[list[AgentMessage]], list[Message]]
@@ -126,3 +130,6 @@ class LoopConfig:
     raising fails the run (ADR-008). The default drops the app's own messages."""
     retry: RetryPolicy | None = None
     """Tries a model call again after a passing failure (ADR-049); None ends the run on the first failure."""
+    unknown_tool: UnknownTool | None = None
+    """Says why a call to a tool that isn't in the run's `tools` fails, e.g. one its agent doesn't allow (ADR-059 §3).
+    Its `reason` and `details` become the error result; the call never runs either way."""

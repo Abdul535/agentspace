@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
+import { AgentDeletedFooter, AgentLabel, AgentPicker } from "@/components/chat/agent-picker";
 import { AllowedTools } from "@/components/chat/allowed-tools";
 import {
   BranchDivider,
@@ -95,6 +96,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const parentId = session.data?.parent_session_id ?? null;
   // The chat's playbook (ADR-057), read from the transcript; its strip offers Resume when it stopped short.
   const busy = run.running || (session.data?.running ?? false);
+  // Its agent was deleted (ADR-059 §2): readable, but the server refuses to run it.
+  const agentDeleted = session.data?.agent_deleted ?? false;
   const progress = playbookProgress(messages, busy);
   const [runningPlaybook, setRunningPlaybook] = useState(false);
   const keyBlock = missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null;
@@ -241,6 +244,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 </>
               )}
               <h1 className="truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
+              <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
               {/* A subagent never runs again, so its model, thinking and permissions only say what it ran with. */}
               {parentId ? (
                 <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
@@ -442,8 +446,19 @@ export function Chat({ sessionId }: { sessionId: string }) {
           )}
           <TodoPanel messages={messages} running={run.running} />
           {!parentId && <TaskPanel sessionId={sessionId} />}
+          {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
+          {session.data && !parentId && !agentDeleted && messages.length === 0 && !run.running && (
+            <AgentPicker
+              sessionId={sessionId}
+              agentId={session.data.agent_id ?? null}
+              agentName={session.data.agent_name ?? null}
+              running={busy}
+            />
+          )}
           {parentId ? (
             <SubagentFooter parentId={parentId} running={run.running} onStop={run.stop} />
+          ) : agentDeleted && !run.running ? (
+            <AgentDeletedFooter name={session.data?.agent_name ?? null} />
           ) : (
             <Composer
               value={input}

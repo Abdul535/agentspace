@@ -7,6 +7,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.messages import AgentMessage
+from agentspace.agents.models import AgentRow
 from agentspace.ai.messages import ThinkingLevel
 from agentspace.session.models import MessageRow, SessionRow, utcnow
 
@@ -35,8 +36,9 @@ class SessionStore:
         tools: list[str],
         thinking_level: ThinkingLevel = "off",
         title: str | None = None,
+        agent: AgentRow | None = None,
     ) -> SessionRow:
-        """Create and save a new, empty session."""
+        """Create and save a new, empty session; with `agent`, it runs as that custom agent (ADR-059)."""
         row = SessionRow(
             user_id=self.user_id,
             provider=provider,
@@ -45,6 +47,8 @@ class SessionStore:
             tools=tools,
             thinking_level=thinking_level,
             title=title,
+            agent_id=agent.id if agent else None,
+            agent_name=agent.name if agent else None,
         )
         self.db.add(row)
         await self.db.commit()  # TS: commits the transaction; nothing is written until then
@@ -84,6 +88,31 @@ class SessionStore:
         self.db.add(session)
         await self.db.commit()
         return session
+
+    async def set_agent(
+        self, session: SessionRow, agent: AgentRow | None, *, model: str, system_prompt: str, tools: list[str]
+    ) -> bool:
+        """Make an empty chat run as `agent` (None: the default), with that agent's model, prompt and tools.
+
+        One statement, conditional on the chat having no messages, so a first message racing the switch can't run
+        under one agent and show under the other (ADR-059 §2). False when the chat had already started.
+        """
+        has_messages = select(MessageRow.id).where(MessageRow.session_id == session.id).exists()
+        result = await self.db.exec(
+            update(SessionRow)
+            .where(col(SessionRow.id) == session.id, col(SessionRow.user_id) == self.user_id, ~has_messages)
+            .values(
+                agent_id=agent.id if agent else None,
+                agent_name=agent.name if agent else None,
+                model=model,
+                system_prompt=system_prompt,
+                tools=tools,
+                updated_at=utcnow(),
+            )
+        )
+        await self.db.commit()
+        await self.db.refresh(session)
+        return result.rowcount > 0
 
     async def set_title(self, session: SessionRow, title: str) -> SessionRow:
         """Name the session."""
@@ -174,6 +203,9 @@ class SessionStore:
             branched_from_message_id=rows[-1].id if rows else None,
             branched_at=keep,
             branch_files_tree=files_tree,
+            # A branch runs as the same agent, or stays refused if it was deleted (ADR-059 §2).
+            agent_id=source.agent_id,
+            agent_name=source.agent_name,
         )
         self.db.add(branch)
         # The session first: its row and its messages' rows point at each other's tables.

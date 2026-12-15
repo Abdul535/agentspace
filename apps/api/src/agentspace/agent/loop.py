@@ -474,6 +474,9 @@ async def prepare_tool_call(
     """Find the tool, fix up and validate the arguments, then ask `before_tool_call`. Any failure is an error result."""
     tool = next((t for t in tools if t.name == call.name), None)  # TS: tools.find((t) => t.name === call.name) ?? null
     if tool is None:
+        known = config.unknown_tool(call.name) if config.unknown_tool else None
+        if known is not None:
+            return FinishedCall(error_result(call, known.reason or f"Tool {call.name} not found.", known.details))
         return FinishedCall(error_result(call, f"Tool {call.name} not found."))
     if call.arguments_error:
         return FinishedCall(error_result(call, f"Invalid arguments for {call.name}: {call.arguments_error}"))
