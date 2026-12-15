@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One-time setup of the staging VPS (ADR-060). Runs ON the server, as root, and is safe to run again:
 #   scp infra/vps/setup.sh root@178.128.104.130:/tmp/ && ssh -t root@178.128.104.130 bash /tmp/setup.sh
-# Adds swap, checks Docker, and writes the secrets to /opt/agentspace/app.env (readable by root only), asking only for
-# the ones still missing, with hidden input, so they never pass through a chat, the shell history or git.
+# Adds swap, opens the firewall, checks Docker, and writes the secrets (Daytona and Langfuse optional) to
+# /opt/agentspace/app.env (readable by root only), asking only for the ones still missing, with hidden input, so
+# they never pass through a chat, the shell history or git.
 set -euo pipefail
 
 DIR=/opt/agentspace
@@ -78,6 +79,13 @@ ask AGENTSPACE_REDIS_URL "rediss://"
 if ask DAYTONA_API_KEY "dtn_" optional; then
   has AGENTSPACE_WORKSPACE_BACKEND || put AGENTSPACE_WORKSPACE_BACKEND daytona
   has AGENTSPACE_SANDBOX_PREFIX || put AGENTSPACE_SANDBOX_PREFIX agentspace-staging
+fi
+
+# Optional: Langfuse tracing (ADR-018), on only when both keys are set. Use a staging project of its own.
+if ask LANGFUSE_PUBLIC_KEY "pk-lf-" optional; then
+  ask LANGFUSE_SECRET_KEY "sk-lf-"
+  # The EU cloud is the default; Enter keeps it.
+  ask LANGFUSE_BASE_URL "https://" optional || true
 fi
 
 # Generated here and set only once: a new one makes every saved key in the database unreadable (ADR-030 §7).
