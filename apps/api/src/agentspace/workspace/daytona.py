@@ -202,6 +202,12 @@ class DaytonaBox:
             )
         return DaytonaTerminal(self._sandbox, handle, session)
 
+    async def preview_url(self, port: int, *, expires_in: int) -> str:
+        """A signed preview URL: `https://<port>-<token>.<daytona proxy>`, its token in the host (ADR-061 spike)."""
+        async with _vendor_call("make a preview link"):
+            signed = await self._sandbox.create_signed_preview_url(port, expires_in_seconds=expires_in)
+        return signed.url
+
 
 class DaytonaTerminal:
     """One open PTY session, behind the `Terminal` port."""

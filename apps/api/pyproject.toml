@@ -20,11 +20,13 @@ dependencies = [
     "langfuse>=5.2.0",
     "markdownify>=1.2.4",
     "pillow>=13.0.0",
+    "psutil>=7.2.2",
     "pydantic-settings>=2.16.3",
     "pyjwt[crypto]>=2.15.1",
     "pyyaml>=6.0.3",
     "redis>=8.1.0",
     "sqlmodel>=0.0.50",
+    "websockets>=17.4",
 ]
 
 # The worker service's command (ADR-037): the same image as the API, taking queued runs instead of requests.
@@ -67,6 +69,7 @@ select = ["E", "F", "I", "UP", "B", "FAST"]
 "src/agentspace/api/terminal.py" = ["FAST003"]
 "src/agentspace/api/playbooks.py" = ["FAST003"]
 "src/agentspace/api/files.py" = ["FAST003"]
+"src/agentspace/api/previews.py" = ["FAST003"]
 
 [tool.ty.src]
 # A one-off spike that needs the Daytona SDK, which isn't a project dependency.

@@ -128,6 +128,13 @@ class Box(Protocol):
         """
         ...
 
+    async def preview_url(self, port: int, *, expires_in: int) -> str:
+        """A browser URL for `port` inside the sandbox, on its own origin, working for `expires_in` seconds (ADR-061).
+
+        The vendor's proxy serves it; the URL itself is the credential, so it goes only to the session's owner.
+        """
+        ...
+
 
 # Opens (creates or wakes) the session's sandbox; called on first use, again only if it failed.
 type OpenBox = Callable[[], Awaitable[Box]]

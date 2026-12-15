@@ -16,6 +16,7 @@ from agentspace.api.models import router as models_router
 from agentspace.api.outputs import router as outputs_router
 from agentspace.api.playbooks import router as playbooks_router
 from agentspace.api.playbooks import runs_router as playbook_runs_router
+from agentspace.api.previews import router as previews_router
 from agentspace.api.prompt_templates import commands_router, templates_router
 from agentspace.api.provider_keys import router as provider_keys_router
 from agentspace.api.quicktest import router as quicktest_router
@@ -28,6 +29,10 @@ from agentspace.api.terminal import router as terminal_router
 from agentspace.api.terminal import socket_router as terminal_socket_router
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
+from agentspace.encryption import load_server_secret
+from agentspace.preview.links import PreviewSigner
+from agentspace.preview.previews import PortWatch
+from agentspace.preview.proxy import PreviewProxy
 from agentspace.services import open_services
 from agentspace.terminal.hub import TerminalHub
 from agentspace.terminal.store import TerminalStore
@@ -78,6 +83,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="agentspace", lifespan=lifespan)
     # Set here, not in lifespan, so tests can swap in a verifier with their own keys (ADR-024).
     app.state.auth = TokenVerifier(settings.supabase_url) if settings.supabase_url else None
+    # Live previews (ADR-061): one port cache for the routes and the local proxy, so the two agree.
+    app.state.preview_watch = PortWatch()
+    app.state.preview_signer = PreviewSigner(load_server_secret(settings.secret_key, settings.data_dir))
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:
@@ -91,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(outputs_router, dependencies=signed_in)
     app.include_router(snapshots_router, dependencies=signed_in)
     app.include_router(files_router, dependencies=signed_in)
+    app.include_router(previews_router, dependencies=signed_in)
     app.include_router(branches_router, dependencies=signed_in)
     app.include_router(tasks_router, dependencies=signed_in)
     app.include_router(models_router, dependencies=signed_in)
@@ -108,6 +117,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(terminal_router, dependencies=signed_in)
     # Signed in through its one-use ticket: a browser can't send a bearer header on a WebSocket (ADR-062).
     app.include_router(terminal_socket_router)
+    if settings.workspace_backend == "local":
+        # Signed `*.localhost` hosts are answered by the preview proxy before any route sees them; with
+        # Daytona, its own proxy serves previews and no request here is one.
+        app.add_middleware(
+            PreviewProxy, settings=settings, signer=app.state.preview_signer, watch=app.state.preview_watch
+        )
     return app
 
 

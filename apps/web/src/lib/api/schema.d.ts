@@ -442,6 +442,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Previews
+         * @description The apps listening in the session's workspace, by port; or `asleep`. Never wakes the sandbox.
+         */
+        get: operations["list_previews_sessions__session_id__previews_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/{session_id}/previews/{port}/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Link
+         * @description A link to the app on `port`, only while an app in the workspace listens there; it works for hours.
+         */
+        post: operations["preview_link_sessions__session_id__previews__port__link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/branches": {
         parameters: {
             query?: never;
@@ -2249,6 +2289,57 @@ export interface components {
             inputs?: components["schemas"]["PlaybookInput"][] | null;
             /** Steps */
             steps?: components["schemas"]["Step"][] | null;
+        };
+        /**
+         * PreviewApp
+         * @description One app listening in the workspace.
+         */
+        PreviewApp: {
+            /** Port */
+            port: number;
+            /** Label */
+            label: string;
+            /** Folder */
+            folder: string;
+        };
+        /**
+         * PreviewLinkOut
+         * @description Where to open one app. The URL is the credential: it is for the owner's own browser only.
+         */
+        PreviewLinkOut: {
+            /** Url */
+            url: string;
+            /** Expires At */
+            expires_at: number;
+            app: components["schemas"]["PreviewApp"];
+        };
+        /**
+         * PreviewList
+         * @description The apps listening in the session's workspace now, by port; empty when nothing listens.
+         */
+        PreviewList: {
+            /**
+             * Status
+             * @default ready
+             * @constant
+             */
+            status: "ready";
+            /** Apps */
+            apps: components["schemas"]["PreviewApp"][];
+        };
+        /**
+         * PreviewsAsleep
+         * @description The session's sandbox is asleep, so nothing listens; wake it, then start the app again.
+         */
+        PreviewsAsleep: {
+            /**
+             * Status
+             * @default asleep
+             * @constant
+             */
+            status: "asleep";
+            /** Message */
+            message: string;
         };
         /**
          * PromptCreate
@@ -4206,6 +4297,104 @@ export interface operations {
                 content?: never;
             };
             /** @description The workspace couldn't be read (the sandbox failed, or git did). */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_previews_sessions__session_id__previews_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewList"] | components["schemas"]["PreviewsAsleep"];
+                };
+            };
+            /** @description No such session, or it is someone else's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The sandbox couldn't be reached. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    preview_link_sessions__session_id__previews__port__link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                port: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewLinkOut"];
+                };
+            };
+            /** @description No such session, or it is someone else's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nothing listens on that port (`code: not_listening`), or the sandbox sleeps (`asleep`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The sandbox couldn't be reached. */
             502: {
                 headers: {
                     [name: string]: unknown;

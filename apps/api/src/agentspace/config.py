@@ -137,6 +137,12 @@ class Settings(BaseSettings):
         "raw.githubusercontent.com",
     ]
     """With `sandbox_network=allow_list`, the only sites a sandbox can reach. Set as JSON."""
+    local_preview_origin: str = Field(default="http://localhost:8000", pattern=r"^https?://localhost(:\d{1,5})?$")
+    """With the `local` backend, where the browser reaches this API; each app preview is served on its own origin
+    under it, `http://<signed label>.localhost:<port>` (ADR-061). `pnpm dev:api` sets it from `API_PORT`."""
+    preview_link_seconds: int = Field(default=8 * 3600, ge=60, le=7 * 24 * 3600)
+    """How long a preview link works (ADR-061). The link is the credential, so it is kept to about a work day; the
+    preview pane asks for a new one when it reloads."""
     enable_mcp: bool = False
     """Start (or, for a URL, connect to) the saved MCP servers with the `local` backend. Off by default: a stdio one
     runs a command on the host (ADR-017). With `daytona` MCP is always on: stdio servers run in the user's own
