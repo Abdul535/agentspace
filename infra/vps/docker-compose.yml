@@ -1,0 +1,79 @@
+# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image.
+# Lives at /opt/agentspace on the server; `infra/vps/deploy.sh` copies it there and sets TAG in /opt/agentspace/.env.
+# Secrets come from /opt/agentspace/app.env, written by `infra/vps/setup.sh`, and never leave the server.
+
+name: agentspace-staging
+
+# The settings the API, the worker and the migration share: the same code with another command (ADR-037).
+x-app: &app
+  image: agentspace-api:${TAG:?run infra/vps/deploy.sh, which sets TAG}
+  env_file: app.env
+  restart: unless-stopped
+  # SIGKILL comes 120 s after SIGTERM: 100 s of grace for runs, then time for the last saves (ADR-030 §3).
+  stop_grace_period: 120s
+  # Docker keeps every log line forever by default, which would fill the disk.
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-app-environment: &app-environment
+  AGENTSPACE_SUPABASE_URL: https://ytgxjazvpjosmcuqtkat.supabase.co
+  # Migrations run as their own step in deploy.sh, before the new code starts.
+  AGENTSPACE_AUTO_MIGRATE: "false"
+  AGENTSPACE_SHUTDOWN_GRACE_SECONDS: "100"
+
+services:
+  # A one-off: `docker compose run --rm migrate`. The profile keeps `up` from starting it.
+  migrate:
+    <<: *app
+    profiles: [migrate]
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-environment
+
+  # Answers requests and queues runs; the worker takes them.
+  api:
+    <<: *app
+    environment:
+      <<: *app-environment
+      AGENTSPACE_EMBEDDED_WORKER: "false"
+    volumes: [data:/app/data]
+    # The image has Python but no curl.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  # Takes queued runs and drives the agent; serves no HTTP.
+  worker:
+    <<: *app
+    command: ["agentspace-worker"]
+    environment:
+      <<: *app-environment
+      AGENTSPACE_WORKER_CONCURRENCY: "8"
+    # Shared with the API: without Daytona, sessions' files live here.
+    volumes: [data:/app/data]
+
+  # HTTPS in front of the API. It gets and renews its own certificate from Let's Encrypt.
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      API_DOMAIN: api-staging.hackerlab.network
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  data:
+  # Holds the certificate: losing it means asking Let's Encrypt again, which has weekly limits.
+  caddy_data:
+  caddy_config:

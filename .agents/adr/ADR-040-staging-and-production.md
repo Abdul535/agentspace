@@ -1,6 +1,6 @@
 # ADR-040 — Two environments: staging (`dev`) and production (`main`), built once
 
-- **Status:** Accepted
+- **Status:** Accepted; its staging environment on AWS superseded by ADR-060 (staging runs on a VPS)
 - **Date:** 2026-12-13
 - **Deciders:** project owner
 

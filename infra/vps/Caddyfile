@@ -1,0 +1,6 @@
+# HTTPS for the staging API (ADR-060). Caddy gets the certificate for this name by itself, which needs the DNS
+# record pointing here with Cloudflare's proxy off (grey cloud), and ports 80 and 443 open.
+{$API_DOMAIN} {
+	# Streams (SSE) are sent on as they come; Caddy doesn't buffer text/event-stream.
+	reverse_proxy api:8000
+}
