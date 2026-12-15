@@ -27,3 +27,6 @@ out/
 # Local Supabase CLI state (ADR-027)
 supabase/.temp/
 supabase/.branches/
+
+# Staging VPS secrets: they live only on the server (ADR-060)
+infra/vps/app.env

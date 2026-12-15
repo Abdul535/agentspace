@@ -5,6 +5,9 @@ Singapore (`ap-southeast-1`). The **API** (one task, behind a load balancer) ans
 **workers** (scaled on the run queue) take the runs and drive the agent. Postgres is Supabase, Redis is Upstash, and
 the web app is on Vercel.
 
+**Staging now runs on a VPS, not AWS** (ADR-060): see [`vps/README.md`](vps/README.md). What follows covers
+production; its staging parts no longer apply.
+
 **New AWS account, or removing everything?** Follow [`first-deploy.md`](first-deploy.md): a step-by-step first deploy
 of both environments, and how to tear it all down.
 
