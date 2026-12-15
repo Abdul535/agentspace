@@ -34,6 +34,18 @@ else
   echo "added 2 GB of swap"
 fi
 
+step "Firewall (ufw): open 80 and 443"
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw allow 443/udp >/dev/null
+  # Traffic to a container is forwarded, not delivered to the host, so ufw-docker also needs `route` rules.
+  ufw route allow proto tcp from any to any port 80 >/dev/null
+  ufw route allow proto tcp from any to any port 443 >/dev/null
+  ufw route allow proto udp from any to any port 443 >/dev/null
+  echo "opened 80 and 443 (host and containers)"
+else
+  echo "ufw is off; only the cloud firewall applies"
+fi
+
 step "3/4 Secrets ($ENV_FILE)"
 mkdir -p "$DIR"
 # umask so the file is never readable by others, not even for a moment.
