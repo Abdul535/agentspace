@@ -9,6 +9,7 @@ from sqlmodel import SQLModel
 
 from agentspace.agents import models as agent_models  # noqa: F401  (the same, for ADR-059)
 from agentspace.config import get_settings
+from agentspace.memory import models as memory_models  # noqa: F401  (the same, for ADR-065)
 from agentspace.outputs import models as output_models  # noqa: F401  (the same, for ADR-056)
 from agentspace.playbooks import models as playbook_models  # noqa: F401  (the same, for ADR-057)
 from agentspace.schedules import models as schedule_models  # noqa: F401  (the same, for ADR-046)

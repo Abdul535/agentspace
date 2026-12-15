@@ -28,6 +28,7 @@ export type Message = Schemas["AgentMessage"];
 export type NoticeMessage = Schemas["NoticeMessage"];
 export type CompactionSummaryMessage = Schemas["CompactionSummaryMessage"];
 export type FileUndoMessage = Schemas["FileUndoMessage"];
+export type MemoryRecallMessage = Schemas["MemoryRecallMessage"];
 // Background tasks (ADR-055): one as the task panel lists it, and its result as the transcript keeps it.
 export type Task = Schemas["TaskPublic"];
 export type TaskResultMessage = Schemas["TaskResultMessage"];
@@ -65,6 +66,9 @@ export type ProviderKey = Schemas["ProviderKeyPublic"];
 export type ProviderKeySaved = Schemas["ProviderKeySaved"];
 // Saved prompts typed as `/name args`, and the composer's `/` menu (ADR-044).
 export type PromptTemplate = Schemas["PromptTemplatePublic"];
+export type Memory = Schemas["MemoryPublic"];
+export type MemoryList = Schemas["MemoryList"];
+export type MemoryCreate = Schemas["MemoryCreate"];
 export type PromptTemplateCreate = Schemas["PromptTemplateCreate"];
 export type PromptTemplateUpdate = Schemas["PromptTemplateUpdate"];
 export type CommandInfo = Schemas["CommandInfo"];

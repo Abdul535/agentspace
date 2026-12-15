@@ -3,6 +3,7 @@
 import {
   Archive,
   Bot,
+  Brain,
   BookOpen,
   CalendarClock,
   FileText,
@@ -158,6 +159,17 @@ export function SessionSidebar() {
         >
           <Bot className="size-4" strokeWidth={1.5} />
           Agents
+        </Link>
+        <Link
+          href="/memory"
+          aria-current={pathname === "/memory" ? "page" : undefined}
+          className={cn(
+            "flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            "aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:shadow-[inset_2px_0_0_var(--primary)]",
+          )}
+        >
+          <Brain className="size-4" strokeWidth={1.5} />
+          Memory
         </Link>
         <Link
           href="/playbooks"

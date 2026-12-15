@@ -29,6 +29,8 @@ from agentspace.api.mcp_servers import enabled_server_configs
 from agentspace.branching.copy import copy_branch_files
 from agentspace.config import get_settings
 from agentspace.encryption import SecretError
+from agentspace.memory.recall import RunMemory
+from agentspace.memory.reflector import Reflector
 from agentspace.outputs.store import OutputStore
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
@@ -156,6 +158,20 @@ def recipe_builder(services: Services) -> BuildLoop:
 
             # A subagent works in its parent's folder (ADR-052).
             workspace = settings.workspaces_dir / session.workspace_session_id
+            # Long-term memory (ADR-065): a top-level chat, of the default agent or one granted `memory`.
+            memory = (
+                RunMemory(
+                    services.db_factory,
+                    user_id=session.user_id,
+                    agent_id=session.agent_id,
+                    session_id=session.id,
+                    budget_tokens=settings.memory_prompt_tokens,
+                )
+                if settings.memory_enabled
+                and session.parent_session_id is None
+                and (agent is None or agent.allows_memory)
+                else None
+            )
             recipe = Run(session=session, provider=provider, workspace=workspace, active=run)
             if compact:
                 await run_recipe(recipe, "compact", settings=settings)(emit)
@@ -175,6 +191,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 background=services.tasks.for_session(session),
                 output_store=outputs,
                 agent_policy=agent,
+                memory=memory,
             )(emit)
 
         return loop
@@ -266,6 +283,7 @@ class Worker:
         metrics_namespace: str = "agentspace",
         guard: ScaleInGuard | None = None,
         scheduler: Scheduler | None = None,
+        reflector: Reflector | None = None,
     ) -> None:
         self.runs = runs
         self.build = build
@@ -278,6 +296,9 @@ class Worker:
         self.scheduler = scheduler
         """Fires due schedules (ADR-046); every worker runs one, and their claims never overlap."""
         self.scheduling: asyncio.Task[None] | None = None
+        self.reflector = reflector
+        """Curates memories from users' quiet chats (ADR-065 §3); every worker runs one, leases keep them apart."""
+        self.reflecting: asyncio.Task[None] | None = None
         self.stopping = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
 
@@ -299,6 +320,11 @@ class Worker:
                 settings.worker_scale_in_protection, lambda: bool(runs.runs) or services.tasks.busy()
             ),
             scheduler=Scheduler.from_services(services),
+            reflector=(
+                Reflector(services.db_factory, lambda db, user_id: services.providers(db, user_id), settings)
+                if settings.memory_enabled and settings.memory_reflector_enabled
+                else None
+            ),
         )
 
     def open(self) -> None:
@@ -310,6 +336,8 @@ class Worker:
             self.tasks.append(asyncio.create_task(self.keep_guard(self.guard), name="worker:scale-in"))
         if self.scheduler is not None:
             self.scheduling = asyncio.create_task(self.scheduler.serve(self.stopping), name="worker:schedules")
+        if self.reflector is not None:
+            self.reflecting = asyncio.create_task(self.reflector.serve(self.stopping), name="worker:memory")
 
     async def close(self) -> None:
         """Stop taking runs; the ones it drives go on, for the run manager's shutdown to drain (ADR-030 §3)."""
@@ -319,7 +347,10 @@ class Worker:
             task.cancel()
         # Not cancelled: a take in progress finishes and starts its run, so no taken run is left undriven.
         # Not cancelled either: a tick that claimed a fire finishes queueing it (ADR-046 §1).
-        await asyncio.gather(*self.tasks, *filter(None, [self.scheduling]), return_exceptions=True)
+        # A memory pass is cut short instead: its writes are each safe alone, and a lost pass is redone (ADR-065 §3).
+        if self.reflecting is not None:
+            self.reflecting.cancel()
+        await asyncio.gather(*self.tasks, *filter(None, [self.scheduling, self.reflecting]), return_exceptions=True)
         if not serve.cancelled() and (failed := serve.exception()):
             log.error("The worker's take loop failed", exc_info=failed)
         if self.guard is not None:

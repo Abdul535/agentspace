@@ -7,6 +7,7 @@ import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { PlaybookStepHeader } from "@/components/playbooks/playbook-progress";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
+import { MemoryRecallDivider } from "@/components/chat/memory-cues";
 import { ToolCallView } from "@/components/chat/tool-call";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -119,6 +120,9 @@ export function MessageList({
     }
     if (message.role === "task_result") {
       return <TaskResultDivider key={index} message={message} />;
+    }
+    if (message.role === "memory_recall") {
+      return <MemoryRecallDivider key={index} message={message} />;
     }
     if (message.role === "playbook_step") {
       return <PlaybookStepHeader key={index} message={message} />;

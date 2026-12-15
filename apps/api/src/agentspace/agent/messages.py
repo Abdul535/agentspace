@@ -93,6 +93,26 @@ class PlaybookStepMessage(BaseModel):
     timestamp: int = Field(default_factory=now_ms)
 
 
+class RecalledMemory(BaseModel):
+    """One memory a run put in its prompt, as the chat shows it (ADR-065 §4)."""
+
+    id: str
+    scope: Literal["user", "project", "chat"]
+    content: str
+
+
+class MemoryRecallMessage(BaseModel):
+    """The memories a chat's runs put in their prompt, so the chat can show it (ADR-065 §4); never sent to the model.
+
+    Saved when a chat first recalls memories, and again after a compaction; later runs reuse the same set, so the
+    system prompt stays the same between runs and the provider's prompt cache keeps working (ADR-053).
+    """
+
+    role: Literal["memory_recall"] = "memory_recall"
+    memories: list[RecalledMemory]
+    timestamp: int = Field(default_factory=now_ms)
+
+
 def step_note(message: PlaybookStepMessage) -> str:
     """What the model reads for a step: where it is in the playbook, then the user's saved prompt."""
     return (
@@ -111,7 +131,8 @@ type AgentMessage = Annotated[
     | CompactionSummaryMessage
     | FileUndoMessage
     | TaskResultMessage
-    | PlaybookStepMessage,
+    | PlaybookStepMessage
+    | MemoryRecallMessage,
     Field(discriminator="role"),
 ]
 
@@ -167,6 +188,12 @@ def undo_summary(message: FileUndoMessage) -> str:
     return f"File changes undone ({turns}): {files} put back as they were."
 
 
+def recall_summary(message: MemoryRecallMessage) -> str:
+    """One line for a reader (an export): how many memories the chat's runs used."""
+    count = len(message.memories)
+    return "Used 1 memory" if count == 1 else f"Used {count} memories"
+
+
 TASK_STATUS_WORDS = {
     "done": "finished",
     "failed": "failed",
@@ -191,7 +218,8 @@ def task_note(message: TaskResultMessage) -> str:
 
 
 def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
-    """The default converter: summaries and undo notes become user messages, notices are dropped, the rest pass."""
+    """The default converter: summaries and undo notes become user messages, notices and recall notes are dropped,
+    the rest pass."""
     out: list[Message] = []
     for index, m in enumerate(messages):
         # TS: `match` on classes is a switch over `instanceof` checks.
@@ -217,6 +245,7 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
             case PlaybookStepMessage():
                 # The user's own saved words, so it goes in as theirs (ADR-057 §2).
                 out.append(UserMessage(content=step_note(m), timestamp=m.timestamp))
-            case NoticeMessage():
+            case NoticeMessage() | MemoryRecallMessage():
+                # The memories themselves reach the model in the system prompt, not as a message.
                 pass
     return out

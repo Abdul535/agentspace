@@ -28,10 +28,12 @@ def build_system_prompt(
     skills: Sequence[Skill] = (),
     *,
     context_files: Sequence[ContextFile] = (),
+    memory: str = "",
 ) -> str:
-    """The preamble, then `<tools>`, `<rules>`, `<workspace>`, `<skills>` and `<project_instructions>` sections,
-    tagged so the model can tell them apart. `<skills>` is left out without skills, or without a tool to read
-    them with (ADR-016); `<project_instructions>` without context files (ADR-041)."""
+    """The preamble, then `<tools>`, `<rules>`, `<workspace>`, `<skills>`, `<memory>` and `<project_instructions>`
+    sections, tagged so the model can tell them apart. `<skills>` is left out without skills, or without a tool to
+    read them with (ADR-016); `<memory>` without memories (ADR-065); `<project_instructions>` without context
+    files (ADR-041)."""
     names = {tool.name for tool in tools}  # TS: a set comprehension, like new Set(tools.map((t) => t.name))
     rules: list[str] = []
     # Without the dedicated file tools, point the model at bash for them, as pi does.
@@ -51,6 +53,9 @@ def build_system_prompt(
     if skills and reader:
         sections["workspace"] += " " + SKILL_FOLDERS
         sections["skills"] = format_skills_for_prompt(list(skills), reader)
+    # Below our rules: memories are user content, already budgeted and escaped by `memory.recall` (ADR-065 §4).
+    if memory:
+        sections["memory"] = memory
     # Last, below everything of ours: the project's files are user content and must not outrank our rules.
     if project := format_context_files_for_prompt(context_files):  # TS: `:=` assigns and tests in one go
         sections["project_instructions"] = project
