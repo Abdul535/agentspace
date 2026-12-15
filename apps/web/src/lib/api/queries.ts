@@ -8,6 +8,7 @@ import {
   type AgentCreate,
   type AgentUpdate,
   type McpServerCreate,
+  type MemoryCreate,
   type McpServerUpdate,
   type PlaybookCreate,
   type PlaybookUpdate,
@@ -30,6 +31,7 @@ export const queryKeys = {
   mcpServers: ["mcp-servers"] as const,
   providerKeys: ["provider-keys"] as const,
   promptTemplates: ["prompt-templates"] as const,
+  memories: ["memories"] as const,
   commands: ["commands"] as const,
   schedules: ["schedules"] as const,
   playbooks: ["playbooks"] as const,
@@ -423,6 +425,59 @@ export function useDeletePromptTemplate() {
       if (error) throw new Error(errorMessage(error));
     },
     onSuccess: invalidate,
+  });
+}
+
+// The user's long-term memories and the reflector's last pass, for the Memory page (ADR-065).
+export function useMemories() {
+  return useQuery({
+    queryKey: queryKeys.memories,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/memories");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+  });
+}
+
+// Saves a memory the user wrote; a duplicate, a secret or a full memory comes back as an error.
+export function useCreateMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: MemoryCreate) => {
+      const { data, error } = await api.POST("/memories", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.memories }),
+  });
+}
+
+// Rewrites a memory from the version the page showed; a stale version is a 409 that says to reload.
+export function useUpdateMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, version, content }: { id: string; version: number; content: string }) => {
+      const { data, error } = await api.PATCH("/memories/{memory_id}", {
+        params: { path: { memory_id: id } },
+        body: { version, content },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.memories }),
+  });
+}
+
+// Forgets a memory; no later run sees it.
+export function useDeleteMemory() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/memories/{memory_id}", { params: { path: { memory_id: id } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.memories }),
   });
 }
 

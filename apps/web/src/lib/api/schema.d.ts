@@ -1254,6 +1254,54 @@ export interface paths {
         patch: operations["update_agent_agents__agent_id__patch"];
         trace?: never;
     };
+    "/memories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Memories
+         * @description The caller's memories, newest edit first, with the reflector's last pass.
+         */
+        get: operations["list_memories_memories_get"];
+        put?: never;
+        /**
+         * Create Memory
+         * @description Save a memory the user wrote; 409 when they already have the same one.
+         */
+        post: operations["create_memory_memories_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memories/{memory_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Memory
+         * @description Forget a memory at once: no later run sees it.
+         */
+        delete: operations["delete_memory_memories__memory_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Memory
+         * @description Rewrite a memory; it becomes the user's own, so the reflector leaves it alone from then on.
+         */
+        patch: operations["update_memory_memories__memory_id__patch"];
+        trace?: never;
+    };
     "/sessions/{session_id}/terminal": {
         parameters: {
             query?: never;
@@ -1343,7 +1391,7 @@ export interface components {
             /** Id */
             id: string;
         };
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"] | components["schemas"]["MemoryRecallMessage"];
         /**
          * AgentOptions
          * @description Everything an agent can be given, for the form and the drafter.
@@ -1612,6 +1660,7 @@ export interface components {
             /** Timestamp */
             timestamp?: number;
         };
+        Content: string;
         /**
          * ContextFileNote
          * @description What became of one context file this run (ADR-041), for the UI to say.
@@ -2097,6 +2146,98 @@ export interface components {
             /** Description */
             description: string | null;
         };
+        /**
+         * MemoryCreate
+         * @description A memory the user writes themselves: about them, or about one agent's work (null: the default agent).
+         */
+        MemoryCreate: {
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "user" | "project";
+            content: components["schemas"]["Content"];
+            /** Agent Id */
+            agent_id?: string | null;
+        };
+        /**
+         * MemoryList
+         * @description Every memory of the caller (at most `limit`), and the reflector's status.
+         */
+        MemoryList: {
+            /** Memories */
+            memories: components["schemas"]["MemoryPublic"][];
+            /** Limit */
+            limit: number;
+            /** Max Content */
+            max_content: number;
+            reflector: components["schemas"]["ReflectorStatus"];
+        };
+        /**
+         * MemoryPublic
+         * @description A memory as the API returns it, with where it applies in words the page can show.
+         */
+        MemoryPublic: {
+            /** Id */
+            id: string;
+            scope: components["schemas"]["MemoryScope"];
+            /** Content */
+            content: string;
+            source: components["schemas"]["MemorySource"];
+            /** Version */
+            version: number;
+            /** Agent Id */
+            agent_id: string | null;
+            /** Agent Name */
+            agent_name: string | null;
+            /** Session Id */
+            session_id: string | null;
+            /** Session Title */
+            session_title: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+        };
+        /**
+         * MemoryRecallMessage
+         * @description The memories a chat's runs put in their prompt, so the chat can show it (ADR-065 §4); never sent to the model.
+         *
+         *     Saved when a chat first recalls memories, and again after a compaction; later runs reuse the same set, so the
+         *     system prompt stays the same between runs and the provider's prompt cache keeps working (ADR-053).
+         */
+        MemoryRecallMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "memory_recall";
+            /** Memories */
+            memories: components["schemas"]["RecalledMemory"][];
+            /** Timestamp */
+            timestamp?: number;
+        };
+        /** @enum {string} */
+        MemoryScope: "user" | "project" | "chat";
+        /** @enum {string} */
+        MemorySource: "agent" | "reflector" | "user";
+        /**
+         * MemoryUpdate
+         * @description New content for a memory, and the version it was edited from.
+         */
+        MemoryUpdate: {
+            /** Version */
+            version: number;
+            content: components["schemas"]["Content"];
+        };
         Mention: components["schemas"]["FileMention"] | components["schemas"]["SkillMention"] | components["schemas"]["AgentMention"];
         /**
          * MentionContent
@@ -2555,6 +2696,33 @@ export interface components {
             updated_at: string | null;
             /** Checked */
             checked: boolean;
+        };
+        /**
+         * RecalledMemory
+         * @description One memory a run put in its prompt, as the chat shows it (ADR-065 §4).
+         */
+        RecalledMemory: {
+            /** Id */
+            id: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "user" | "project" | "chat";
+            /** Content */
+            content: string;
+        };
+        /**
+         * ReflectorStatus
+         * @description When the reflector last reread the caller's chats, and why it changed nothing, if it failed.
+         */
+        ReflectorStatus: {
+            /** Enabled */
+            enabled: boolean;
+            /** Last Run At */
+            last_run_at: string | null;
+            /** Last Error */
+            last_error: string | null;
         };
         /**
          * RunQueuedEvent
@@ -6047,6 +6215,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_memories_memories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryList"];
+                };
+            };
+        };
+    };
+    create_memory_memories_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_memory_memories__memory_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_memory_memories__memory_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                memory_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryPublic"];
                 };
             };
             /** @description Validation Error */

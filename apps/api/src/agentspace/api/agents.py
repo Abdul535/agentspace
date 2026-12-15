@@ -23,6 +23,7 @@ from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.api.deps import DBDep, ProviderLookupDep, SettingsDep, UserDep, provider_or_refusal
 from agentspace.config import Settings
+from agentspace.memory.tool import MemoryTool
 from agentspace.session.models import McpServerRow, SessionRow, UserRow, utcnow
 from agentspace.tools import TOOL_CLASSES, TOOL_SETS, WEB_TOOLS
 from agentspace.tools.bash import BASH
@@ -181,6 +182,7 @@ def tool_options(settings: Settings) -> list[ToolOption]:
     snippets = {name: cls.snippet for name, cls in TOOL_CLASSES.items()}
     snippets[SubagentTool.name] = SubagentTool.snippet
     snippets[ShowFileTool.name] = ShowFileTool.snippet
+    snippets[MemoryTool.name] = MemoryTool.snippet
     out: list[ToolOption] = []
     for name in GRANTABLE_TOOLS:
         reason = None
@@ -188,6 +190,8 @@ def tool_options(settings: Settings) -> list[ToolOption]:
             reason = "bash is off on this server."
         elif name in WEB_TOOLS and not settings.enable_web_tools:
             reason = "Web tools are off on this server."
+        elif name == MemoryTool.name and not settings.memory_enabled:
+            reason = "Memory is off on this server."
         out.append(
             ToolOption(name=name, description=snippets[name], available=reason is None, unavailable_reason=reason)
         )
@@ -259,7 +263,8 @@ async def list_agents(db: DBDep, user: UserDep) -> list[AgentPublic]:
 @router.get("/default")
 async def get_default_agent(settings: SettingsDep) -> DefaultAgent:
     """The built-in agent: what a chat with no agent runs as."""
-    tools = [*TOOL_SETS[settings.default_tool_set], ShowFileTool.name]
+    # Like `show_file`, every default chat gets `memory` without storing it (ADR-065 §4).
+    tools = [*TOOL_SETS[settings.default_tool_set], ShowFileTool.name, MemoryTool.name]
     return DefaultAgent(
         name=DEFAULT_AGENT_NAME,
         description=DEFAULT_AGENT_DESCRIPTION,

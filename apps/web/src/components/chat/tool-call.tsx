@@ -2,6 +2,7 @@
 
 import {
   Bot,
+  Brain,
   ChevronRight,
   FilePen,
   FileSearch,
@@ -21,6 +22,7 @@ import {
 
 import { ApprovalCard, ApprovalOutcome, settledFrom } from "@/components/chat/approval-card";
 import { ImageThumbnails } from "@/components/chat/image-thumbnails";
+import { MemoryChange } from "@/components/chat/memory-cues";
 import { OutputCards } from "@/components/chat/output-card";
 import { SubagentCallView } from "@/components/chat/subagent-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -43,6 +45,7 @@ const icons: Record<string, typeof Wrench> = {
   web_search: TextSearch,
   subagent: Bot,
   show_file: Presentation,
+  memory: Brain,
 };
 
 // How many tools a `tool_search` result loaded (ADR-048), or null for any other result.
@@ -93,6 +96,8 @@ export function ToolCallView({
   const url = call.name === "web_fetch" && typeof call.arguments.url === "string" ? call.arguments.url : null;
   const searches = call.name === "tool_search" || call.name === "web_search";
   const query = searches && typeof call.arguments.query === "string" ? call.arguments.query : null;
+  // What a `memory` call saves, so the approval question and the running call say it before the result does.
+  const remembering = call.name === "memory" && typeof call.arguments.content === "string" ? call.arguments.content : null;
   const loaded = loadedCount(call.name, result);
   const output = result ? textOf(result.content) : "";
   const images = result ? imagesOf(result.content).map(imageSrc) : [];
@@ -116,6 +121,7 @@ export function ToolCallView({
         {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
         {url && <span className="truncate font-mono text-xs text-muted-foreground">{url}</span>}
         {query && <span className="truncate text-xs text-muted-foreground">“{query}”</span>}
+        {remembering && !result && <span className="truncate text-xs text-muted-foreground">“{remembering}”</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {approval ? (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-link uppercase">Waiting for you</span>
@@ -147,6 +153,7 @@ export function ToolCallView({
           Not run: {refusedBy} isn&apos;t allowed to use {call.name}. Add it on the Agents page if it should be.
         </p>
       )}
+      {call.name === "memory" && !failed && <MemoryChange details={result?.details} />}
       <OutputCards files={files} className="border-t p-2" />
       {pending && liveOutput && (
         // column-reverse keeps the view pinned to the newest line as output grows, with no scroll code.

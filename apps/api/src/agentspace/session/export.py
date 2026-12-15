@@ -19,9 +19,11 @@ from agentspace.agent.messages import (
     AgentMessage,
     CompactionSummaryMessage,
     FileUndoMessage,
+    MemoryRecallMessage,
     NoticeMessage,
     PlaybookStepMessage,
     TaskResultMessage,
+    recall_summary,
     step_note,
     undo_summary,
 )
@@ -264,6 +266,8 @@ class MarkdownWriter:
                 return f"*{message.text}*\n\n"
             case FileUndoMessage():
                 return f"*{undo_summary(message)}*\n\n"
+            case MemoryRecallMessage():
+                return f"*{recall_summary(message)}*\n\n"
             case TaskResultMessage():
                 text, cut = clip(message.text)
                 task = f"{message.task_id} ({message.kind}) {message.status}"
@@ -422,6 +426,8 @@ class HtmlWriter:
                 return f'<p class="notice">{esc(message.text)}</p>\n'
             case FileUndoMessage():
                 return f'<p class="notice">{esc(undo_summary(message))}</p>\n'
+            case MemoryRecallMessage():
+                return f'<p class="notice">{esc(recall_summary(message))}</p>\n'
             case TaskResultMessage():
                 text, cut = clip(message.text)
                 body = f"<pre>{esc(message.label)}</pre><pre>{esc(text)}</pre>"

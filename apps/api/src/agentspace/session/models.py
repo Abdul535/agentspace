@@ -52,6 +52,8 @@ class SessionRow(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("agent_id IS NULL OR agent_name IS NOT NULL", name="sessions_agent_has_name"),
         CheckConstraint("approval_mode IN ('ask', 'full')", name="sessions_approval_mode_known"),
+        # The memory reflector's scan for chats changed since a user's cursor (ADR-065 §3).
+        Index("sessions_top_level_updated", "updated_at", postgresql_where=text("parent_session_id IS NULL")),
     )
 
     # TS: `lambda: ...` is an arrow function, here `() => crypto.randomUUID()` without dashes.

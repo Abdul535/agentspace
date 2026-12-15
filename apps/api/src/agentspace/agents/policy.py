@@ -14,6 +14,7 @@ from agentspace.agent.tool import Tool
 from agentspace.agent.tool_search import TOOL_SEARCH
 from agentspace.agents.models import AgentRow
 from agentspace.mcp.manager import ServerConfig
+from agentspace.memory.tool import MEMORY
 from agentspace.session.models import SessionRow
 from agentspace.tools import TOOL_CLASSES
 from agentspace.tools.bash import BASH
@@ -21,8 +22,9 @@ from agentspace.tools.show_file import SHOW_FILE
 from agentspace.tools.subagent import SUBAGENT
 from agentspace.tools.task import TASK
 
-GRANTABLE_TOOLS: tuple[str, ...] = (*TOOL_CLASSES, SUBAGENT, SHOW_FILE)
-"""Every tool an agent can be given, in the order the form lists them."""
+GRANTABLE_TOOLS: tuple[str, ...] = (*TOOL_CLASSES, SUBAGENT, SHOW_FILE, MEMORY)
+"""Every tool an agent can be given, in the order the form lists them. `memory` also stands for reading memories:
+an agent without it neither sees nor saves any (ADR-065 §4)."""
 
 # Helpers that come with what they serve and are never listed: `task` checks on background bash or subagents
 # (ADR-055), `tool_search` loads MCP tools (ADR-048).
@@ -79,6 +81,11 @@ class AgentPolicy:
     def allows_mcp(self) -> bool:
         """Whether the run connects MCP servers: when the agent was granted any, write tools or not (ADR-059 §3)."""
         return bool(self.servers)
+
+    @property
+    def allows_memory(self) -> bool:
+        """Whether the run reads and writes long-term memory: only when the agent was granted `memory` (ADR-065)."""
+        return MEMORY in self.tools
 
     def skills_for(self, skills: Sequence[Skill]) -> list[Skill]:
         """The loaded skills this agent may read; the others are neither listed nor readable (ADR-016 §4)."""

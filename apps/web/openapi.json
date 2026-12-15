@@ -3804,6 +3804,175 @@
         }
       }
     },
+    "/memories": {
+      "get": {
+        "tags": [
+          "memories"
+        ],
+        "summary": "List Memories",
+        "description": "The caller's memories, newest edit first, with the reflector's last pass.",
+        "operationId": "list_memories_memories_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "memories"
+        ],
+        "summary": "Create Memory",
+        "description": "Save a memory the user wrote; 409 when they already have the same one.",
+        "operationId": "create_memory_memories_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/memories/{memory_id}": {
+      "patch": {
+        "tags": [
+          "memories"
+        ],
+        "summary": "Update Memory",
+        "description": "Rewrite a memory; it becomes the user's own, so the reflector leaves it alone from then on.",
+        "operationId": "update_memory_memories__memory_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Memory Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "memories"
+        ],
+        "summary": "Delete Memory",
+        "description": "Forget a memory at once: no later run sees it.",
+        "operationId": "delete_memory_memories__memory_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Memory Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/terminal": {
       "post": {
         "tags": [
@@ -4126,6 +4295,9 @@
           },
           {
             "$ref": "#/components/schemas/PlaybookStepMessage"
+          },
+          {
+            "$ref": "#/components/schemas/MemoryRecallMessage"
           }
         ],
         "discriminator": {
@@ -4134,6 +4306,7 @@
             "assistant": "#/components/schemas/AssistantMessage",
             "compaction_summary": "#/components/schemas/CompactionSummaryMessage",
             "file_undo": "#/components/schemas/FileUndoMessage",
+            "memory_recall": "#/components/schemas/MemoryRecallMessage",
             "notice": "#/components/schemas/NoticeMessage",
             "playbook_step": "#/components/schemas/PlaybookStepMessage",
             "task_result": "#/components/schemas/TaskResultMessage",
@@ -4747,6 +4920,11 @@
         ],
         "title": "CompactionSummaryMessage",
         "description": "A summary standing in for the older part of the transcript, so it fits the model's window (ADR-009)."
+      },
+      "Content": {
+        "type": "string",
+        "maxLength": 2000,
+        "minLength": 1
       },
       "ContextFileNote": {
         "properties": {
@@ -5836,6 +6014,236 @@
         ],
         "title": "McpToolSummary",
         "description": "One tool a server offers, as the test shows it."
+      },
+      "MemoryCreate": {
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "project"
+            ],
+            "title": "Scope"
+          },
+          "content": {
+            "$ref": "#/components/schemas/Content"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "content"
+        ],
+        "title": "MemoryCreate",
+        "description": "A memory the user writes themselves: about them, or about one agent's work (null: the default agent)."
+      },
+      "MemoryList": {
+        "properties": {
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryPublic"
+            },
+            "type": "array",
+            "title": "Memories"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "max_content": {
+            "type": "integer",
+            "title": "Max Content"
+          },
+          "reflector": {
+            "$ref": "#/components/schemas/ReflectorStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "memories",
+          "limit",
+          "max_content",
+          "reflector"
+        ],
+        "title": "MemoryList",
+        "description": "Every memory of the caller (at most `limit`), and the reflector's status."
+      },
+      "MemoryPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MemoryScope"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MemorySource"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "session_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Title"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "scope",
+          "content",
+          "source",
+          "version",
+          "agent_id",
+          "agent_name",
+          "session_id",
+          "session_title",
+          "created_at",
+          "updated_at",
+          "last_used_at"
+        ],
+        "title": "MemoryPublic",
+        "description": "A memory as the API returns it, with where it applies in words the page can show."
+      },
+      "MemoryRecallMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "memory_recall",
+            "title": "Role",
+            "default": "memory_recall"
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/RecalledMemory"
+            },
+            "type": "array",
+            "title": "Memories"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "memories"
+        ],
+        "title": "MemoryRecallMessage",
+        "description": "The memories a chat's runs put in their prompt, so the chat can show it (ADR-065 \u00a74); never sent to the model.\n\nSaved when a chat first recalls memories, and again after a compaction; later runs reuse the same set, so the\nsystem prompt stays the same between runs and the provider's prompt cache keeps working (ADR-053)."
+      },
+      "MemoryScope": {
+        "type": "string",
+        "enum": [
+          "user",
+          "project",
+          "chat"
+        ]
+      },
+      "MemorySource": {
+        "type": "string",
+        "enum": [
+          "agent",
+          "reflector",
+          "user"
+        ]
+      },
+      "MemoryUpdate": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "content": {
+            "$ref": "#/components/schemas/Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "content"
+        ],
+        "title": "MemoryUpdate",
+        "description": "New content for a memory, and the version it was edited from."
       },
       "Mention": {
         "oneOf": [
@@ -6947,6 +7355,74 @@
         ],
         "title": "ProviderKeySaved",
         "description": "The saved key, and whether the provider confirmed it works."
+      },
+      "RecalledMemory": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "user",
+              "project",
+              "chat"
+            ],
+            "title": "Scope"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "scope",
+          "content"
+        ],
+        "title": "RecalledMemory",
+        "description": "One memory a run put in its prompt, as the chat shows it (ADR-065 \u00a74)."
+      },
+      "ReflectorStatus": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "last_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "last_run_at",
+          "last_error"
+        ],
+        "title": "ReflectorStatus",
+        "description": "When the reflector last reread the caller's chats, and why it changed nothing, if it failed."
       },
       "RunQueuedEvent": {
         "properties": {

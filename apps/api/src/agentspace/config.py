@@ -96,6 +96,22 @@ class Settings(BaseSettings):
     prompt_caching: bool = True
     """Mark cache breakpoints for models that cache only where told, such as Claude (ADR-053). Off still counts
     the tokens models like GPT and DeepSeek cache by themselves; that caching can't be turned off from here."""
+    memory_enabled: bool = True
+    """Long-term memory (ADR-065): runs read the user's memories and get the `memory` tool; the reflector curates."""
+    memory_prompt_tokens: int = Field(default=1_200, ge=100)
+    """The hard cap on what memories add to a run's system prompt."""
+    memory_reflector_enabled: bool = True
+    """Run the reflector in every worker; it rereads recent chats and curates memories with the user's own key."""
+    memory_reflector_model: str = "anthropic/claude-haiku-5.5"
+    """A cheap OpenRouter model for the reflector (Haiku: $0.10 / $0.50 per million tokens); one call per pass."""
+    memory_reflector_tick_seconds: float = Field(default=300, gt=0)
+    """How often each worker's reflector looks for users with chats to reread."""
+    memory_reflector_quiet_minutes: float = Field(default=10, ge=0)
+    """A chat is reread once it has been quiet this long, so a pass never reads a conversation mid-way."""
+    memory_reflector_interval_minutes: float = Field(default=60, ge=0)
+    """Least time between two passes for one user."""
+    memory_reflector_daily_passes: int = Field(default=6, ge=1)
+    """Most passes per user per day, failed ones included: the cost cap on their key."""
     compaction_enabled: bool = True
     """Summarize the older part of a session when its context nears the model's window (ADR-009)."""
     compaction_reserve_tokens: int = 16384
