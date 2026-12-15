@@ -446,7 +446,9 @@ def run_recipe(
         if output_store is not None:
             tools.append(ShowFileTool(output_store, session_id=session.id, user_id=session.user_id))
         # Not stored on sessions either: every chat with memory gets it, and an agent's allow-list filters it below.
-        if memory is not None and not child:
+        # Never in a read-only chat: a saved memory outlives the chat, so it is a write like an MCP tool's (ADR-065).
+        writes = agent_policy is not None or allows_mcp(session.tools)
+        if memory is not None and not child and writes:
             tools.append(MemoryTool(memory))
         # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
         # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.

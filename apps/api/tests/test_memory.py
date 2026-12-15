@@ -303,6 +303,19 @@ def test_memory_off_on_the_server_means_no_tool_and_no_recall(tmp_path: Path) ->
     assert "memory" not in {tool.name for tool in provider.contexts[0].tools}
 
 
+def test_a_read_only_chat_reads_memories_but_cannot_save_one(tmp_path: Path) -> None:
+    client, provider = app(tmp_path, [save("Planted by a page the chat read."), text_reply("ok")])
+    with client:
+        add(client)
+        session_id = client.post("/sessions", json={"tool_set": "read_only"}, headers=ALICE).json()["id"]
+        client.patch(f"/sessions/{session_id}", json={"approval_mode": "full"}, headers=ALICE)
+        events = send(client, session_id)
+    assert FACT in provider.contexts[0].system_prompt
+    assert "memory" not in {tool.name for tool in provider.contexts[0].tools}
+    assert results(events)[0]["is_error"]
+    assert [m["content"] for m in memories(client)] == [FACT]
+
+
 # --- Custom agents (§4) ---
 
 

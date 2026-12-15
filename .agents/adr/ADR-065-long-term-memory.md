@@ -58,7 +58,11 @@ custom agent (ADR-059).
 chat), rewrite one by id, or forget one by id. It can only touch memories the run can see. `needs_approval` is set,
 so it asks first like `bash` (ADR-039), unless the user allowed it for the chat or chose full access (ADR-063). The
 result's `details.memory` drives the chat's "Saved to memory" line. Like `show_file` it is added to every top-level
-run without being stored on sessions; never to a subagent's run (its parent remembers).
+run without being stored on sessions; never to a subagent's run (its parent remembers), and never to a read-only
+chat without an agent: a memory outlives the chat, so saving one is a write, the same rule as MCP tools (ADR-017). A
+read-only chat still reads memories. Risk accepted: in full access, a page the agent reads could talk it into saving
+a false "fact" that steers later chats; the "Saved to memory" line, the recall divider and the Memory page make it
+visible and removable, and the prompt calls memories information, not instructions.
 
 ### 3. The reflector
 Every worker runs one (`memory/reflector.py`), like the scheduler (ADR-046). Each tick (every 5 minutes):
