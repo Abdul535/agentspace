@@ -1,4 +1,4 @@
-import type { Message } from "@/lib/api/client";
+import type { MemoryRecallMessage, Message } from "@/lib/api/client";
 import { type FileContent, filesOf, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
 
 // The Context panel's facts (ADR-064), all derived from the transcript the chat already holds, so the panel needs
@@ -21,6 +21,8 @@ export type SessionContext = {
   files: TouchedFile[];
   tools: ToolUse[];
   skills: SkillLoad[];
+  /** The memories the model reads in this chat: its latest pick, until a compaction makes it pick again (ADR-065). */
+  memories: MemoryRecallMessage["memories"];
   /** Null before anything was said. */
   window: WindowUse;
 };
@@ -99,6 +101,7 @@ export function sessionContext(messages: Message[], pendingTools: Set<string>): 
     files: [...files.values()].sort((a, b) => b.writes - a.writes || a.path.localeCompare(b.path)),
     tools: [...tools.values()].sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name)),
     skills: [...skills.values()],
+    memories: recalledMemories(messages),
     window: windowUse(messages),
   };
 }
@@ -111,6 +114,12 @@ function modelContext(messages: Message[]): Message[] {
   const kept = summary.role === "compaction_summary" ? summary.kept : 0;
   const keptMessages = messages.slice(Math.max(0, at - kept), at).filter((m) => m.role !== "compaction_summary");
   return [summary, ...keptMessages, ...messages.slice(at + 1)];
+}
+
+/** The chat's latest memory pick the model still reads; none once a compaction came after it (ADR-065). */
+function recalledMemories(messages: Message[]): MemoryRecallMessage["memories"] {
+  const pick = modelContext(messages).findLast((m) => m.role === "memory_recall");
+  return pick?.role === "memory_recall" ? pick.memories : [];
 }
 
 /** About how many tokens one message adds to the window, as the server estimates it. */

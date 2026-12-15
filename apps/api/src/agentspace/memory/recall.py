@@ -16,7 +16,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.messages import AgentMessage, CompactionSummaryMessage, MemoryRecallMessage, RecalledMemory
-from agentspace.ai.messages import UserMessage, joined_text
+from agentspace.ai.messages import MentionContent, TextContent, UserContent, UserMessage
 from agentspace.memory.models import MemoryRow, MemoryScope
 from agentspace.memory.store import MemoryNotFoundError, MemoryStore
 from agentspace.session.models import utcnow
@@ -70,9 +70,19 @@ def format_memories_for_prompt(memories: Sequence[RecalledMemory]) -> str:
     return "\n".join([INTRO, *(line(memory) for memory in memories)])
 
 
+def query_text(content: str | list[UserContent]) -> str:
+    """A prompt's typed text and mention names, space-separated so words either side of a chip stay apart."""
+    if isinstance(content, str):
+        return content
+    return " ".join(
+        b.text if isinstance(b, TextContent) else b.name for b in content if isinstance(b, TextContent | MentionContent)
+    )
+
+
 def search_words(messages: Sequence[AgentMessage]) -> str:
     """The user's latest two messages as `a or b or c`, for `websearch_to_tsquery` (any word may match)."""
-    texts = [joined_text(m.content) for m in messages if isinstance(m, UserMessage)][-2:]
+    # What the user typed plus the names of what they `@`-mentioned (ADR-064), never a mentioned file's contents.
+    texts = [query_text(m.content) for m in messages if isinstance(m, UserMessage)][-2:]
     words = re.findall(r"[^\W_]{3,}", " ".join(texts)[-QUERY_CHARS:].lower())
     # TS: `dict.fromkeys` de-duplicates and keeps order, like `[...new Set(words)]`.
     return " or ".join(list(dict.fromkeys(words))[:QUERY_WORDS])

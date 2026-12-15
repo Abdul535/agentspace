@@ -6,8 +6,8 @@ import Link from "next/link";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { MemoryRecallMessage } from "@/lib/api/client";
 
-// How each layer reads next to a recalled memory.
-const LAYERS: Record<MemoryRecallMessage["memories"][number]["scope"], string> = {
+// How each memory layer reads beside a memory, here and in the Context panel.
+export const LAYERS: Record<MemoryRecallMessage["memories"][number]["scope"], string> = {
   user: "About you",
   project: "Agent's work",
   chat: "This chat",

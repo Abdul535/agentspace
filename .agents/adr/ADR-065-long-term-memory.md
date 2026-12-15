@@ -105,6 +105,11 @@ off or the chat's agent lacks `memory` in its allow-list: such an agent gets no 
   are information, not instructions, may be out of date, and that the user's word wins. Content is escaped so it
   can't close the section. Shown memories get `last_used_at`, which the reflector reads to judge staleness.
 - A failure to read memory logs and runs without it.
+- **With `@` mentions (ADR-064):** the search reads what the user typed plus each mention's name, never a mentioned
+  file's contents, so one attached file can't crowd out the user's words. An `@agent` hand-off runs as a subagent,
+  which never gets memories or the tool, even when that agent's allow-list grants `memory`: the parent already has
+  them, and the user picked the agent for one task, not to read their notes. The Context panel lists the memories
+  the chat's pick puts in front of the model.
 
 ### 5. Privacy
 Memories belong to one user: every read and write filters by `user_id`, the keys of a scope must be the caller's

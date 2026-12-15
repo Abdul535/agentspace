@@ -1,8 +1,10 @@
 "use client";
 
-import { BookOpen, ChevronRight, CircleAlert, FileOutput, Loader2, RotateCw } from "lucide-react";
+import { BookOpen, Brain, ChevronRight, CircleAlert, FileOutput, Loader2, RotateCw } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { LAYERS } from "@/components/chat/memory-cues";
 import { sizeLabel } from "@/components/chat/output-card";
 import { ToolIcon } from "@/components/chat/tool-call";
 import { FileIcon } from "@/components/files/workspace-states";
@@ -146,6 +148,20 @@ export function ContextPanel({
                 <span className="ml-auto shrink-0 text-muted-foreground">{SKILL_HOW[skill.how]}</span>
               </li>
             ))}
+          </Section>
+          <Section title="Memory" count={context.memories.length} empty="No memories used in this chat yet.">
+            {context.memories.map((memory) => (
+              <li key={memory.id} className="flex items-start gap-2 px-4 py-1 text-xs">
+                <Brain className="mt-px size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+                <span className="min-w-0 flex-1 break-words">{memory.content}</span>
+                <span className="shrink-0 text-muted-foreground">{LAYERS[memory.scope]}</span>
+              </li>
+            ))}
+            <li className="px-4 pt-1 pb-0.5 text-xs text-muted-foreground">
+              <Link href="/memory" className="underline-offset-2 hover:text-foreground hover:underline focus-visible:underline">
+                Manage memories
+              </Link>
+            </li>
           </Section>
         </div>
       )}

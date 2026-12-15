@@ -16,14 +16,15 @@ from fastapi.testclient import TestClient
 from pg import db_rows
 from test_agents import ALICE, BOB, READER, call, server
 from test_runs import portal, sse_events
+from test_subagents import children
 
 from agentspace.agent.approval import ApprovalGate
 from agentspace.agent.messages import CompactionSummaryMessage, MemoryRecallMessage, RecalledMemory
-from agentspace.ai.messages import ToolCall, UserMessage
+from agentspace.ai.messages import MentionContent, TextContent, ToolCall, UserMessage
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.ai.providers.fake import FakeProvider, Reply, text_reply, tool_reply
 from agentspace.config import Settings
-from agentspace.memory.recall import INTRO, format_memories_for_prompt, saved_pick, tokens, within_budget
+from agentspace.memory.recall import INTRO, format_memories_for_prompt, saved_pick, search_words, tokens, within_budget
 from agentspace.memory.reflector import Reflector
 from agentspace.memory.secret_check import secret_in
 from agentspace.memory.store import MAX_MEMORIES, MemoryStore
@@ -316,6 +317,34 @@ def test_a_read_only_chat_reads_memories_but_cannot_save_one(tmp_path: Path) -> 
     assert [m["content"] for m in memories(client)] == [FACT]
 
 
+def test_a_mention_adds_its_name_to_the_search_but_never_its_contents() -> None:
+    prompt = UserMessage(
+        content=[
+            TextContent(text="Fix the query in"),
+            MentionContent(kind="file", name="billing.sql", text="SELECT invoices FROM ledger"),
+            TextContent(text="please"),
+        ]
+    )
+    words = search_words([prompt]).split(" or ")
+    assert {"fix", "query", "billing", "sql", "please"} <= set(words)
+    assert not {"invoices", "ledger", "inplease"} & set(words)  # no file text, and no words glued across a chip
+
+
+def test_recall_still_works_in_a_prompt_with_a_mention(tmp_path: Path) -> None:
+    client, provider = app(tmp_path, [text_reply("ok")])
+    with client:
+        add(client)
+        session_id = new_chat(client)
+        (tmp_path / "workspaces" / session_id).mkdir(parents=True)
+        (tmp_path / "workspaces" / session_id / "notes.txt").write_text("Nothing about languages here.")
+        body = {"content": "Show TypeScript examples for", "mentions": [{"kind": "file", "path": "notes.txt"}]}
+        response = client.post(f"/sessions/{session_id}/messages", json=body, headers=ALICE)
+        assert response.status_code == 200, response.text
+    [recall] = recalls(sse_events(response.text))
+    assert [m["content"] for m in recall["memories"]] == [FACT]
+    assert FACT in provider.contexts[0].system_prompt
+
+
 # --- Custom agents (§4) ---
 
 
@@ -350,6 +379,28 @@ def test_an_agent_granted_memory_reads_its_own_project_and_not_the_default_agent
 
 def recalled(i: int, text: str) -> RecalledMemory:
     return RecalledMemory(id=f"id{i}", scope="user", content=text)
+
+
+def test_an_at_mentioned_agent_granted_memory_runs_as_a_subagent_without_it(tmp_path: Path) -> None:
+    replies: list[Reply] = [
+        call("subagent", description="Check", task="Look around", agent="Reader"),
+        text_reply("Done."),
+        text_reply("Reader is done."),
+    ]
+    client, provider = app(tmp_path, replies)
+    with client:
+        add(client)
+        reader = client.post("/agents", json=READER | {"tools": ["read", "memory"]}, headers=ALICE).json()
+        session_id = new_chat(client)
+        body = {"content": "Ask it", "mentions": [{"kind": "agent", "id": reader["id"]}]}
+        response = client.post(f"/sessions/{session_id}/messages", json=body, headers=ALICE)
+        assert response.status_code == 200, response.text
+    assert len(children(session_id)) == 1
+    # The parent remembers; its helper gets neither the memories nor the tool, whatever its agent allows (§2, §4).
+    parent, child = provider.contexts[0], provider.contexts[1]
+    assert FACT in parent.system_prompt
+    assert "<memory>" not in child.system_prompt
+    assert [tool.name for tool in child.tools] == ["read"]
 
 
 def test_the_prompt_never_gets_more_than_the_budget_and_one_long_memory_doesnt_block_the_rest() -> None:
