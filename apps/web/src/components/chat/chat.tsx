@@ -286,139 +286,149 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   </span>
                 </>
               )}
-              <h1 className="truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
-              <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
+              <h1 className="min-w-0 truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
+              {/* Beside a side panel below xl the header is short of room: the panel toggles must stay in reach. */}
+              <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
+                <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
+              </span>
               {/* A subagent never runs again, so its model only says what it ran with; a chat's is on the message box. */}
               {parentId && (
                 <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
               )}
               {/* Pushes cost and the actions to the right, which the model picker used to do. */}
               <div className="flex-1" />
-              <SessionCost messages={messages} copied={branchedAt ?? 0} />
+              <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
+                <SessionCost messages={messages} copied={branchedAt ?? 0} />
+              </span>
+            </>
+          ) : (
+            <Skeleton className="mr-auto h-4 w-48" />
+          )}
+          {/* The actions never shrink, so a long title truncates instead of pushing them out of view. */}
+          <div className="flex shrink-0 items-center gap-1">
+            {session.data && (
               <ExportSession
                 sessionId={sessionId}
                 empty={messages.length === 0}
                 running={run.running}
                 iconOnly={sidePanel !== null}
               />
-            </>
-          ) : (
-            <Skeleton className="mr-auto h-4 w-48" />
-          )}
-          {session.data && !parentId && (
-            <Tooltip>
-              {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-              <TooltipTrigger asChild>
-                <span tabIndex={playbookBlock ? 0 : undefined}>
+            )}
+            {session.data && !parentId && (
+              <Tooltip>
+                {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+                <TooltipTrigger asChild>
+                  <span tabIndex={playbookBlock ? 0 : undefined}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={playbookBlock !== null}
+                      onClick={() => setRunningPlaybook(true)}
+                    >
+                      <ListChecks />
+                      <span className={labelClass}>Playbook</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
+              </Tooltip>
+            )}
+            {session.data && !parentId && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span tabIndex={run.running ? 0 : undefined}>
+                    <Button variant="ghost" size="sm" disabled={run.running} onClick={run.compact}>
+                      <FoldVertical />
+                      <span className={labelClass}>Compact</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {run.running
+                    ? "Wait for the agent to finish, then compact"
+                    : "Summarize older messages so the model reads less"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {/* Hidden below lg, where the panels themselves are hidden. */}
+            {session.data && (
+              <Tooltip>
+                <TooltipTrigger asChild>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    disabled={playbookBlock !== null}
-                    onClick={() => setRunningPlaybook(true)}
+                    size="icon"
+                    className={cn("hidden lg:inline-flex", contextOpen && "bg-accent")}
+                    aria-label={contextOpen ? "Hide context" : "Show context"}
+                    aria-expanded={contextOpen}
+                    aria-controls="context-panel"
+                    onClick={() => setSidePanel((open) => (open === "context" ? null : "context"))}
                   >
-                    <ListChecks />
-                    <span className={labelClass}>Playbook</span>
+                    <Gauge />
                   </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
-            </Tooltip>
-          )}
-          {session.data && !parentId && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span tabIndex={run.running ? 0 : undefined}>
-                  <Button variant="ghost" size="sm" disabled={run.running} onClick={run.compact}>
-                    <FoldVertical />
-                    <span className={labelClass}>Compact</span>
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {run.running
-                  ? "Wait for the agent to finish, then compact"
-                  : "Summarize older messages so the model reads less"}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          {/* Hidden below lg, where the panels themselves are hidden. */}
-          {session.data && (
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {contextOpen
+                    ? "Hide this chat's context"
+                    : `Outputs, files, tools and skills${windowNote ? ` · ${windowNote}` : ""}`}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon"
-                  className={cn("hidden lg:inline-flex", contextOpen && "bg-accent")}
-                  aria-label={contextOpen ? "Hide context" : "Show context"}
-                  aria-expanded={contextOpen}
-                  aria-controls="context-panel"
-                  onClick={() => setSidePanel((open) => (open === "context" ? null : "context"))}
-                >
-                  <Gauge />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {contextOpen
-                  ? "Hide this chat's context"
-                  : `Outputs, files, tools and skills${windowNote ? ` · ${windowNote}` : ""}`}
-              </TooltipContent>
-            </Tooltip>
-          )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className={cn("hidden lg:inline-flex", filesOpen && "bg-accent")}
-                aria-label={filesOpen ? "Hide files" : "Show files"}
-                aria-expanded={filesOpen}
-                aria-controls="files-panel"
-                onClick={() => {
-                  setFilesFocus(null);
-                  setSidePanel((open) => (open === "files" ? null : "files"));
-                }}
-              >
-                <FolderTree />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
-            </TooltipContent>
-          </Tooltip>
-          {session.data && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn("hidden lg:inline-flex", terminalOpen && "bg-accent")}
-                  aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
-                  aria-expanded={terminalOpen}
-                  aria-controls="terminal-panel"
+                  className={cn("hidden lg:inline-flex", filesOpen && "bg-accent")}
+                  aria-label={filesOpen ? "Hide files" : "Show files"}
+                  aria-expanded={filesOpen}
+                  aria-controls="files-panel"
                   onClick={() => {
-                    setTerminalUsed(true);
-                    setSidePanel((open) => (open === "terminal" ? null : "terminal"));
+                    setFilesFocus(null);
+                    setSidePanel((open) => (open === "files" ? null : "files"));
                   }}
                 >
-                  <SquareTerminal />
+                  <FolderTree />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
-                {terminalOpen ? "Hide the terminal (its shell keeps running)" : "Open a shell on this chat's computer"}
+                {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
               </TooltipContent>
             </Tooltip>
-          )}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="-mr-2 hidden lg:inline-flex"
-            aria-label={activityOpen ? "Hide activity" : "Show activity"}
-            aria-expanded={activityOpen}
-            aria-controls="activity-panel"
-            onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
-          >
-            {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
-          </Button>
+            {session.data && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={cn("hidden lg:inline-flex", terminalOpen && "bg-accent")}
+                    aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
+                    aria-expanded={terminalOpen}
+                    aria-controls="terminal-panel"
+                    onClick={() => {
+                      setTerminalUsed(true);
+                      setSidePanel((open) => (open === "terminal" ? null : "terminal"));
+                    }}
+                  >
+                    <SquareTerminal />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {terminalOpen ? "Hide the terminal (its shell keeps running)" : "Open a shell on this chat's computer"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="-mr-2 hidden lg:inline-flex"
+              aria-label={activityOpen ? "Hide activity" : "Show activity"}
+              aria-expanded={activityOpen}
+              aria-controls="activity-panel"
+              onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
+            >
+              {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
+            </Button>
+          </div>
         </header>
 
         {session.data && branchedAt !== null && (
