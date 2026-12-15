@@ -94,4 +94,7 @@ same-origin `/api/terminal/connect` (Next's dev server and `next start` proxy th
   the AWS ALB's idle timeout (120 s) is covered by uvicorn's 20 s pings. A web host that can't proxy
   WebSockets needs `NEXT_PUBLIC_API_WS_URL` pointing at the API, with `AGENTSPACE_PUBLIC_WEB_URL` set so the
   Origin check holds.
+- `pnpm dev:api` now reloads only on changes in `apps/api/src` (`--reload-dir src`). It watched all of
+  `apps/api` before, including `data/workspaces`, so a `.py` file written in a chat's folder (by the terminal
+  or the agent) restarted the dev server and ended every shell.
 - Redis is now on the terminal path (tickets, caps); without it the POST fails like other Redis-backed routes.
