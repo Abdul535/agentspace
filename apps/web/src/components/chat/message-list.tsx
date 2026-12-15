@@ -1,7 +1,7 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, BookOpen, Brain, ChevronRight, CornerDownRight, RotateCw, Undo2 } from "lucide-react";
+import { AlertCircle, BookOpen, Bot, Brain, ChevronRight, CornerDownRight, FileText, RotateCw, Undo2 } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
@@ -10,6 +10,7 @@ import { ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { ToolCallView } from "@/components/chat/tool-call";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type {
   ApprovalDecision,
   ApprovalEnd,
@@ -21,7 +22,7 @@ import type {
   TaskResultMessage,
   ToolResultMessage,
 } from "@/lib/api/client";
-import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import { type MentionContent, imageSrc, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
 
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
@@ -80,6 +81,7 @@ export function MessageList({
         <div key={index} className="flex max-w-[85%] flex-col items-end gap-2 self-end">
           <ImageThumbnails srcs={imagesOf(message.content).map(imageSrc)} className="justify-end" />
           <UserText text={text} />
+          <MentionChips mentions={mentionsOf(message.content)} />
         </div>
       );
     }
@@ -155,6 +157,49 @@ export function MessageList({
         </Streamdown>
       )}
     </div>
+  );
+}
+
+const MENTION_ICONS = { file: FileText, skill: BookOpen, agent: Bot } as const;
+// What each kind of mention gave the model, said on its chip.
+function mentionNote(mention: MentionContent): string {
+  if (mention.kind === "skill") return "Skill loaded for this turn";
+  if (mention.kind === "agent") return "Handed to this agent as a subagent";
+  if (mention.attached === "reference") return "Named only: binary or too big to attach; the agent can open it";
+  if (mention.attached === "cut") return "Attached, cut at the size limit";
+  return "Attached in full";
+}
+
+// A prompt's `@` mentions (ADR-064), as chips under it, each saying what the model got.
+function MentionChips({ mentions }: { mentions: MentionContent[] }) {
+  if (mentions.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap justify-end gap-1.5" aria-label="Mentioned">
+      {mentions.map((mention) => {
+        const Icon = MENTION_ICONS[mention.kind];
+        return (
+          <li key={`${mention.kind}:${mention.name}`}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  tabIndex={0}
+                  className="flex max-w-full items-center gap-1.5 border border-input bg-card px-2 py-0.5 text-xs"
+                >
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+                  <span className="truncate font-mono">{mention.name}</span>
+                  {mention.attached !== "full" && mention.kind === "file" && (
+                    <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+                      {mention.attached === "cut" ? "cut" : "ref"}
+                    </span>
+                  )}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{mentionNote(mention)}</TooltipContent>
+            </Tooltip>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

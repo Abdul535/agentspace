@@ -37,6 +37,12 @@ class SubagentArgs(BaseModel):
         max_length=50,
         description="The tools the subagent may use, a subset of yours. Leave out to give it all of yours.",
     )
+    agent: str | None = Field(
+        default=None,
+        max_length=60,
+        description="The name of a custom agent the user @-mentioned in this chat, to run the task as: its "
+        "instructions, model and allowed tools. Only an agent the user mentioned; leave out otherwise.",
+    )
     background: bool = Field(
         default=False,
         description="Run it as a background task and return at once with its task id, so you can keep working; "

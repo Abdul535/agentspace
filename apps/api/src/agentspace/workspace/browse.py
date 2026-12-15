@@ -6,6 +6,7 @@ same. A sleeping sandbox is never started here except by `wake`, the user's own 
 
 import posixpath
 import re
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal
 
@@ -13,6 +14,7 @@ from agentspace.agent.tool import ToolError
 from agentspace.config import Settings
 from agentspace.outputs.sniff import sniff_output
 from agentspace.session.models import SessionRow
+from agentspace.tools.ripgrep import rg_lines
 from agentspace.undo.models import TurnSnapshotRow
 from agentspace.workspace import FileTooBigError, Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -96,6 +98,18 @@ class FileBytes:
     preview: str
 
 
+# A file search reads at most this many paths of the workspace (ADR-064).
+MAX_SEARCHED = 20_000
+
+
+@dataclass(frozen=True)
+class FileSearch:
+    """The best matches of a file search, and whether the workspace had more files than were searched."""
+
+    paths: list[str]
+    truncated: bool
+
+
 def clean_path(path: str) -> str:
     """`path` as a relative path inside the workspace ("." for the root), or `FilesError("bad_path")`.
 
@@ -168,6 +182,40 @@ class SessionFiles:
         name = posixpath.basename(where)
         mime_type, preview = sniff_output(data, name)
         return FileBytes(name=name, data=data, mime_type=mime_type, preview=preview)
+
+    async def search(self, query: str, *, limit: int) -> FileSearch:
+        """Up to `limit` files whose path contains `query` (any case), best first: name matches, then shorter paths.
+
+        Lists with `rg --files` (`.gitignore`d files and `.git/` left out, as `find` does), stopping after
+        `MAX_SEARCHED` paths so a huge workspace stays one quick request.
+        """
+        needle = query.strip().casefold()
+        found: list[str] = []
+        scanned = 0
+        try:
+            async with aclosing(rg_lines(self.workspace, ["--files"], ["."], ".")) as lines:
+                async for line in lines:
+                    scanned += 1
+                    if scanned > MAX_SEARCHED:
+                        break
+                    path = line.removeprefix("./")
+                    if needle in path.casefold():
+                        found.append(path)
+        except OutsideWorkspaceError as exc:
+            raise FilesError("bad_path", str(exc)) from exc
+        except ToolError as exc:
+            # A workspace whose folder doesn't exist yet has no files: not a failure.
+            if "not found" in str(exc).lower():
+                return FileSearch(paths=[], truncated=False)
+            raise FilesError("failed", str(exc)) from exc
+
+        def rank(path: str) -> tuple[int, int, str]:
+            """Name starts with the query, then name contains it, then only the folders do; shorter first."""
+            name = posixpath.basename(path).casefold()
+            where = 0 if name.startswith(needle) else 1 if needle in name else 2
+            return (where, len(path), path)
+
+        return FileSearch(paths=sorted(found, key=rank)[:limit], truncated=scanned > MAX_SEARCHED)
 
     async def diff(self, row: TurnSnapshotRow, path: str) -> tuple[FileChange, FileDiff]:
         """How the turn of `row` changed `path`: its change kind and the diff from its "before" to "after" tree.

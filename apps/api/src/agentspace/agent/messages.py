@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from agentspace.ai.messages import AssistantMessage, Message, ToolResultMessage, UserMessage, now_ms
+from agentspace.ai.messages import AssistantMessage, Message, ToolResultMessage, UserMessage, as_model_text, now_ms
 
 
 class NoticeMessage(BaseModel):
@@ -202,7 +202,11 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
                         content=SUMMARY_PREFIX + escape_summary(m.summary) + SUMMARY_SUFFIX, timestamp=m.timestamp
                     )
                 )
-            case UserMessage() | AssistantMessage() | ToolResultMessage():
+            case UserMessage():
+                # A mention reaches the model as the text it resolved to when sent (ADR-064).
+                content = as_model_text(m.content)
+                out.append(m if content is m.content else m.model_copy(update={"content": content}))
+            case AssistantMessage() | ToolResultMessage():
                 out.append(m)
             case FileUndoMessage():
                 # Only once something follows: a note at the end would make the agent reply to it on its own.

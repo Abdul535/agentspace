@@ -32,3 +32,12 @@ export function filesOf(content: Content): FileContent[] {
   if (typeof content === "string") return [];
   return content.filter((block): block is FileContent => block.type === "file");
 }
+
+/** Something the user `@`-mentioned in a prompt (ADR-064), as the server resolved it when it was sent. */
+export type MentionContent = components["schemas"]["MentionContent"];
+
+/** The mention blocks of a message's content, in order. */
+export function mentionsOf(content: Content): MentionContent[] {
+  if (typeof content === "string") return [];
+  return content.filter((block): block is MentionContent => block.type === "mention");
+}

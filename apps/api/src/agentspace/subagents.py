@@ -26,7 +26,8 @@ from agentspace.agent.events import (
 )
 from agentspace.agent.loop import Emit
 from agentspace.agent.tool import OnUpdate, ToolContext, ToolResult
-from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage
+from agentspace.agents.models import AgentRow
+from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage, mentions_of
 from agentspace.config import Settings
 from agentspace.runs import ActiveRun, LoopFn, RunManager, TooManyRunsError
 from agentspace.session.models import SessionRow
@@ -58,6 +59,9 @@ type BuildLoop = Callable[[ActiveRun], LoopFn]
 
 # The model ids the catalog lists, or None when it can't say (unreachable, or it lists none).
 type KnownModels = Callable[[], Awaitable[set[str] | None]]
+
+# One of a user's custom agents by (user id, agent id), or None when it is missing or someone else's (ADR-064).
+type FindAgent = Callable[[str, str], Awaitable[AgentRow | None]]
 
 # How each way the child's loop can end reads on the parent's card.
 ENDED: dict[EndReason, SubagentStatus] = {
@@ -165,6 +169,7 @@ class Subagents:
         settings: Settings,
         known_models: KnownModels,
         tasks: TaskManager | None = None,
+        find_agent: FindAgent | None = None,
     ) -> None:
         self.runs = runs
         self.build = build
@@ -172,6 +177,8 @@ class Subagents:
         self.known_models = known_models
         self.tasks = tasks
         """Where background children run (ADR-055); None leaves `background` refused."""
+        self.find_agent = find_agent
+        """Looks up an `@`-mentioned agent for `agent` (ADR-064); None leaves `agent` refused."""
 
     def delegate(self, parent: ActiveRun, session: SessionRow) -> Delegate:
         """The `subagent` tool's port for one parent run of `session`."""
@@ -189,7 +196,10 @@ class Subagents:
             return refused("A subagent can't start subagents of its own.")
         if args.background and self.tasks is None:
             return refused("Background subagents aren't available here. Leave out `background`.")
-        child = await self.child_session(session, args)
+        agent = await self.mentioned_agent(parent, session, args.agent) if args.agent else None
+        if isinstance(agent, ToolResult):
+            return agent
+        child = await self.child_session(session, args, agent)
         if isinstance(child, ToolResult):
             return child
         try:
@@ -267,8 +277,39 @@ class Subagents:
             await progress.close()
         return self.outcome(run, timed_out)
 
-    async def child_session(self, session: SessionRow, args: SubagentArgs) -> SessionRow | ToolResult:
-        """The child's session row, not saved yet; or an error result if the call asks for what it can't have."""
+    async def mentioned_agent(self, parent: ActiveRun, session: SessionRow, name: str) -> AgentRow | ToolResult:
+        """The custom agent `name` the user `@`-mentioned in this chat (ADR-064); an error result for any other.
+
+        Only a mentioned agent: the model never picks one of the user's agents on its own.
+        """
+        mentioned = {
+            block.name.casefold(): block.agent_id
+            for message in parent.messages
+            if isinstance(message, UserMessage)
+            for block in mentions_of(message.content)
+            if block.kind == "agent" and block.agent_id
+        }
+        agent_id = mentioned.get(name.strip().casefold())
+        if agent_id is None:
+            names = ", ".join(sorted(mentioned)) or "none"
+            return refused(
+                f"You can only hand a task to an agent the user @-mentioned in this chat (mentioned: {names}). "
+                "Leave out `agent` to start a plain subagent."
+            )
+        row = await self.find_agent(session.user_id, agent_id) if self.find_agent else None
+        if row is None:
+            return refused(f"The agent {name} was deleted, so it can't take the task. Tell the user.")
+        return row
+
+    async def child_session(
+        self, session: SessionRow, args: SubagentArgs, agent: AgentRow | None = None
+    ) -> SessionRow | ToolResult:
+        """The child's session row, not saved yet; or an error result if the call asks for what it can't have.
+
+        With a mentioned `agent` (ADR-064) the child runs as it: its instructions and default model, and only the
+        tools both this chat and that agent allow, since the worker applies the child's agent policy to what the
+        child stores (ADR-059 §3).
+        """
         mine = [name for name in session.tools if name != SUBAGENT]
         tools = mine
         if args.tools is not None:
@@ -279,8 +320,9 @@ class Subagents:
                     f"not {', '.join(missing)}."
                 )
             tools = list(dict.fromkeys(args.tools))  # TS: [...new Set(args.tools)], in order
-        model = args.model.strip() if args.model and args.model.strip() else session.model
-        if model != session.model:
+        default_model = agent.model if agent else session.model
+        model = args.model.strip() if args.model and args.model.strip() else default_model
+        if model != default_model:
             known = await self.known_models()
             # Only refused when the catalog can say: an unknown model fails visibly in the child otherwise.
             if known is not None and model not in known:
@@ -291,16 +333,17 @@ class Subagents:
             title=args.description,
             provider=session.provider,
             model=model,
-            system_prompt=f"{session.system_prompt}\n\n{SUBAGENT_NOTE}",
+            system_prompt=f"{agent.instructions if agent else session.system_prompt}\n\n{SUBAGENT_NOTE}",
             tools=tools,
             thinking_level=session.thinking_level,
             # "Always allow" carries over: the user already trusts these tools in this chat (ADR-039).
             allowed_tools=[name for name in session.allowed_tools if name in tools],
             # A helper never asks more, or less, than the chat that started it (ADR-063).
             approval_mode=session.approval_mode,
-            # The child runs as its parent's agent, so it is held to the same allow-lists (ADR-059 §2).
-            agent_id=session.agent_id,
-            agent_name=session.agent_name,
+            # The child runs as its parent's agent, so it is held to the same allow-lists (ADR-059 §2); or as the
+            # mentioned agent, held to its own lists on top of the tools stored here (ADR-064).
+            agent_id=agent.id if agent else session.agent_id,
+            agent_name=agent.name if agent else session.agent_name,
         )
 
     def watched(self, loop: LoopFn, progress: Progress) -> LoopFn:

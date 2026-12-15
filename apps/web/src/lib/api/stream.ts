@@ -1,6 +1,6 @@
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
-import { type AgentEvent, errorMessage, type RunSnapshot } from "./client";
+import { type AgentEvent, errorMessage, type Mention, type RunSnapshot } from "./client";
 import type { components } from "./schema";
 
 type MessageCreate = components["schemas"]["MessageCreate"];
@@ -25,9 +25,11 @@ export async function* streamPrompt(
   content: string,
   images: string[],
   signal: AbortSignal,
+  mentions: Mention[] = [],
 ): AsyncGenerator<RunStreamItem> {
   // Images go as base64 data URLs; the server reads their type from the bytes and shrinks them (ADR-015).
-  const body: MessageCreate = { content, images: images.map((data) => ({ data })) };
+  // Mentions go as what they point at; the server checks and resolves them before it queues the run (ADR-064).
+  const body: MessageCreate = { content, images: images.map((data) => ({ data })), mentions };
   yield* readEvents(
     await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: "POST",

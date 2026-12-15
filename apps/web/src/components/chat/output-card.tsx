@@ -204,7 +204,7 @@ export function OutputCard({ file }: { file: FileContent }) {
   const blocked = gone || download.error instanceof OutputGoneError ? "This file no longer exists" : null;
 
   return (
-    <div className="border bg-card text-sm" data-testid="output-card">
+    <div id={`output-${file.id}`} className="scroll-mt-4 border bg-card text-sm" data-testid="output-card">
       <div className="flex min-h-9 items-center gap-2 border-b bg-muted px-3 py-1">
         <FileIcon file={file} className="size-4 shrink-0 text-muted-foreground" />
         <span className="truncate font-mono text-xs font-semibold">{file.name}</span>

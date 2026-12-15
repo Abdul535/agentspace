@@ -29,6 +29,7 @@ from agentspace.ai.messages import (
     AssistantMessage,
     FileContent,
     ImageContent,
+    MentionContent,
     TextContent,
     ThinkingContent,
     ToolCall,
@@ -191,6 +192,11 @@ def file_label(block: FileContent) -> str:
     return f"{block.name}, {block.mime_type}, {f'{kb:,} KB' if kb else 'under 1 KB'}"
 
 
+def mention_label(block: MentionContent) -> str:
+    """An `@` mention (ADR-064) as a short note: what was mentioned, never the attached text."""
+    return f"Mentioned {block.kind}: {block.name}"
+
+
 def shown_images(messages: list[AgentMessage]) -> list[str]:
     """The ids of the image outputs the transcript shows, whose bytes the HTML export embeds (ADR-056)."""
     return [
@@ -274,6 +280,8 @@ class MarkdownWriter:
                 out.append(f"*[Image: {image_label(block)}, not included in Markdown]*\n\n")
             elif isinstance(block, FileContent):
                 out.append(f"*[File: {file_label(block)}, shown to the user, not included in Markdown]*\n\n")
+            elif isinstance(block, MentionContent):
+                out.append(f"*[{mention_label(block)}]*\n\n")
             elif tool:
                 text, cut = clip(block.text)
                 out.append(fenced(text) + (f"\n*{cut}*\n" if cut else "") + "\n")
@@ -432,6 +440,8 @@ class HtmlWriter:
                 out.append(self.image(block))
             elif isinstance(block, FileContent):
                 out.append(self.file(block))
+            elif isinstance(block, MentionContent):
+                out.append(f'<p class="note">{esc(mention_label(block))}</p>')
             elif tool:
                 text, cut = clip(block.text)
                 out.append(f"<pre>{esc(text)}</pre>" + (f'<p class="note">{esc(cut)}</p>' if cut else ""))

@@ -123,6 +123,38 @@ async def list_folder(
     return FolderListing(path=folder.path, entries=entries, total=folder.total, truncated=folder.total > len(entries))
 
 
+class FileMatches(BaseModel):
+    """Files of the workspace whose path matches a search, best first: the `@` picker's Files group (ADR-064)."""
+
+    status: Literal["ready"] = "ready"
+    query: str
+    paths: list[str]
+    truncated: bool
+    """The workspace has more files than one search reads, so a match may be missing; type more of its path."""
+
+
+# The most matches one search returns: the picker shows a handful, and a narrower query finds the rest.
+MAX_MATCHES = 50
+
+
+@router.get("/{session_id}/files/search", responses=ERRORS)
+async def search_files(
+    session: SessionRowDep,
+    settings: SettingsDep,
+    sandboxes: SandboxesDep,
+    q: Annotated[str, Query(max_length=200)] = "",
+) -> FileMatches | WorkspaceAway:
+    """Files whose path contains `q` (any case), names first; or `asleep` / `empty`. Never wakes the sandbox."""
+    files = await opened(session, settings, sandboxes)
+    if isinstance(files, Away):
+        return WorkspaceAway(status=files.status, message=files.message)
+    try:
+        found = await files.search(q, limit=MAX_MATCHES)
+    except FilesError as exc:
+        raise http_error(exc) from exc
+    return FileMatches(query=q, paths=found.paths, truncated=found.truncated)
+
+
 FILE_RESPONSES: dict[int | str, dict] = {
     200: {
         "description": "The file's bytes, as an attachment typed from its content. `X-File-Preview` says how the "

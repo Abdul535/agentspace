@@ -547,7 +547,8 @@ export function useCreateBranch(sessionId: string) {
     mutationFn: async (request: BranchRequest) => {
       const { data, error } = await api.POST("/sessions/{session_id}/branches", {
         params: { path: { session_id: sessionId } },
-        body: request,
+        // An edit carries no mentions (the server refuses them there): only its text and images are resent.
+        body: { keep: request.keep, prompt: request.prompt && { ...request.prompt, mentions: [] } },
       });
       if (error) throw new Error(errorMessage(error));
       return data;

@@ -1,10 +1,18 @@
 "use client";
 
-import { ArrowUp, CircleAlert, ImagePlus, Loader2, Square, X } from "lucide-react";
+import { ArrowUp, BookOpen, Bot, CircleAlert, FileText, ImagePlus, Loader2, Square, X } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
 import { COMMAND_MENU_ID, CommandMenu, commandOptionId } from "@/components/chat/command-menu";
 import { imageOutline } from "@/components/chat/image-thumbnails";
+import {
+  MENTION_MENU_ID,
+  MentionMenu,
+  type MentionOption,
+  type MentionRules,
+  mentionOptionId,
+  useMentionOptions,
+} from "@/components/chat/mention-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -13,7 +21,21 @@ import type { CommandInfo } from "@/lib/api/client";
 import { useCommands, useExpandCommand } from "@/lib/api/queries";
 import type { QueuedMessage, QueueKind } from "@/lib/api/use-agent-run";
 import { filterCommands, looksLikeCommand, menuQuery } from "@/lib/commands";
+import {
+  type MentionPick,
+  insertPick,
+  keepPresent,
+  mentionQueryAt,
+  pickKey,
+  pickLabel,
+  removeToken,
+} from "@/lib/mentions";
 import { cn } from "@/lib/utils";
+
+// The chip icon for each kind of mention (ADR-064).
+const MENTION_ICONS = { file: FileText, skill: BookOpen, agent: Bot } as const;
+// Stands in when mentions are off, so the options hook is always called the same way.
+const EMPTY_RULES: MentionRules = { sessionId: "", agent: null, handOffBlocked: null };
 
 // The server's limits (ADR-015), checked here too so the user hears about them before sending.
 const MAX_IMAGES = 5;
@@ -43,6 +65,8 @@ function attachHint(canAttach: boolean, running: boolean): string {
  * attached when the model can see them (ADR-015); they go with the next prompt, not with steering.
  * A leading `/` opens the command menu, and a `/name args` is expanded on the server before it is sent (ADR-044).
  * `controls` (the model and approval pickers) sit in a row under the input, next to what they affect.
+ * An `@` opens the mention menu (ADR-064): a pick leaves its `@token` in the text and a chip above the input, and
+ * goes with the next prompt; deleting the token or the chip drops it. Mentions are off while a run goes.
  */
 export function Composer({
   value,
@@ -55,6 +79,9 @@ export function Composer({
   onStop,
   blockedReason = null,
   controls,
+  mentions = [],
+  onMentionsChange,
+  mentionRules = null,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -62,13 +89,18 @@ export function Composer({
   /** False when the catalog says the session's model can't see images. */
   canAttach: boolean;
   queued: QueuedMessage[];
-  onSend: (content: string, images: string[]) => void;
+  onSend: (content: string, images: string[], mentions: MentionPick[]) => void;
   onQueue: (kind: QueueKind, content: string) => void;
   onStop: () => void;
   /** Why nothing can be sent right now (e.g. no API key saved), shown on the send button; null when it can. */
   blockedReason?: string | null;
   /** Settings for the next message, shown under the input; nothing when left out. */
   controls?: ReactNode;
+  /** The `@` picks going with the next prompt; kept by the parent so a refused send can put them back. */
+  mentions?: MentionPick[];
+  onMentionsChange?: (mentions: MentionPick[]) => void;
+  /** What this chat may mention; null turns `@` mentions off. */
+  mentionRules?: MentionRules | null;
 }) {
   const [images, setImages] = useState<string[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -84,14 +116,44 @@ export function Composer({
   const commands = useCommands(menuOpen);
   const matches = query !== null && commands.data ? filterCommands(commands.data, query) : [];
   const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
+  // The `@query` at the caret opens the mention menu, until Escape closes it for that exact text and caret.
+  const [caret, setCaret] = useState(0);
+  const mention = mentionRules && !running && !menuQuery(value) ? mentionQueryAt(value, caret) : null;
+  const mentionKey = mention ? `${mention.start}:${value}` : null;
+  const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
+  const mentionOpen = mention !== null && mentionDismissed !== mentionKey;
+  const mentionMenu = useMentionOptions(mention?.query ?? "", mentionOpen, mentionRules ?? EMPTY_RULES);
+  const mentionActive = Math.min(active, Math.max(mentionMenu.options.length - 1, 0));
   const attachable = canAttach && !running;
-  const canSend = !running && !blockedReason && !expand.isPending && (value.trim().length > 0 || images.length > 0);
+  const canSend =
+    !running &&
+    !blockedReason &&
+    !expand.isPending &&
+    (value.trim().length > 0 || images.length > 0 || mentions.length > 0);
 
-  // Typing replaces the text; any refusal of the old text no longer applies.
-  function change(next: string) {
+  // Typing replaces the text; any refusal of the old text no longer applies, and a deleted `@token` drops its pick.
+  function change(next: string, nextCaret?: number) {
     onChange(next);
     setCommandError(null);
     setActive(0);
+    if (nextCaret !== undefined) setCaret(nextCaret);
+    if (mentions.length > 0) {
+      const kept = keepPresent(mentions, next);
+      if (kept.length !== mentions.length) onMentionsChange?.(kept);
+    }
+  }
+
+  // Swaps the typed `@query` for the pick's token and adds its chip; a disabled row only keeps the menu open.
+  function pickMention(option: MentionOption) {
+    if (!mention || option.disabled) return;
+    const next = insertPick(value, mention.start, caret, option.pick);
+    change(next.text, next.caret);
+    if (!mentions.some((m) => pickKey(m) === pickKey(option.pick))) onMentionsChange?.([...mentions, option.pick]);
+    // After React writes the new value, put the caret just after the inserted token.
+    requestAnimationFrame(() => {
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(next.caret, next.caret);
+    });
   }
 
   // Fills in the picked command and a space, ready for its arguments.
@@ -130,8 +192,9 @@ export function Composer({
       if (!content) return;
       onQueue(kind, content);
     } else {
-      if (blockedReason || (!content && images.length === 0)) return;
-      onSend(content, images);
+      if (blockedReason || (!content && images.length === 0 && mentions.length === 0)) return;
+      onSend(content, images, mentions);
+      onMentionsChange?.([]);
       setImages([]);
       setAttachError(null);
     }
@@ -168,6 +231,38 @@ export function Composer({
               </Button>
             </li>
           ))}
+        </ul>
+      )}
+      {mentions.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Mentioned">
+          {mentions.map((pick) => {
+            const Icon = MENTION_ICONS[pick.kind];
+            return (
+              <li
+                key={pickKey(pick)}
+                className="flex max-w-full animate-in items-center gap-1.5 border border-input bg-card py-0.5 pr-0.5 pl-2 text-xs duration-150 fade-in"
+              >
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" strokeWidth={1.75} />
+                <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+                  {pick.kind}
+                </span>
+                <span className="truncate font-mono">{pickLabel(pick)}</span>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  className="relative size-5 after:absolute after:-inset-2"
+                  aria-label={`Remove mention ${pickLabel(pick)}`}
+                  onClick={() => {
+                    onMentionsChange?.(mentions.filter((m) => pickKey(m) !== pickKey(pick)));
+                    onChange(removeToken(value, pick));
+                  }}
+                >
+                  <X />
+                </Button>
+              </li>
+            );
+          })}
         </ul>
       )}
       {attachError && <p className="text-sm text-destructive">{attachError}</p>}
@@ -216,19 +311,43 @@ export function Composer({
             onPick={pick}
           />
         )}
+        {mentionOpen && mention && (
+          <MentionMenu
+            query={mention.query}
+            groups={mentionMenu.groups}
+            active={mentionActive}
+            searching={mentionMenu.searching}
+            truncated={mentionMenu.truncated}
+            onHover={setActive}
+            onPick={pickMention}
+          />
+        )}
         <Textarea
           ref={textarea}
           value={value}
           // Read-only while a command expands, so nothing typed meanwhile is lost when the input clears.
           readOnly={expand.isPending}
-          role={menuOpen ? "combobox" : undefined}
-          aria-expanded={menuOpen ? true : undefined}
-          aria-controls={menuOpen && matches.length > 0 ? COMMAND_MENU_ID : undefined}
-          aria-activedescendant={menuOpen && matches.length > 0 ? commandOptionId(activeIndex) : undefined}
-          aria-autocomplete={menuOpen ? "list" : undefined}
+          role={menuOpen || mentionOpen ? "combobox" : undefined}
+          aria-expanded={menuOpen || mentionOpen ? true : undefined}
+          aria-controls={
+            menuOpen && matches.length > 0
+              ? COMMAND_MENU_ID
+              : mentionOpen && mentionMenu.options.length > 0
+                ? MENTION_MENU_ID
+                : undefined
+          }
+          aria-activedescendant={
+            menuOpen && matches.length > 0
+              ? commandOptionId(activeIndex)
+              : mentionOpen && mentionMenu.options.length > 0
+                ? mentionOptionId(mentionActive)
+                : undefined
+          }
+          aria-autocomplete={menuOpen || mentionOpen ? "list" : undefined}
           aria-invalid={commandError ? true : undefined}
           aria-describedby={commandError ? "command-error" : undefined}
-          onChange={(event) => change(event.target.value)}
+          onChange={(event) => change(event.target.value, event.target.selectionStart)}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {
             const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
             // Only an image paste is taken over; pasting text works as usual.
@@ -238,6 +357,27 @@ export function Composer({
           }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
+            if (mentionOpen && mentionKey) {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setMentionDismissed(mentionKey);
+                return;
+              }
+              const count = mentionMenu.options.length;
+              if (count > 0) {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  const step = event.key === "ArrowDown" ? 1 : -1;
+                  setActive((mentionActive + step + count) % count);
+                  return;
+                }
+                if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                  event.preventDefault();
+                  pickMention(mentionMenu.options[mentionActive]);
+                  return;
+                }
+              }
+            }
             if (menuOpen) {
               if (event.key === "Escape") {
                 event.preventDefault();
@@ -266,7 +406,9 @@ export function Composer({
           placeholder={
             running
               ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done…"
-              : "Ask the agent to read or write files… Type / for your saved prompts."
+              : mentionRules
+                ? "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
+                : "Ask the agent to read or write files… Type / for your saved prompts."
           }
           aria-label="Message"
           rows={3}
@@ -326,7 +468,7 @@ export function Composer({
                   ? "Filling in your command…"
                   : canSend
                     ? "Send (Enter)"
-                    : "Type a message or attach an image to send")}
+                    : "Type a message, mention something or attach an image to send")}
             </TooltipContent>
           </Tooltip>
         )}
