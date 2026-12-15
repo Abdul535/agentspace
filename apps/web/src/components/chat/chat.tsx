@@ -12,7 +12,9 @@ import {
   PanelRightOpen,
   RotateCw,
   Square,
+  SquareTerminal,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -40,6 +42,7 @@ import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { FilesPanel } from "@/components/files/files-panel";
+import { TerminalPanelLoading } from "@/components/terminal/terminal-loading";
 import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
 import { RunPlaybookDialog } from "@/components/playbooks/run-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -52,6 +55,14 @@ import { useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapsho
 import { useAgentRun } from "@/lib/api/use-agent-run";
 import { playbookProgress } from "@/lib/playbooks";
 import { cn } from "@/lib/utils";
+
+
+// xterm.js touches the browser on import, so the panel never renders on the server; it also downloads only when
+// someone first opens a terminal.
+const TerminalPanel = dynamic(() => import("@/components/terminal/terminal-panel").then((m) => m.TerminalPanel), {
+  ssr: false,
+  loading: () => <TerminalPanelLoading />,
+});
 
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
@@ -81,10 +92,14 @@ export function Chat({ sessionId }: { sessionId: string }) {
       />,
     ]),
   );
-  // The right-hand panel: Activity or Files (ADR-058), one at a time; closed by default so the chat gets the width.
-  const [sidePanel, setSidePanel] = useState<"activity" | "files" | null>(null);
+  // The right-hand panel: Activity, Files (ADR-058) or Terminal (ADR-062), one at a time; closed by default so the
+  // chat gets the width.
+  const [sidePanel, setSidePanel] = useState<"activity" | "files" | "terminal" | null>(null);
   const activityOpen = sidePanel === "activity";
   const filesOpen = sidePanel === "files";
+  const terminalOpen = sidePanel === "terminal";
+  // Once opened, the terminal stays mounted while another panel shows, so its shell and screen live on.
+  const [terminalUsed, setTerminalUsed] = useState(false);
   const catalog = useModels();
   // A model the catalog doesn't know (or a catalog that's down) may attach; the provider then decides.
   const canAttach = catalog.data?.models.find((m) => m.id === session.data?.model)?.image_input ?? true;
@@ -328,6 +343,29 @@ export function Chat({ sessionId }: { sessionId: string }) {
               {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
             </TooltipContent>
           </Tooltip>
+          {session.data && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className={cn("hidden lg:inline-flex", terminalOpen && "bg-accent")}
+                  aria-label={terminalOpen ? "Hide terminal" : "Show terminal"}
+                  aria-expanded={terminalOpen}
+                  aria-controls="terminal-panel"
+                  onClick={() => {
+                    setTerminalUsed(true);
+                    setSidePanel((open) => (open === "terminal" ? null : "terminal"));
+                  }}
+                >
+                  <SquareTerminal />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {terminalOpen ? "Hide the terminal (its shell keeps running)" : "Open a shell on this chat's computer"}
+              </TooltipContent>
+            </Tooltip>
+          )}
           <Button
             variant="ghost"
             size="icon"
@@ -492,6 +530,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
           running={busy}
         />
       )}
+      {terminalUsed && <TerminalPanel sessionId={sessionId} hidden={!terminalOpen} />}
     </div>
   );
 }

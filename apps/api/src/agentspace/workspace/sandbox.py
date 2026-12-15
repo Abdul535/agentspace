@@ -13,6 +13,7 @@ import posixpath
 import shlex
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -44,6 +45,14 @@ STDERR_READ_TIMEOUT_S = 30
 START_OUTPUT_KEPT = 2000
 
 
+@dataclass(frozen=True)
+class TerminalSize:
+    """A terminal's size in characters."""
+
+    cols: int
+    rows: int
+
+
 class Terminal(Protocol):
     """An interactive shell in a sandbox, opened by `Box.terminal`: bytes in, one stream of bytes out."""
 
@@ -57,6 +66,10 @@ class Terminal(Protocol):
 
     async def keep_awake(self) -> None:
         """Tell the vendor the sandbox is in use, so auto-stop doesn't count it as idle; may raise `ToolError`."""
+        ...
+
+    async def resize(self, size: "TerminalSize") -> None:
+        """Change its size in characters, so full-screen programs redraw to fit; may raise `ToolError`."""
         ...
 
     async def kill(self) -> None:
@@ -103,8 +116,12 @@ class Box(Protocol):
         """
         ...
 
-    async def terminal(self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes) -> Terminal:
+    async def terminal(
+        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+    ) -> Terminal:
         """Open an interactive shell in `cwd`, `env` added to its environment, its output going to `on_output`.
+
+        `size` is the terminal's starting size; None is a wide one for programs nobody watches (MCP servers).
 
         `env` travels outside the URL and the command line (Daytona: a WebSocket subprotocol), so secrets
         stay out of access logs and `ps`. The terminal stays open until it is killed or its shell exits.

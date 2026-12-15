@@ -1194,6 +1194,28 @@ export interface paths {
         patch: operations["update_agent_agents__agent_id__patch"];
         trace?: never;
     };
+    "/sessions/{session_id}/terminal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Terminal Ticket
+         * @description A one-use ticket to open (or resume) a terminal in the chat's workspace, or why one can't open now.
+         *
+         *     Never wakes or creates a sandbox unless `start` is set.
+         */
+        post: operations["terminal_ticket_sessions__session_id__terminal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -2793,6 +2815,69 @@ export interface components {
         };
         /** @enum {string} */
         TaskStatus: "running" | "done" | "failed" | "stopped" | "timed_out" | "interrupted";
+        /**
+         * TerminalAway
+         * @description No shell can open now: the sandbox is asleep, there is none yet, or terminals are off on this server.
+         */
+        TerminalAway: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "asleep" | "empty" | "off";
+            /** Message */
+            message: string;
+        };
+        /**
+         * TerminalRequest
+         * @description What the panel asks for: a new shell (optionally waking the computer), or to resume one.
+         */
+        TerminalRequest: {
+            /**
+             * Cols
+             * @default 80
+             */
+            cols: number;
+            /**
+             * Rows
+             * @default 24
+             */
+            rows: number;
+            /**
+             * Start
+             * @default false
+             */
+            start: boolean;
+            resume?: components["schemas"]["TerminalResume"] | null;
+        };
+        /**
+         * TerminalResume
+         * @description Reattach to a terminal after the connection dropped.
+         */
+        TerminalResume: {
+            /** Terminal Id */
+            terminal_id: string;
+            /** Cursor */
+            cursor: number;
+        };
+        /**
+         * TerminalTicket
+         * @description A ticket to open the socket with, within `expires_in` seconds.
+         */
+        TerminalTicket: {
+            /**
+             * Status
+             * @default ready
+             * @constant
+             */
+            status: "ready";
+            /** Ticket */
+            ticket: string;
+            /** Terminal Id */
+            terminal_id: string;
+            /** Expires In */
+            expires_in: number;
+        };
         /**
          * TextContent
          * @description A block of plain text in a message.
@@ -5610,6 +5695,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    terminal_ticket_sessions__session_id__terminal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TerminalRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TerminalTicket"] | components["schemas"]["TerminalAway"];
+                };
+            };
+            /** @description No such session, or it is someone else's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The user has the most terminals open (`code: too_many_terminals`). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The sandbox couldn't be reached or started. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
