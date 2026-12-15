@@ -105,10 +105,12 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
   const host = link.data ? new URL(link.data.url).host : `port ${port}`;
 
   return (
+    // The same widths as the Files panel, so the chat header fits the same way whichever panel is open (ADR-062's
+    // icon-only rule); "Open in a new tab" is there for an app that needs more room.
     <aside
       id="preview-panel"
       aria-label={`Preview of ${app.label} on port ${port}`}
-      className="hidden w-[28rem] shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[36rem] min-[1700px]:w-[48rem]"
+      className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem] min-[1700px]:w-[30rem]"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="truncate text-sm font-medium">{app.label}</h2>
