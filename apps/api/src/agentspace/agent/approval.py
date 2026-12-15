@@ -1,6 +1,7 @@
 """Tool approval (ADR-039): a `before_tool_call` gate that asks the user before a risky tool runs.
 
-A tool whose `needs_approval` is set (bash, MCP tools) asks, unless the session allows it always.
+A tool whose `needs_approval` is set (bash, web_fetch, MCP tools) asks, unless the session allows it always
+or runs with full access (ADR-063).
 The gate writes a `tool_approval_request` event, waits for `answer` (from the user, through the run
 manager) or the time limit, writes a `tool_approval_end`, then lets the call run or blocks it with a
 reason the model reads. Calls are cleared one at a time (`loop.py`), so at most one question is open.
@@ -20,6 +21,9 @@ from agentspace.agent.tool import Tool
 from agentspace.ai.messages import AssistantMessage
 
 log = logging.getLogger(__name__)
+
+# How much a session's runs may do without asking (ADR-063): ask before risky tools, or never ask.
+type ApprovalMode = Literal["ask", "full"]
 
 # What the user picked: run this call, run it and every later call of the tool in this session, or skip it.
 type Decision = Literal["once", "always", "deny"]
@@ -65,8 +69,10 @@ class ApprovalGate:
         emit: EmitApproval,
         allow_tool: AllowTool,
         timeout_seconds: float,
+        mode: ApprovalMode = "ask",
     ) -> None:
-        self.asking = {tool.name for tool in tools if tool.needs_approval}
+        # Full access (ADR-063): nothing asks, so the run never waits for the user.
+        self.asking = {tool.name for tool in tools if tool.needs_approval} if mode == "ask" else set()
         """Names of the tools that ask; the rest always run."""
         self.allowed = set(allowed)
         """Tools the user said "always" for in this session; they no longer ask."""

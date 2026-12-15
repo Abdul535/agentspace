@@ -1400,6 +1400,8 @@ export interface components {
             note?: string | null;
         };
         /** @enum {string} */
+        ApprovalMode: "ask" | "full";
+        /** @enum {string} */
         ApprovalOutcome: "once" | "always" | "deny" | "timeout";
         /**
          * AssistantMessage
@@ -2622,6 +2624,8 @@ export interface components {
              * @default []
              */
             allowed_tools: string[];
+            /** @default ask */
+            approval_mode: components["schemas"]["ApprovalMode"];
             /**
              * Running
              * @default false
@@ -2697,6 +2701,8 @@ export interface components {
              * @default []
              */
             allowed_tools: string[];
+            /** @default ask */
+            approval_mode: components["schemas"]["ApprovalMode"];
             /**
              * Running
              * @default false
@@ -2733,6 +2739,7 @@ export interface components {
             thinking_level?: components["schemas"]["ThinkingLevel"] | null;
             /** Allowed Tools */
             allowed_tools?: string[] | null;
+            approval_mode?: components["schemas"]["ApprovalMode"] | null;
             /** Agent Id */
             agent_id?: string | null;
         };

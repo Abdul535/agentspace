@@ -21,7 +21,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
 import { AgentDeletedFooter, AgentLabel, AgentPicker } from "@/components/chat/agent-picker";
-import { AllowedTools } from "@/components/chat/allowed-tools";
+import { ApprovalModePicker } from "@/components/chat/approval-mode-picker";
 import {
   BranchDivider,
   BranchLinks,
@@ -37,7 +37,6 @@ import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
 import { RetryCue } from "@/components/chat/retry-cue";
 import { SessionCost } from "@/components/chat/session-cost";
-import { ThinkingPicker } from "@/components/chat/thinking-picker";
 import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
@@ -265,24 +264,13 @@ export function Chat({ sessionId }: { sessionId: string }) {
               )}
               <h1 className="truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
               <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
-              {/* A subagent never runs again, so its model, thinking and permissions only say what it ran with. */}
-              {parentId ? (
+              {/* A subagent never runs again, so its model only says what it ran with; a chat's is on the message box. */}
+              {parentId && (
                 <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
-              ) : (
-                <>
-                  <ModelPicker sessionId={sessionId} model={session.data.model} running={run.running} />
-                  <ThinkingPicker
-                    sessionId={sessionId}
-                    model={session.data.model}
-                    level={session.data.thinking_level}
-                    running={run.running}
-                  />
-                </>
               )}
+              {/* Pushes cost and the actions to the right, which the model picker used to do. */}
+              <div className="flex-1" />
               <SessionCost messages={messages} copied={branchedAt ?? 0} />
-              {!parentId && (
-                <AllowedTools sessionId={sessionId} allowed={session.data.allowed_tools ?? []} running={run.running} />
-              )}
               <ExportSession
                 sessionId={sessionId}
                 empty={messages.length === 0}
@@ -524,6 +512,24 @@ export function Chat({ sessionId }: { sessionId: string }) {
               onSend={run.send}
               onQueue={run.queue}
               onStop={run.stop}
+              controls={
+                session.data && (
+                  <>
+                    <ModelPicker
+                      sessionId={sessionId}
+                      model={session.data.model}
+                      thinking={session.data.thinking_level}
+                      running={run.running}
+                    />
+                    <ApprovalModePicker
+                      sessionId={sessionId}
+                      mode={session.data.approval_mode ?? "ask"}
+                      allowed={session.data.allowed_tools ?? []}
+                      running={run.running}
+                    />
+                  </>
+                )
+              }
             />
           )}
         </div>

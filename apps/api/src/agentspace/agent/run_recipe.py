@@ -378,6 +378,7 @@ def run_recipe(
             emit=emit,
             allow_tool=save,
             timeout_seconds=settings.approval_timeout_seconds,
+            mode=session.approval_mode,
         )
         active.approvals = gate
         return gate

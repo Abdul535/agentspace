@@ -288,3 +288,15 @@ def test_a_worker_that_dies_mid_child_leaves_both_runs_interrupted(tmp_path: Pat
                 wait_for(lambda: run_statuses(child_id) == ["interrupted"])
             assert provider.calls == 2  # nobody ran either of them again
             portal(a).call(provider.gate.set)  # let A's parked child end so its app can shut down
+
+
+def test_a_child_of_a_full_access_chat_runs_risky_tools_without_asking(tmp_path: Path) -> None:
+    bash = tool_reply(ToolCall(id="b1", name="bash", arguments={"command": "echo hi"}))
+    provider = HoldingProvider([delegate(), bash, text_reply("ran it"), text_reply("ok")])
+    with server(tmp_path, provider, enable_bash=True) as client:
+        session_id = client.post("/sessions", json={}).json()["id"]
+        client.patch(f"/sessions/{session_id}", json={"approval_mode": "full"})
+        events = sse_events(client.post(f"/sessions/{session_id}/messages", json={"content": "go"}).text)
+        assert results(events)["call-1"]["content"][0]["text"] == "ran it"
+        (child_id,) = children(session_id)
+        assert client.get(f"/sessions/{child_id}").json()["approval_mode"] == "full"

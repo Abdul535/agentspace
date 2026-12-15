@@ -167,6 +167,16 @@ async def test_a_tool_the_session_allows_never_asks(tmp_path: Path) -> None:
     assert run.ran == ["risky"]
 
 
+async def test_full_access_runs_risky_calls_without_asking(tmp_path: Path) -> None:
+    run = Run(tmp_path, reply_with(call("risky", "a"), call("other_risky", "b")))
+    run.gate = ApprovalGate(
+        run.tools, (), emit=run.emit, allow_tool=lambda _: asyncio.sleep(0), timeout_seconds=5, mode="full"
+    )
+    await run.go()
+    assert run.of_type(ToolApprovalRequestEvent) == []
+    assert run.ran == ["risky", "other_risky"]
+
+
 async def test_deny_skips_the_call_tells_the_model_the_note_and_denies_its_risky_siblings(tmp_path: Path) -> None:
     calls = (call("risky", "a"), call("other_risky", "b"), call("safe", "c"))
     run = Run(tmp_path, reply_with(*calls))
@@ -373,3 +383,40 @@ async def test_a_skipped_call_says_why_in_its_saved_result_for_the_ui(tmp_path: 
     results = run.results()
     for id in ("a", "b"):
         assert results[id].details == {"approval": {"outcome": "deny", "note": "no"}}
+
+
+# Full access (ADR-063): the chat's setting, saved, shown in the transcript, and read by the next run.
+
+
+def test_full_access_is_saved_and_the_next_run_does_not_ask_until_it_is_turned_back(tmp_path: Path) -> None:
+    provider = bash_then_done("a")
+    with server(tmp_path, provider) as client:
+        session_id = client.post("/sessions", json={}).json()["id"]
+        assert client.get(f"/sessions/{session_id}").json()["approval_mode"] == "ask"
+
+        assert client.patch(f"/sessions/{session_id}", json={"approval_mode": "full"}).json()["approval_mode"] == "full"
+        events = sse_events(client.post(f"/sessions/{session_id}/messages", json={"content": "go"}).text)
+        assert not any(e["type"] == "tool_approval_request" for e in events)
+        assert "ran-a" in results(events)["a"]["content"][0]["text"]
+        # The switch is in the transcript, so a later reader sees when the agent stopped asking.
+        notices = [m["text"] for m in client.get(f"/sessions/{session_id}").json()["messages"] if m["role"] == "notice"]
+        assert notices == ["Switched approvals from Ask first to Full access"]
+
+        # Back to asking: the next bash call waits for the user again.
+        client.patch(f"/sessions/{session_id}", json={"approval_mode": "ask"})
+        provider.replies = bash_then_done("b").replies
+        post = in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": "again"}))
+        assert waiting_call(client, session_id) == "b"
+        # Mid-run the mode can't change: the run already read it.
+        assert client.patch(f"/sessions/{session_id}", json={"approval_mode": "full"}).status_code == 409
+        client.post(f"/sessions/{session_id}/approvals/b", json={"decision": "once"})
+        post["thread"].join(10)
+
+
+def test_an_unknown_approval_mode_is_refused(tmp_path: Path) -> None:
+    with server(tmp_path, bash_then_done()) as client:
+        session_id = client.post("/sessions", json={}).json()["id"]
+        assert client.patch(f"/sessions/{session_id}", json={"approval_mode": "yolo"}).status_code == 422
+        # Sending the mode it already has changes nothing and leaves no notice.
+        client.patch(f"/sessions/{session_id}", json={"approval_mode": "ask"})
+        assert client.get(f"/sessions/{session_id}").json()["messages"] == []
