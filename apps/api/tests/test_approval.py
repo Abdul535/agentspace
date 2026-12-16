@@ -2,7 +2,6 @@
 
 import asyncio
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,7 +54,7 @@ class Recorder(Tool[Args]):
 class Risky(Recorder):
     """A tool that asks first, as bash does."""
 
-    needs_approval: ClassVar[bool] = True
+    needs_approval = True
 
 
 class Run:

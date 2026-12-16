@@ -99,8 +99,18 @@ class McpTool(Tool[McpArgs]):
     params = McpArgs
     needs_approval = True  # acts on the user's other accounts with their secrets: they allow it first (ADR-039)
 
-    def __init__(self, *, name: str, server: str, info: McpToolInfo, get_client: GetClient, timeout: float) -> None:
+    def __init__(
+        self,
+        *,
+        name: str,
+        server: str,
+        info: McpToolInfo,
+        get_client: GetClient,
+        timeout: float,
+        needs_approval: bool = True,
+    ) -> None:
         self.name = name
+        self.needs_approval = needs_approval
         self.server = server
         self.source = server  # deferrable behind `tool_search` when the server's tools are big (ADR-048)
         self.info = info

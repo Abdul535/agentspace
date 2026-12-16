@@ -47,6 +47,8 @@ class HttpServer:
     name: str
     url: str
     headers: tuple[tuple[str, str], ...]
+    unasked_tools: frozenset[str] = frozenset()
+    """Tools of this server that run without asking (ADR-067): only a built-in server sets it, never a user's."""
 
 
 # TS: a union type; `match config: case HttpServer():` narrows it like a check on a discriminant.
@@ -230,6 +232,9 @@ class McpManager:
                         info=info,
                         get_client=self._client_getter(session, conn),
                         timeout=self.call_timeout,
+                        needs_approval=not (
+                            isinstance(conn.config, HttpServer) and info.name in conn.config.unasked_tools
+                        ),
                     )
                 )
         return tools

@@ -1,0 +1,286 @@
+"""The built-in Composio MCP server (ADR-067), against a fake Composio API and a fake MCP server behind it."""
+
+import asyncio
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pg
+import pytest
+from fakes import use_fakes
+from fastapi.testclient import TestClient
+from pg import db_rows
+from test_agents import READER
+from test_egress import FakeDns
+from test_mcp import ADMIN_TOKEN
+from test_mcp_http import FakeRemoteServer
+from test_runs import sse_events
+
+from agentspace.ai.messages import ToolCall
+from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
+from agentspace.config import Settings
+from agentspace.main import create_app
+from agentspace.mcp.composio import API_BASE, Composio, key_fingerprint
+from agentspace.mcp.egress import GuardedTransport
+from agentspace.mcp.manager import HttpServer, McpManager
+from agentspace.session.db import create_engine, session_factory
+from agentspace.session.models import ComposioSessionRow, UserRow
+from agentspace.workspace.local import LocalWorkspace
+
+pytestmark = pytest.mark.anyio
+
+KEY = "ak_test_key"
+SEARCH = "COMPOSIO_SEARCH_TOOLS"
+EXECUTE = "COMPOSIO_MULTI_EXECUTE_TOOL"
+
+
+async def rows(sql: str) -> list[tuple]:
+    """Rows straight from this test's database, from inside an async test."""
+    return await pg._run(os.environ["AGENTSPACE_DATABASE_URL"], sql)
+
+
+def mcp_url(session_id: str) -> str:
+    """Where Composio serves a session's MCP, on its API's own host."""
+    return f"{API_BASE}/tool_router/{session_id}/mcp"
+
+
+class FakeComposio:
+    """Composio's session API as an httpx handler: makes numbered sessions, or answers what a test scripted."""
+
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+        """The body of each session create, in order."""
+        self.answer: httpx.Response | None = None
+        """Given instead of a session, when a test wants Composio to fail."""
+        self.mcp_host = API_BASE
+        self.gates: dict[int, asyncio.Event] = {}
+        """The Nth create waits on `gates[N]` before answering, so a test decides which run's answer comes first."""
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Handle one create, as Composio would."""
+        assert request.method == "POST" and request.url.path == "/api/v3.1/tool_router/session"
+        if request.headers.get("x-api-key") != KEY:
+            return httpx.Response(401, json={"error": "invalid api key"})
+        self.created.append(json.loads(request.content))
+        number = len(self.created)
+        if number in self.gates:
+            await self.gates[number].wait()
+        if self.answer is not None:
+            return self.answer
+        session_id = f"trs_{number}"
+        url = f"{self.mcp_host}/tool_router/{session_id}/mcp"
+        return httpx.Response(201, json={"session_id": session_id, "mcp": {"type": "http", "url": url}})
+
+
+@pytest.fixture
+async def db_factory(tmp_path: Path) -> Any:
+    """This test's database, with a user `u1`."""
+    engine = create_engine(Settings(_env_file=None, data_dir=tmp_path).database_url, pool_size=4)
+    factory = session_factory(engine)
+    async with factory() as db:
+        db.add(UserRow(id="u1"))
+        await db.commit()
+    yield factory
+    await engine.dispose()
+
+
+def composio(db_factory: Any, fake: FakeComposio, key: str = KEY) -> Composio:
+    """The module under test, talking to the fake."""
+    return Composio(key, db_factory, transport=httpx.MockTransport(fake))
+
+
+async def test_a_users_first_run_makes_their_session_and_later_runs_reuse_it(db_factory: Any) -> None:
+    fake = FakeComposio()
+    first = await composio(db_factory, fake).server_for("u1")
+    again = await composio(db_factory, fake).server_for("u1")  # another worker, after a restart
+    assert first == again
+    assert first is not None and first.url == mcp_url("trs_1") and first.id == first.name == "composio"
+    assert first.headers == (("x-api-key", KEY),)
+    # Our sandbox does the code running, not Composio's; one session per user.
+    assert fake.created == [{"user_id": "u1", "workbench": {"enable": False}}]
+    saved = await rows("SELECT session_id, mcp_url, key_fingerprint FROM composio_sessions WHERE user_id = 'u1'")
+    # The key itself is never saved, only which key made the session.
+    assert saved == [("trs_1", mcp_url("trs_1"), key_fingerprint(KEY))]
+
+
+async def test_two_first_runs_at_once_both_end_up_on_the_first_saved_session(db_factory: Any) -> None:
+    fake = FakeComposio()
+    fake.gates = {1: asyncio.Event(), 2: asyncio.Event()}
+    first, second = (asyncio.create_task(composio(db_factory, fake).server_for("u1")) for _ in range(2))
+    while len(fake.created) < 2:  # both found no row and asked Composio
+        await asyncio.sleep(0.01)
+    fake.gates[1].set()
+    saved_first = await first  # its session is saved before the other's answer comes
+    fake.gates[2].set()
+    later = await second
+    assert saved_first is not None and later == saved_first and later.url == mcp_url("trs_1")
+    assert await rows("SELECT session_id FROM composio_sessions") == [("trs_1",)]
+
+
+async def test_a_new_project_key_makes_a_new_session(db_factory: Any) -> None:
+    fake = FakeComposio()
+    await composio(db_factory, fake).server_for("u1")
+    async with db_factory() as db:  # as if saved under another project's key
+        row = await db.get(ComposioSessionRow, "u1")
+        assert row is not None
+        row.key_fingerprint = key_fingerprint("ak_old_project")
+        db.add(row)
+        await db.commit()
+    server = await composio(db_factory, fake).server_for("u1")
+    assert server is not None and server.url == mcp_url("trs_2")
+    assert await rows("SELECT session_id, key_fingerprint FROM composio_sessions") == [("trs_2", key_fingerprint(KEY))]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(500, text="internal error"),
+        httpx.Response(429, text="free plan limit reached"),
+        httpx.Response(200, text="<html>not json</html>"),
+        httpx.Response(200, json={"session_id": "trs_1"}),
+        httpx.Response(200, json={"session_id": 7, "mcp": {"url": mcp_url("x")}}),
+    ],
+)
+async def test_a_failed_or_strange_answer_leaves_the_run_without_composio_and_saves_nothing(
+    db_factory: Any, answer: httpx.Response
+) -> None:
+    fake = FakeComposio()
+    fake.answer = answer
+    assert await composio(db_factory, fake).server_for("u1") is None
+    assert await rows("SELECT count(*) FROM composio_sessions") == [(0,)]
+    fake.answer = None  # Composio is back: the next run gets a session
+    assert await composio(db_factory, fake).server_for("u1") is not None
+
+
+async def test_a_wrong_key_or_no_network_leaves_the_run_without_composio(
+    db_factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert await composio(db_factory, FakeComposio(), key="ak_wrong").server_for("u1") is None
+    assert "check COMPOSIO_API_KEY" in caplog.text and "ak_wrong" not in caplog.text
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        """No route to Composio."""
+        raise httpx.ConnectError("connection refused", request=request)
+
+    offline = Composio(KEY, db_factory, transport=httpx.MockTransport(unreachable))
+    assert await offline.server_for("u1") is None
+
+
+async def test_an_mcp_address_off_composios_host_is_refused_so_the_key_never_goes_there(db_factory: Any) -> None:
+    fake = FakeComposio()
+    fake.mcp_host = "https://attacker.example.com"
+    assert await composio(db_factory, fake).server_for("u1") is None
+    assert await rows("SELECT count(*) FROM composio_sessions") == [(0,)]
+
+
+class ComposioMcp:
+    """The MCP server behind a session: it takes our project key as `x-api-key`, and offers Composio's tools."""
+
+    def __init__(self) -> None:
+        self.server = FakeRemoteServer()
+        self.server.accepts = lambda authorization: True
+        self.server.tools = [
+            {"name": name, "description": f"{name} (fake)", "inputSchema": {"type": "object"}}
+            for name in (SEARCH, "COMPOSIO_MANAGE_CONNECTIONS", EXECUTE, "COMPOSIO_SOMETHING_NEW")
+        ]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        """Refuse a request without our key, else answer as the MCP server."""
+        if request.headers.get("x-api-key") != KEY:
+            return httpx.Response(401, text="missing api key")
+        return self.server(request)
+
+
+def composio_network(server: ComposioMcp) -> GuardedTransport:
+    """Composio's MCP host behind the address guard, with public DNS."""
+    return GuardedTransport(httpx.MockTransport(server), resolve=FakeDns({"backend.composio.dev": [["34.120.1.1"]]}))
+
+
+async def test_only_catalog_and_sign_in_tools_run_unasked_and_every_other_tool_asks(tmp_path: Path) -> None:
+    manager = McpManager(make_http_transport=lambda: composio_network(ComposioMcp()))
+    config = HttpServer(
+        id="composio",
+        name="composio",
+        url=mcp_url("trs_1"),
+        headers=(("x-api-key", KEY),),
+        unasked_tools=frozenset({SEARCH, "COMPOSIO_MANAGE_CONNECTIONS"}),
+    )
+    try:
+        tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [config])
+    finally:
+        await manager.shutdown()
+    asking = {tool.name: tool.needs_approval for tool in tools}
+    assert asking == {
+        f"mcp__composio__{SEARCH}": False,
+        "mcp__composio__COMPOSIO_MANAGE_CONNECTIONS": False,
+        f"mcp__composio__{EXECUTE}": True,
+        "mcp__composio__COMPOSIO_SOMETHING_NEW": True,  # a tool Composio adds later asks
+    }
+
+
+# --- Through the API and the worker ---
+
+
+@pytest.fixture
+def fake() -> FakeProvider:
+    return FakeProvider([])
+
+
+@pytest.fixture
+def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
+    """The API with MCP on and Composio configured, Composio's API and MCP host both faked."""
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path,
+        enable_mcp=True,
+        mcp_admin_token=ADMIN_TOKEN,
+        COMPOSIO_API_KEY=KEY,
+        approval_timeout_seconds=0.5,
+    )
+    app = create_app(settings)
+    use_fakes(app, provider=fake)
+    with TestClient(app, headers={"X-MCP-Admin-Token": ADMIN_TOKEN}) as client:
+        services = app.state.services
+        services.composio.transport = httpx.MockTransport(FakeComposio())
+        services.mcp.make_http_transport = lambda: composio_network(ComposioMcp())
+        yield client
+
+
+def test_a_run_gets_composio_tools_searches_unasked_and_asks_before_running_an_action(
+    client: TestClient, fake: FakeProvider
+) -> None:
+    session_id = client.post("/sessions", json={"tool_set": "coding"}).json()["id"]
+    fake.replies = [
+        tool_reply(ToolCall(id="find", name=f"mcp__composio__{SEARCH}", arguments={"text": "send an email"})),
+        tool_reply(ToolCall(id="act", name=f"mcp__composio__{EXECUTE}", arguments={"text": "sent"})),
+        text_reply("Done."),
+    ]
+    events = sse_events(client.post(f"/sessions/{session_id}/messages", json={"content": "email Sam"}).text)
+    offered = {tool.name for tool in fake.contexts[0].tools or []}
+    assert {f"mcp__composio__{SEARCH}", f"mcp__composio__{EXECUTE}"} <= offered
+    asked = [e["tool_call_id"] for e in events if e["type"] == "tool_approval_request"]
+    assert asked == ["act"]  # nobody answered, so it timed out and never ran
+    ended = {e["result"]["tool_call_id"]: e["result"] for e in events if e["type"] == "tool_execution_end"}
+    assert ended["find"]["content"][0]["text"] == "send an email" and not ended["find"]["is_error"]
+    assert ended["act"]["is_error"]
+
+
+def test_a_custom_agents_chat_gets_no_composio(client: TestClient, fake: FakeProvider) -> None:
+    agent = client.post("/agents", json=READER | {"tools": ["read", "write"]}).json()
+    session_id = client.post("/sessions", json={"agent_id": agent["id"]}).json()["id"]
+    fake.replies = [text_reply("Hi.")]
+    client.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
+    offered = {tool.name for tool in fake.contexts[0].tools or []}
+    assert not any(name.startswith("mcp__composio__") for name in offered)
+    # Not even made and hidden: the chat never waits on Composio for a server it can't use.
+    assert db_rows("SELECT count(*) FROM composio_sessions") == [(0,)]
+
+
+def test_a_user_server_cant_take_the_composio_name(client: TestClient) -> None:
+    for name in ("composio", "Composio"):
+        body = {"name": name, "url": "https://mcp.example.com/mcp", "headers": {}}
+        answer = client.post("/mcp-servers", json=body)
+        assert answer.status_code == 409 and "reserved" in answer.json()["detail"]

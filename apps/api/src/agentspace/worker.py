@@ -150,6 +150,12 @@ def recipe_builder(services: Services) -> BuildLoop:
                 )
                 # Not held while the model works.
                 await release(db)
+            # After the release: a user's first run waits on Composio's network, never while holding a connection.
+            # Not for a custom agent, which gets only the servers it was granted (ADR-059 §3, ADR-067 §2).
+            if services.composio is not None and settings.mcp_on and agent is None and not compact:
+                composio = await services.composio.server_for(session.user_id)
+                if composio is not None:
+                    servers = [*servers, composio]
 
             async def allow_tool(tool: str) -> None:
                 """Save "always allow `tool`" on the session, with a connection of its own (ADR-039)."""

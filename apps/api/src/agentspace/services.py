@@ -19,6 +19,7 @@ from agentspace.ai.provider import Provider
 from agentspace.ai.providers import get_provider
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
+from agentspace.mcp.composio import Composio
 from agentspace.mcp.manager import McpManager
 from agentspace.mcp.sign_in import McpSignIn
 from agentspace.run_log import SOCKET_TIMEOUT_SECONDS
@@ -79,6 +80,8 @@ class Services:
     """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
     tasks: TaskManager
     """Background tasks started by this process's runs, and the sweep of dead servers' tasks (ADR-055)."""
+    composio: Composio | None = None
+    """Each user's built-in `composio` MCP server (ADR-067); None without `COMPOSIO_API_KEY`."""
 
 
 @asynccontextmanager
@@ -165,6 +168,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             providers=keyed_providers(settings, box),
             redis=redis,
             tasks=tasks,
+            composio=Composio(settings.composio_api_key, db_factory) if settings.composio_api_key else None,
         )
     finally:
         # The drain (ADR-030 §3): runs finish for the grace period, then the rest end as interrupted.

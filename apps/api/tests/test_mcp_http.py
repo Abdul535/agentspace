@@ -53,6 +53,8 @@ class FakeRemoteServer:
         """Whether a request's `Authorization` header lets it in; an OAuth test swaps in its own check."""
         self.challenge: str | None = None
         """The `WWW-Authenticate` header of a 401, as a server that wants OAuth sends it."""
+        self.tools: list[dict[str, Any]] = [ECHO]
+        """What `tools/list` answers; each one echoes its `text` argument when called."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """Handle one request as a real server would."""
@@ -82,7 +84,7 @@ class FakeRemoteServer:
         if session not in self.sessions:
             return httpx.Response(404, text="unknown session")
         if message["method"] == "tools/list":
-            return self._answer(reply(message["id"], {"tools": [ECHO]}))
+            return self._answer(reply(message["id"], {"tools": self.tools}))
         if message["method"] == "tools/call":
             text = message["params"]["arguments"]["text"]
             return self._answer(reply(message["id"], {"content": [{"type": "text", "text": text}]}))

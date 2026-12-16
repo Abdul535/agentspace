@@ -33,6 +33,7 @@ from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, 
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
 from agentspace.mcp.client import McpClient, McpError, StdioClient
+from agentspace.mcp.composio import SERVER_NAME as COMPOSIO_SERVER_NAME
 from agentspace.mcp.egress import BlockedAddressError
 from agentspace.mcp.http import HttpClient, SignInRequiredError
 from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioServer
@@ -344,6 +345,8 @@ ServerRowDep = Annotated[McpServerRow, Depends(get_server_row)]
 async def check_name_free(db: DBDep, user: UserDep, name: str, except_id: str | None = None) -> None:
     """409 if another of the caller's servers has this name, counting `-` and `_` as the same (tool names clash)."""
     key = name.replace("-", "_")
+    if key.lower() == COMPOSIO_SERVER_NAME:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"'{name}' is reserved for the built-in Composio server.")
     for row in await db.exec(select(McpServerRow).where(owned_by(user))):
         if row.id != except_id and row.name.replace("-", "_") == key:
             raise HTTPException(status.HTTP_409_CONFLICT, f"An MCP server named '{row.name}' already exists.")

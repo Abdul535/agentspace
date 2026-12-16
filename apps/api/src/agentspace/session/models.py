@@ -172,6 +172,21 @@ class McpServerRow(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class ComposioSessionRow(SQLModel, table=True):
+    """A user's Composio session, where their built-in `composio` MCP server lives (ADR-067). Holds no secret."""
+
+    __tablename__ = "composio_sessions"
+
+    user_id: str = Field(primary_key=True, foreign_key="users.id", ondelete="CASCADE")
+    session_id: str
+    """Composio's id for the session; it never expires."""
+    mcp_url: str
+    """The session's MCP address. Useless without our project key, which is never saved."""
+    key_fingerprint: str
+    """Which project key made the session: another key is another Composio project, where it doesn't exist."""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 # The sign-in states of a remote MCP server (ADR-047 §3).
 type SignInStatus = Literal["needs_sign_in", "connected", "expired", "error"]
 
