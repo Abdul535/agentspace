@@ -1,0 +1,9 @@
+[
+  {
+    "tool_calls": [
+      {"name": "memory", "arguments": {"action": "save", "scope": "user", "content": "Runs operations at a bakery chain with 40 people."}},
+      {"name": "memory", "arguments": {"action": "save", "scope": "user", "content": "Prefers answers as short bullet lists."}}
+    ]
+  },
+  {"text": "Saved both: your role at the bakery chain and that you like short bullet lists."}
+]

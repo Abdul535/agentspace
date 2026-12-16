@@ -1,0 +1,13 @@
+# The agent saves two facts about the user, then forgets one of them and keeps the other (memory, ADR-065).
+
+[metadata]
+capability = "memory"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "remember"
+
+[[steps]]
+name = "forget"

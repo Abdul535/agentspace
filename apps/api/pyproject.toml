@@ -32,6 +32,8 @@ dependencies = [
 # The worker service's command (ADR-037): the same image as the API, taking queued runs instead of requests.
 [project.scripts]
 agentspace-worker = "agentspace.worker:main"
+# The eval runner (ADR-066): `uv run agentspace-evals run` runs the tasks in evals/core.
+agentspace-evals = "agentspace.evals.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

@@ -1,0 +1,7 @@
+# The agent writes a file in the workspace with exactly the facts it was given (file tools).
+
+[metadata]
+capability = "files"
+
+[agent]
+timeout_sec = 300

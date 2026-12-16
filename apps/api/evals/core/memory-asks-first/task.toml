@@ -1,0 +1,17 @@
+# With "Ask first" on, saving a memory waits for the user's Allow (approvals, ADR-039; memory, ADR-065).
+
+[metadata]
+capability = "approvals"
+
+[agent]
+timeout_sec = 300
+
+[session]
+approval_mode = "ask"
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "allow"
+action = "allow"

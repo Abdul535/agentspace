@@ -1,0 +1,7 @@
+[
+  {
+    "tool_calls": [
+      {"name": "memory", "arguments": {"action": "save", "scope": "user", "content": "Prefers answers as short bullet lists."}}
+    ]
+  }
+]
