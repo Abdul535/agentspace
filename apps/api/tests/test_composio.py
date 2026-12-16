@@ -23,7 +23,7 @@ from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.mcp.composio import API_BASE, Composio, key_fingerprint
+from agentspace.mcp.composio import API_BASE, UNASKED_TOOLS, Composio, key_fingerprint
 from agentspace.mcp.egress import GuardedTransport
 from agentspace.mcp.manager import HttpServer, McpManager
 from agentspace.session.db import create_engine, session_factory
@@ -199,14 +199,14 @@ def composio_network(server: ComposioMcp) -> GuardedTransport:
     return GuardedTransport(httpx.MockTransport(server), resolve=FakeDns({"backend.composio.dev": [["34.120.1.1"]]}))
 
 
-async def test_only_catalog_and_sign_in_tools_run_unasked_and_every_other_tool_asks(tmp_path: Path) -> None:
+async def test_only_catalog_tools_run_unasked_and_connecting_or_acting_asks(tmp_path: Path) -> None:
     manager = McpManager(make_http_transport=lambda: composio_network(ComposioMcp()))
     config = HttpServer(
         id="composio",
         name="composio",
         url=mcp_url("trs_1"),
         headers=(("x-api-key", KEY),),
-        unasked_tools=frozenset({SEARCH, "COMPOSIO_MANAGE_CONNECTIONS"}),
+        unasked_tools=UNASKED_TOOLS,
     )
     try:
         tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [config])
@@ -215,7 +215,8 @@ async def test_only_catalog_and_sign_in_tools_run_unasked_and_every_other_tool_a
     asking = {tool.name: tool.needs_approval for tool in tools}
     assert asking == {
         f"mcp__composio__{SEARCH}": False,
-        "mcp__composio__COMPOSIO_MANAGE_CONNECTIONS": False,
+        # With `reinitiate_all` it replaces a working connection, so it asks too.
+        "mcp__composio__COMPOSIO_MANAGE_CONNECTIONS": True,
         f"mcp__composio__{EXECUTE}": True,
         "mcp__composio__COMPOSIO_SOMETHING_NEW": True,  # a tool Composio adds later asks
     }

@@ -27,16 +27,10 @@ SESSION_PATH = "/api/v3.1/tool_router/session"
 SERVER_NAME = "composio"
 # A run waits for this on a user's first chat only; later runs read the saved row.
 REQUEST_TIMEOUT_S = 15
-# Tools that read Composio's catalog or only hand back a sign-in link. An allow-list: a tool Composio adds later asks.
-# `COMPOSIO_MULTI_EXECUTE_TOOL`, which runs every real action on the user's apps, asks (ADR-039).
-UNASKED_TOOLS = frozenset(
-    {
-        "COMPOSIO_SEARCH_TOOLS",
-        "COMPOSIO_GET_TOOL_SCHEMAS",
-        "COMPOSIO_MANAGE_CONNECTIONS",
-        "COMPOSIO_WAIT_FOR_CONNECTIONS",
-    }
-)
+# Tools that only read Composio's catalog or wait. An allow-list: a tool Composio adds later asks (ADR-039).
+# `COMPOSIO_MULTI_EXECUTE_TOOL` runs every real action on the user's apps; `COMPOSIO_MANAGE_CONNECTIONS` with
+# `reinitiate_all` replaces a working connection with a new sign-in. Both ask.
+UNASKED_TOOLS = frozenset({"COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS", "COMPOSIO_WAIT_FOR_CONNECTIONS"})
 
 
 class ComposioError(Exception):

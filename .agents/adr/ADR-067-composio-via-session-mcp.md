@@ -74,14 +74,16 @@ server named `composio`, built from that user's Composio session. Nothing else i
 ### 3. What asks before it runs
 `needs_approval` becomes a per-instance value for MCP tools instead of one class-wide `True`. `HttpServer` gets
 `unasked_tools`, empty for every user's server. On the `composio` server,
-these tools run without asking, because they read Composio's catalog or only hand back a link:
-`COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_GET_TOOL_SCHEMAS`, `COMPOSIO_MANAGE_CONNECTIONS`,
-`COMPOSIO_WAIT_FOR_CONNECTIONS`. Every other tool asks, including `COMPOSIO_MULTI_EXECUTE_TOOL`, which runs every
-real action on the user's apps. The approval card shows its arguments, so the user sees which action and what data.
+these tools run without asking, because they only read Composio's catalog or wait:
+`COMPOSIO_SEARCH_TOOLS`, `COMPOSIO_GET_TOOL_SCHEMAS`, `COMPOSIO_WAIT_FOR_CONNECTIONS`. Every other tool asks,
+including `COMPOSIO_MULTI_EXECUTE_TOOL`, which runs every real action on the user's apps, and
+`COMPOSIO_MANAGE_CONNECTIONS`: with `reinitiate_all: true` it replaces a working connection with a new sign-in
+(found by a security review, 2026-12-16), so a prompt-injected call could break the user's connections unasked.
+Asking costs one click per connect, and the card shows which apps. The approval card shows its arguments, so the user sees which action and what data.
 This is an allow-list: a tool Composio adds later asks.
 
 ### 4. Connecting an app happens in chat
-The agent calls `COMPOSIO_MANAGE_CONNECTIONS`, gets a Connect Link and shows it. The user signs in on the app's own
+The agent calls `COMPOSIO_MANAGE_CONNECTIONS` (the user allows it), gets a Connect Link and shows it. The user signs in on the app's own
 page (Google's, Notion's) in a new tab. Composio keeps the token, so we never see it. The agent waits with
 `COMPOSIO_WAIT_FOR_CONNECTIONS`, or the user says "done". We build no OAuth flow and no web UI in this step.
 
