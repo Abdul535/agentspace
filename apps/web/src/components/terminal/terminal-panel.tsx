@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type TerminalPhase, TerminalConnection } from "@/lib/terminal/connection";
 import { cn } from "@/lib/utils";
+import { ResizableAside } from "@/components/resizable-aside";
 
 type ConnRef = RefObject<TerminalConnection | null>;
 
@@ -145,7 +146,8 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
     shown && (phase.kind === "reconnecting" || phase.kind === "ended" || phase.kind === "connecting" || phase.kind === "error");
 
   return (
-    <aside
+    <ResizableAside
+      panel="terminal"
       id="terminal-panel"
       aria-label="Terminal"
       className={cn(
@@ -197,7 +199,7 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
           </TooltipContent>
         </Tooltip>
       </footer>
-    </aside>
+    </ResizableAside>
   );
 }
 

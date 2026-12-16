@@ -16,6 +16,7 @@ import {
   useWakeForPreview,
 } from "@/lib/api/previews";
 import { cn } from "@/lib/utils";
+import { ResizableAside } from "@/components/resizable-aside";
 
 // A link this close to expiring is replaced on the next reload, so a long session never hits a dead link.
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
@@ -107,7 +108,8 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
   return (
     // The same widths as the Files panel, so the chat header fits the same way whichever panel is open (ADR-062's
     // icon-only rule); "Open in a new tab" is there for an app that needs more room.
-    <aside
+    <ResizableAside
+      panel="preview"
       id="preview-panel"
       aria-label={`Preview of ${app.label} on port ${port}`}
       className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem] min-[1700px]:w-[30rem]"
@@ -198,7 +200,7 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
       <p className="shrink-0 border-t px-3 py-1.5 text-[11.5px] text-pretty text-muted-foreground">
         Shown from this chat&apos;s computer on its own address, so the app can&apos;t see your agentspace sign-in.
       </p>
-    </aside>
+    </ResizableAside>
   );
 }
 

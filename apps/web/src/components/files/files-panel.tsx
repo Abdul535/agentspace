@@ -15,6 +15,7 @@ import type { Message, TurnSnapshot } from "@/lib/api/client";
 import { FileGoneError, type WorkspaceEntry, filesKeys, refreshFiles, useFolder } from "@/lib/api/files";
 import { queryKeys } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
+import { ResizableAside } from "@/components/resizable-aside";
 
 // Each tree level indents by this much, so nesting reads at a glance in a narrow panel.
 const INDENT_PX = 14;
@@ -54,7 +55,7 @@ export function FilesPanel({
   }
 
   return (
-    <aside id="files-panel" aria-label="Files" className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem] min-[1700px]:w-[30rem]">
+    <ResizableAside panel="files" id="files-panel" aria-label="Files" className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem] min-[1700px]:w-[30rem]">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="text-sm font-medium">Files</h2>
         {running && (
@@ -123,7 +124,7 @@ export function FilesPanel({
           )}
         </TabsContent>
       </Tabs>
-    </aside>
+    </ResizableAside>
   );
 }
 
