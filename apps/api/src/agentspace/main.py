@@ -8,6 +8,7 @@ from fastapi import Depends, FastAPI
 
 from agentspace.api.agents import router as agents_router
 from agentspace.api.branches import router as branches_router
+from agentspace.api.composio_apps import router as composio_apps_router
 from agentspace.api.export import router as export_router
 from agentspace.api.files import router as files_router
 from agentspace.api.mcp_servers import callback_router as mcp_callback_router
@@ -116,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(playbook_runs_router, dependencies=signed_in)
     app.include_router(agents_router, dependencies=signed_in)
     app.include_router(memories_router, dependencies=signed_in)
+    app.include_router(composio_apps_router, dependencies=signed_in)
     app.include_router(terminal_router, dependencies=signed_in)
     # Signed in through its one-use ticket: a browser can't send a bearer header on a WebSocket (ADR-062).
     app.include_router(terminal_socket_router)

@@ -1302,6 +1302,66 @@ export interface paths {
         patch: operations["update_memory_memories__memory_id__patch"];
         trace?: never;
     };
+    "/composio/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Apps
+         * @description A page of apps, most used first; `search` matches names, `connected` keeps only the caller's connected ones.
+         */
+        get: operations["list_apps_composio_apps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/composio/apps/{slug}/connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect App
+         * @description Start the caller's sign-in to one app: the page opens the returned address in a new tab.
+         */
+        post: operations["connect_app_composio_apps__slug__connect_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/composio/apps/{slug}/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect App
+         * @description Remove the caller's sign-in to one app; 404 when they had none.
+         */
+        delete: operations["disconnect_app_composio_apps__slug__connection_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/terminal": {
         parameters: {
             query?: never;
@@ -1480,10 +1540,47 @@ export interface components {
             /** Note */
             note?: string | null;
         };
+        /**
+         * AppPublic
+         * @description One app as the page shows it.
+         */
+        AppPublic: {
+            /** Slug */
+            slug: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            /** Logo */
+            logo: string | null;
+            /** Connected */
+            connected: boolean;
+            /** No Auth */
+            no_auth: boolean;
+        };
         /** @enum {string} */
         ApprovalMode: "ask" | "full";
         /** @enum {string} */
         ApprovalOutcome: "once" | "always" | "deny" | "timeout";
+        /**
+         * AppsPublic
+         * @description A page of apps, and whether the agent can use them at all.
+         */
+        AppsPublic: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "not_configured";
+            /** Mcp Enabled */
+            mcp_enabled: boolean;
+            /** Apps */
+            apps: components["schemas"]["AppPublic"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Total */
+            total: number;
+        };
         /**
          * AssistantMessage
          * @description One model reply: thinking, text and tool calls, plus how and why it ended.
@@ -1659,6 +1756,14 @@ export interface components {
             tokens_before: number;
             /** Timestamp */
             timestamp?: number;
+        };
+        /**
+         * ConnectStart
+         * @description Composio's sign-in page for one app, for the browser to open.
+         */
+        ConnectStart: {
+            /** Url */
+            url: string;
         };
         Content: string;
         /**
@@ -6333,6 +6438,99 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MemoryPublic"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_apps_composio_apps_get: {
+        parameters: {
+            query?: {
+                search?: string;
+                connected?: boolean;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppsPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    connect_app_composio_apps__slug__connect_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectStart"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disconnect_app_composio_apps__slug__connection_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

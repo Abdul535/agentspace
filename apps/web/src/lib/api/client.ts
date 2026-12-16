@@ -55,6 +55,9 @@ export type ApprovalMode = Schemas["ApprovalMode"];
 // The file kinds a session downloads as (ADR-043).
 export type ExportFormat = Schemas["ExportFormat"];
 export type SkillPublic = Schemas["SkillPublic"];
+// Apps a user connects through Composio on the Apps page (ADR-068).
+export type ComposioApp = Schemas["AppPublic"];
+export type ComposioApps = Schemas["AppsPublic"];
 // MCP servers saved on the settings page (ADR-017).
 export type McpServer = Schemas["McpServerPublic"];
 export type McpServerCreate = Schemas["McpServerCreate"];
