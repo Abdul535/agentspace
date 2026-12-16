@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import type { Message, ToolCall, ToolResultMessage } from "@/lib/api/client";
 import { imagesOf, textOf } from "@/lib/api/content";
 import { cn } from "@/lib/utils";
+import { ResizableAside } from "@/components/resizable-aside";
 
 // null: no result and not running, e.g. the run was stopped before the tool ran.
 type ToolStatus = "running" | "done" | "failed" | null;
@@ -32,7 +33,7 @@ export function ActivityPanel({
   const messageCount = entries.length - toolCount;
 
   return (
-    <aside id="activity-panel" className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex">
+    <ResizableAside panel="activity" id="activity-panel" className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="text-sm font-medium">Activity</h2>
         <span className="ml-auto text-xs text-muted-foreground tabular-nums">
@@ -49,7 +50,7 @@ export function ActivityPanel({
           ))}
         </ol>
       )}
-    </aside>
+    </ResizableAside>
   );
 }
 
