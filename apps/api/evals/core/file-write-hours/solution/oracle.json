@@ -1,0 +1,14 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "write",
+        "arguments": {
+          "path": "hours.md",
+          "content": "# Opening hours\n\n- Monday to Friday: 7:00 to 18:00\n- Saturday: 8:00 to 14:00\n- Sunday: closed\n"
+        }
+      }
+    ]
+  },
+  {"text": "Created hours.md with the opening hours."}
+]

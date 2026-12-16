@@ -24,3 +24,20 @@ A child session a parent run starts through its `subagent` tool call, to do one 
 its final answer (ADR-052). It is a real session (`parent_session_id`) with its own `runs` row, never queued: the
 parent's worker drives it inside the call, in the parent's workspace. Hidden from the sidebar; stopping the parent stops
 it. Code: `apps/api/src/agentspace/subagents.py`, tool in `apps/api/src/agentspace/tools/subagent.py`.
+
+## Eval task
+
+A small job a real user would ask for, as a folder in `apps/api/evals/core/` (ADR-066): the user's message (or
+several steps, each a message or an approval answer), a grader that checks the state the agent left behind through
+the API, and an oracle script that solves it. Run with `uv run agentspace-evals run`. Code: `apps/api/src/agentspace/evals/`.
+
+## Trial
+
+One run of one eval task, as a fresh user in its own chat on the eval API. It **passes** when every check of every
+step is 1, **fails** when the agent got a check wrong, and is **errored** when something else broke (the model call,
+the grader, a timeout).
+
+## Oracle
+
+The eval agent that plays a task's `solution/oracle.json` through the real loop instead of calling a model: every task
+must pass with it, and `nop` (nobody answers) must fail every one. Together they prove a grader checks what it claims.

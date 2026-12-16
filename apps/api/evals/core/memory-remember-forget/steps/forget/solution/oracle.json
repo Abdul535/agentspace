@@ -1,0 +1,4 @@
+[
+  {"tool_calls": [{"name": "memory", "arguments": {"action": "forget", "id": "{{memory_id:bakery}}"}}]},
+  {"text": "Forgot where you work; I still remember you like short bullet lists."}
+]

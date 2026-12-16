@@ -1,0 +1,92 @@
+# Evals
+
+Small tasks a real user would ask for, each graded on what the agent really changed (ADR-066). Run them before and
+after any change to the agent (prompt, tools, model) and put both scores in the PR.
+
+```bash
+uv run agentspace-evals run                          # every task in evals/core, the default model
+uv run agentspace-evals run --model <openrouter id>  # another model
+uv run agentspace-evals run -t file-write-hours      # one task (repeatable)
+uv run agentspace-evals run --agent oracle           # the scripted solutions: every task must pass (free)
+uv run agentspace-evals run --agent nop              # nobody answers: every task must fail (free)
+```
+
+It needs the local Postgres and Redis (`bash ../../scripts/db.sh --server`) and, for a model, `OPENROUTER_API_KEY` in
+`apps/api/.env` with credits on it. Each trial is a fresh user on its own eval API and database (`agentspace_evals`);
+reports, logs and the eval API's `server.log` land in `evals/.runs/<time>-<agent>/`.
+
+A trial **passes** when every step's checks are 1, **fails** when the agent got a check wrong, and is **errored** when
+something else broke (the model call failed, a grader crashed, a step ran past its timeout). Errored says nothing
+about the agent.
+
+## Writing a task
+
+Start from a mistake you saw the agent make, or from a feature you just built. One folder per task:
+
+```
+evals/core/<task-name>/
+  task.toml
+  instruction.md          the user's message
+  tests/test.py           the grader
+  solution/oracle.json    the scripted model's replies that solve it
+```
+
+A multi-step task puts each step's files in `steps/<step-name>/` and lists the steps in `task.toml`. Each step is the
+user's next message in the same chat, or an approval answer (`action = "allow"` or `"deny"`, no `instruction.md`):
+
+```toml
+[metadata]
+capability = "approvals"   # groups the score in the report
+
+[agent]
+timeout_sec = 300          # per step, until the chat settles
+
+[session]
+approval_mode = "ask"      # default "full": every tool runs without asking
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "allow"
+action = "allow"           # click Allow on every call the chat waits on
+```
+
+A step ends when the chat has had nothing running for 5 seconds, or when it waits on an approval; then its grader
+runs. A step that fails ends the trial.
+
+### The grader
+
+`tests/test.py` reads **state** through the API and checks it. The reply is not evidence that something happened:
+
+```python
+"""Step remember: both facts are in the user's memory."""
+
+from agentspace.evals.grade import Grade
+
+g = Grade.from_env()
+memories = g.api.memories()
+g.check("saved_work", any("bakery" in m["content"].lower() for m in memories), f"memories: {memories}")
+g.finish()
+```
+
+`Grade` gives `g.api` (the trial user's API client), `session()`, `reply()`, `tool_calls(name)`,
+`waiting_approval()` and `file(path)`. Add a method to `agentspace/evals/api.py` when a grader needs a route it
+doesn't have yet. The third argument of `check` is shown when the check fails, so put in it what the grader saw.
+
+### The oracle script
+
+`solution/oracle.json` is what a perfect model would reply, one entry per model call. The real loop runs it, so the
+tools, approvals and memory do the work:
+
+```json
+[
+  {"tool_calls": [{"name": "memory", "arguments": {"action": "forget", "id": "{{memory_id:bakery}}"}}]},
+  {"text": "Forgot where you work."}
+]
+```
+
+`{{memory_id:<word>}}` becomes the id of the newest memory the model was shown whose line holds `<word>`.
+
+Before you open a PR, `--agent oracle` passes the new task and `--agent nop` fails it. A grader that `nop` passes
+checks nothing; one that the oracle fails is wrong.

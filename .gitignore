@@ -30,3 +30,6 @@ supabase/.branches/
 
 # Staging VPS secrets: they live only on the server (ADR-060)
 infra/vps/app.env
+
+# Eval runs: reports, logs and the eval API's workspaces (ADR-066)
+apps/api/evals/.runs/
