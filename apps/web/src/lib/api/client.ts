@@ -55,6 +55,10 @@ export type ApprovalMode = Schemas["ApprovalMode"];
 // The file kinds a session downloads as (ADR-043).
 export type ExportFormat = Schemas["ExportFormat"];
 export type SkillPublic = Schemas["SkillPublic"];
+// A user's own skills, made in the app (ADR-069).
+export type SkillSource = SkillPublic["source"];
+export type SkillCreate = Schemas["SkillCreate"];
+export type SkillUpdate = Schemas["SkillUpdate"];
 // Apps a user connects through Composio on the Apps page (ADR-068).
 export type ComposioApp = Schemas["AppPublic"];
 export type ComposioApps = Schemas["AppsPublic"];

@@ -69,6 +69,10 @@ class Grade:
         """The tool call the run waits on the user for, or None."""
         return self.api.waiting_approval(self.session_id)
 
+    def folder(self, path: str) -> list[str]:
+        """The names in a workspace folder; empty when it doesn't exist."""
+        return self.api.folder(self.session_id, path)
+
     def file(self, path: str) -> str | None:
         """A workspace file's text, or None when it doesn't exist."""
         return self.api.file(self.session_id, path)

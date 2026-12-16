@@ -20,6 +20,7 @@ from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
 from agentspace.agent.loop import Emit, can_continue
 from agentspace.agent.run_recipe import Run, model_lookup, run_recipe, undo_recipe
+from agentspace.agent.skills import Skill
 from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import AgentPolicy
 from agentspace.ai.catalog import CatalogError
@@ -40,6 +41,7 @@ from agentspace.session.db import release
 from agentspace.session.keys import read_key
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
+from agentspace.skills.shelf import load_shelf
 from agentspace.subagents import BuildLoop, KnownModels, Subagents
 from agentspace.tools.web_search import TAVILY
 from agentspace.undo.store import SnapshotStore
@@ -178,6 +180,13 @@ def recipe_builder(services: Services) -> BuildLoop:
                 and (agent is None or agent.allows_memory)
                 else None
             )
+            owner = session.user_id
+
+            async def skill_loader() -> list[Skill]:
+                """The owner's skills, built-in and their own (ADR-069), on a connection of its own."""
+                async with services.db_factory() as db:
+                    return (await load_shelf(db, settings, owner)).skills
+
             recipe = Run(session=session, provider=provider, workspace=workspace, active=run)
             if compact:
                 await run_recipe(recipe, "compact", settings=settings)(emit)
@@ -198,6 +207,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 output_store=outputs,
                 agent_policy=agent,
                 memory=memory,
+                skill_loader=skill_loader,
             )(emit)
 
         return loop

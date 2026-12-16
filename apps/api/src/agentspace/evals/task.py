@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from agentspace.agent.skills import load_skills, read_skill_body
+
 SLUG = r"^[a-z0-9][a-z0-9-]*$"
 """What a task or step name may look like: it becomes a folder name in the run's output."""
 SINGLE_STEP = "main"
@@ -71,6 +73,15 @@ class Step:
 
 
 @dataclass(frozen=True)
+class SetupSkill:
+    """A skill the trial user has before the chat starts, as the API's `POST /skills` takes it."""
+
+    name: str
+    description: str
+    body: str
+
+
+@dataclass(frozen=True)
 class Task:
     """A checked task folder, ready to run."""
 
@@ -80,6 +91,8 @@ class Task:
     timeout_sec: float
     approval_mode: Literal["ask", "full"]
     steps: tuple[Step, ...]
+    skills: tuple[SetupSkill, ...] = ()
+    """`setup/skills/<name>/SKILL.md`: saved as the trial user's own skills before the first step (ADR-069 §5)."""
 
 
 def load_task(folder: Path) -> Task:
@@ -100,6 +113,7 @@ def load_task(folder: Path) -> Task:
         timeout_sec=config.agent.timeout_sec,
         approval_mode=config.session.approval_mode,
         steps=steps,
+        skills=_load_setup_skills(folder / "setup" / "skills"),
     )
 
 
@@ -131,6 +145,16 @@ def _read_toml(path: Path) -> _TaskToml:
     except ValidationError as exc:
         problems = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
         raise TaskError(f"{path}: {problems}") from exc
+
+
+def _load_setup_skills(folder: Path) -> tuple[SetupSkill, ...]:
+    """The skills in `folder`, read as the app reads a skills folder; a skill it would skip is a `TaskError`."""
+    if not folder.is_dir():
+        return ()
+    skills, diagnostics = load_skills(folder)
+    if diagnostics:
+        raise TaskError(f"{folder}: {'; '.join(diagnostics)}")
+    return tuple(SetupSkill(skill.name, skill.description, read_skill_body(skill)) for skill in skills)
 
 
 def _load_step(folder: Path, entry: _Step) -> Step:

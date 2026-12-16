@@ -1723,6 +1723,51 @@
             "HTTPBearer": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Create Skill",
+        "description": "Save a new skill; the caller's next run lists it. 409 for a taken name or the per-user limit.",
+        "operationId": "create_skill_skills_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/skills/{name}": {
@@ -1759,6 +1804,101 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Update Skill",
+        "description": "Change a skill's description or instructions; last write wins (one owner). 403 for a built-in.",
+        "operationId": "update_skill_skills__name__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillSaved"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Delete Skill",
+        "description": "Delete a skill; agents granted it lose it from their next run. 403 for a built-in.",
+        "operationId": "delete_skill_skills__name__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -8490,6 +8630,34 @@
           "error"
         ]
       },
+      "SkillCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Description"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 50000,
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "body"
+        ],
+        "title": "SkillCreate",
+        "description": "A new skill of the caller's own."
+      },
       "SkillDetail": {
         "properties": {
           "name": {
@@ -8507,6 +8675,9 @@
           "tokens": {
             "type": "integer",
             "title": "Tokens"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SkillSource"
           },
           "content": {
             "type": "string",
@@ -8530,6 +8701,7 @@
           "description",
           "location",
           "tokens",
+          "source",
           "content",
           "prompt_entry",
           "files"
@@ -8649,6 +8821,9 @@
           "tokens": {
             "type": "integer",
             "title": "Tokens"
+          },
+          "source": {
+            "$ref": "#/components/schemas/SkillSource"
           }
         },
         "type": "object",
@@ -8656,10 +8831,85 @@
           "name",
           "description",
           "location",
-          "tokens"
+          "tokens",
+          "source"
         ],
         "title": "SkillPublic",
         "description": "What the model sees of a skill in its system prompt, plus its size."
+      },
+      "SkillSaved": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "body": {
+            "type": "string",
+            "title": "Body"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "body",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SkillSaved",
+        "description": "One of the caller's own skills, as saved."
+      },
+      "SkillSource": {
+        "type": "string",
+        "enum": [
+          "built-in",
+          "user"
+        ]
+      },
+      "SkillUpdate": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 50000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          }
+        },
+        "type": "object",
+        "title": "SkillUpdate",
+        "description": "Fields to change; unset ones stay. The name can't change (ADR-069 \u00a71)."
       },
       "SnapshotStatus": {
         "type": "string",

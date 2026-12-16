@@ -115,9 +115,28 @@ class EvalApi:
             if exc.status != 409:
                 raise
 
+    def create_skill(self, name: str, description: str, body: str) -> None:
+        """Save one of the user's own skills (ADR-069)."""
+        self.call("POST", "/skills", {"name": name, "description": description, "body": body})
+
     def memories(self) -> list[dict[str, Any]]:
         """The user's memories (ADR-065), newest edit first."""
         return self.call("GET", "/memories").json()["memories"]
+
+    def folder(self, session_id: str, path: str) -> list[str]:
+        """The names in a workspace folder; empty when it doesn't exist (also when the workspace has no files)."""
+        try:
+            listing = self.call("GET", f"/sessions/{session_id}/files", params={"path": path}).json()
+        except EvalApiError as exc:
+            if exc.status == 404:
+                return []
+            raise
+        # A workspace that was never written to answers `{"status": "empty"}`, with no entries.
+        if listing.get("status") == "empty":
+            return []
+        if "entries" not in listing:
+            raise EvalApiError(f"GET /sessions/{session_id}/files: the workspace is {listing.get('status')}.")
+        return [entry["name"] for entry in listing["entries"]]
 
     def file(self, session_id: str, path: str) -> str | None:
         """A workspace file's text, or None when it doesn't exist (also when the workspace has no files at all)."""

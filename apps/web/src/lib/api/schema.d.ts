@@ -600,7 +600,11 @@ export interface paths {
          */
         get: operations["list_skills_skills_get"];
         put?: never;
-        post?: never;
+        /**
+         * Create Skill
+         * @description Save a new skill; the caller's next run lists it. 409 for a taken name or the per-user limit.
+         */
+        post: operations["create_skill_skills_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -621,10 +625,18 @@ export interface paths {
         get: operations["get_skill_skills__name__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete Skill
+         * @description Delete a skill; agents granted it lose it from their next run. 403 for a built-in.
+         */
+        delete: operations["delete_skill_skills__name__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Skill
+         * @description Change a skill's description or instructions; last write wins (one owner). 403 for a built-in.
+         */
+        patch: operations["update_skill_skills__name__patch"];
         trace?: never;
     };
     "/skills/{name}/files/{path}": {
@@ -3128,6 +3140,18 @@ export interface components {
         /** @enum {string} */
         SignInStatus: "needs_sign_in" | "connected" | "expired" | "error";
         /**
+         * SkillCreate
+         * @description A new skill of the caller's own.
+         */
+        SkillCreate: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Body */
+            body: string;
+        };
+        /**
          * SkillDetail
          * @description One skill with its instructions and what else its folder holds.
          */
@@ -3140,6 +3164,7 @@ export interface components {
             location: string;
             /** Tokens */
             tokens: number;
+            source: components["schemas"]["SkillSource"];
             /** Content */
             content: string;
             /** Prompt Entry */
@@ -3207,6 +3232,41 @@ export interface components {
             location: string;
             /** Tokens */
             tokens: number;
+            source: components["schemas"]["SkillSource"];
+        };
+        /**
+         * SkillSaved
+         * @description One of the caller's own skills, as saved.
+         */
+        SkillSaved: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Body */
+            body: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        SkillSource: "built-in" | "user";
+        /**
+         * SkillUpdate
+         * @description Fields to change; unset ones stay. The name can't change (ADR-069 §1).
+         */
+        SkillUpdate: {
+            /** Description */
+            description?: string | null;
+            /** Body */
+            body?: string | null;
         };
         /** @enum {string} */
         SnapshotStatus: "recording" | "ready" | "unavailable" | "undone";
@@ -5008,6 +5068,39 @@ export interface operations {
             };
         };
     };
+    create_skill_skills_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_skill_skills__name__get: {
         parameters: {
             query?: never;
@@ -5026,6 +5119,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SkillDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_skill_skills__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_skill_skills__name__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkillUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SkillSaved"];
                 };
             };
             /** @description Validation Error */

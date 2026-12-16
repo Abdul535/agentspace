@@ -110,6 +110,21 @@ def test_a_broken_task_is_refused_with_its_file_and_problem(tmp_path: Path, file
         load_task(write(tmp_path / "broken-task", files))
 
 
+def test_setup_skills_are_read_as_the_users_own(tmp_path: Path) -> None:
+    skill = "---\nname: meeting-notes\ndescription: Our notes format.\n---\n\nStart with DRAFT.\n"
+    task = load_task(write(tmp_path / "skill-task", {**ONE_STEP, "setup/skills/meeting-notes/SKILL.md": skill}))
+    assert [(s.name, s.description, s.body) for s in task.skills] == [
+        ("meeting-notes", "Our notes format.", "Start with DRAFT.\n")
+    ]
+    assert load_task(write(tmp_path / "no-skills", ONE_STEP)).skills == ()
+
+
+def test_a_setup_skill_the_app_would_skip_is_refused(tmp_path: Path) -> None:
+    broken = {**ONE_STEP, "setup/skills/notes/SKILL.md": "---\nname: notes\n---\nNo description.\n"}
+    with pytest.raises(TaskError, match="no description"):
+        load_task(write(tmp_path / "skill-task", broken))
+
+
 def test_a_folder_without_task_toml_is_refused(tmp_path: Path) -> None:
     (tmp_path / "empty-task").mkdir()
     with pytest.raises(TaskError, match="missing"):

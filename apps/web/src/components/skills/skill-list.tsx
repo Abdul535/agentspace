@@ -1,16 +1,18 @@
 "use client";
 
-import { ArrowUpRight, FolderOpen, Search, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, FolderOpen, Plus, Search, Sparkles, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { SkillPublic } from "@/lib/api/client";
 import { useSkills } from "@/lib/api/queries";
 
-import { CopyButton, formatTokens, SkillTile } from "./skill-bits";
+import { CopyButton, formatTokens, SkillTile, SourceBadge } from "./skill-bits";
+import { SkillFormDialog } from "./skill-form";
 
 // Layered transparent shadows give cards depth without a hard border.
 const cardShadow =
@@ -20,6 +22,7 @@ const cardShadow =
 export function SkillList() {
   const skills = useSkills();
   const [query, setQuery] = useState("");
+  const [creating, setCreating] = useState(false);
 
   const needle = query.trim().toLowerCase();
   const shown = skills.data?.skills.filter(
@@ -40,10 +43,11 @@ export function SkillList() {
               )}
             </h1>
             <p className="max-w-xl text-pretty text-muted-foreground">
-              How-to guides every session&apos;s agent can pick up when a task matches.
+              How-to guides your agent picks up when a task matches: the built-in ones, plus your own.
             </p>
           </div>
           {skills.data && skills.data.skills.length > 0 && (
+            <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <InputGroup className="w-full sm:w-64">
               <InputGroupAddon>
                 <Search strokeWidth={1.5} />
@@ -55,8 +59,15 @@ export function SkillList() {
                 aria-label="Search skills"
               />
             </InputGroup>
+            {/* With no skills the empty state has its own button; one yellow button per view (DESIGN.md). */}
+            <Button onClick={() => setCreating(true)}>
+              <Plus data-icon="inline-start" />
+              New skill
+            </Button>
+            </div>
           )}
         </header>
+        <SkillFormDialog open={creating} onOpenChange={setCreating} />
 
         {skills.isPending && (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -71,8 +82,8 @@ export function SkillList() {
           <Alert>
             <TriangleAlert />
             <AlertTitle>
-              {skills.data.diagnostics.length === 1 ? "1 problem" : `${skills.data.diagnostics.length} problems`} in
-              the skills folder
+              {skills.data.diagnostics.length === 1 ? "1 problem" : `${skills.data.diagnostics.length} problems`} with
+              your skills
             </AlertTitle>
             <AlertDescription>
               <ul className="flex flex-col gap-1 font-mono text-xs break-all">
@@ -88,7 +99,9 @@ export function SkillList() {
           <PromptCost skills={skills.data.skills} listingTokens={skills.data.listing_tokens} />
         )}
 
-        {skills.data?.skills.length === 0 && <EmptyShelf skillsDir={skills.data.skills_dir} />}
+        {skills.data?.skills.length === 0 && (
+          <EmptyShelf skillsDir={skills.data.skills_dir} onCreate={() => setCreating(true)} />
+        )}
 
         {shown && shown.length > 0 && (
           <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -106,6 +119,7 @@ export function SkillList() {
         {skills.data && skills.data.skills.length > 0 && (
           <footer className="flex items-center gap-2 text-xs text-muted-foreground">
             <FolderOpen className="size-3.5 shrink-0" strokeWidth={1.5} />
+            <span className="shrink-0">Built-in skills folder:</span>
             <span className="truncate font-mono">{skills.data.skills_dir}</span>
             <CopyButton text={skills.data.skills_dir} label="Copy folder path" />
           </footer>
@@ -125,6 +139,7 @@ function SkillCard({ skill }: { skill: SkillPublic }) {
       <div className="flex items-center gap-3">
         <SkillTile name={skill.name} className="size-9 text-sm" />
         <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium">{skill.name}</span>
+        <SourceBadge source={skill.source} />
         <ArrowUpRight
           className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100"
           strokeWidth={1.5}
@@ -176,20 +191,26 @@ function CostBar({ label, tokens, width, strong }: { label: string; tokens: numb
   );
 }
 
-// No skills yet: say where to put one and what it looks like.
-function EmptyShelf({ skillsDir }: { skillsDir: string }) {
+// No skills yet: offer to make one, and say where built-in ones go on the server.
+function EmptyShelf({ skillsDir, onCreate }: { skillsDir: string; onCreate: () => void }) {
   return (
     <div className="flex flex-col items-center gap-4 rounded-xl border border-dashed px-6 py-14 text-center">
-      <FolderOpen className="size-8 text-muted-foreground" strokeWidth={1.5} />
+      <Sparkles className="size-8 text-muted-foreground" strokeWidth={1.5} />
       <div className="flex flex-col gap-1.5">
         <p className="font-medium text-balance">No skills yet</p>
         <p className="max-w-md text-sm text-pretty text-muted-foreground">
-          Add a folder with a <code className="font-mono text-foreground">SKILL.md</code> (a{" "}
-          <code className="font-mono text-foreground">name</code> and{" "}
-          <code className="font-mono text-foreground">description</code> up top, instructions below). It shows up
-          here and in the next run, no restart needed.
+          Teach your agent how you like a job done, like your meeting-notes format or a release checklist. It picks
+          the skill up whenever a task matches.
         </p>
       </div>
+      <Button onClick={onCreate}>
+        <Plus data-icon="inline-start" />
+        Make your first skill
+      </Button>
+      <p className="max-w-md text-xs text-pretty text-muted-foreground">
+        Built-in skills for everyone come from a folder with a{" "}
+        <code className="font-mono text-foreground">SKILL.md</code> per skill on the server:
+      </p>
       <div className="flex max-w-full items-center gap-1 rounded-lg bg-muted py-1 pr-1 pl-3">
         <span className="truncate font-mono text-xs">{skillsDir}</span>
         <CopyButton text={skillsDir} label="Copy folder path" />
