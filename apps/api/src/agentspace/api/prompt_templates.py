@@ -26,10 +26,11 @@ from agentspace.agent.prompt_templates import (
     expand_template,
     parse_command,
 )
-from agentspace.agent.skills import Skill, load_skills, read_skill_body
+from agentspace.agent.skills import Skill, read_skill_body
 from agentspace.api.deps import DBDep, SettingsDep, UserDep
 from agentspace.config import Settings
 from agentspace.session.models import PromptTemplateRow, UserRow, utcnow
+from agentspace.skills.shelf import load_shelf
 
 templates_router = APIRouter(prefix="/prompt-templates", tags=["prompt-templates"])
 commands_router = APIRouter(prefix="/commands", tags=["prompt-templates"])
@@ -222,10 +223,9 @@ async def delete_template(template_id: str, db: DBDep, user: UserDep) -> Respons
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-async def shelf_skills(settings: Settings) -> list[Skill]:
-    """The skills on the shared shelf (ADR-016), rescanned off the event loop as runs do."""
-    skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
-    return sorted(skills, key=lambda skill: skill.name)
+async def shelf_skills(db: AsyncSession, settings: Settings, user_id: str) -> list[Skill]:
+    """The caller's skills, built-in and their own (ADR-016, ADR-069), reloaded as runs do; sorted by name."""
+    return (await load_shelf(db, settings, user_id)).skills
 
 
 @commands_router.get("")
@@ -242,7 +242,7 @@ async def list_commands(db: DBDep, user: UserDep, settings: SettingsDep) -> list
     ]
     skills = [
         CommandInfo(name=SKILL_PREFIX + skill.name, description=skill.description, kind="skill", argument_hint="")
-        for skill in await shelf_skills(settings)
+        for skill in await shelf_skills(db, settings, user.id)
     ]
     return templates + skills
 
@@ -264,7 +264,7 @@ async def expand_command(body: ExpandRequest, db: DBDep, user: UserDep, settings
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "This text doesn't start with a /command.")
     name, args = parsed
     if name.startswith(SKILL_PREFIX):
-        skill = next((s for s in await shelf_skills(settings) if SKILL_PREFIX + s.name == name), None)
+        skill = next((s for s in await shelf_skills(db, settings, user.id) if SKILL_PREFIX + s.name == name), None)
         if skill is None:
             raise unknown(name)
         try:

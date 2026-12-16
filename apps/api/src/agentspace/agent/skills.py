@@ -4,7 +4,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from xml.sax.saxutils import escape
 
 import yaml
@@ -20,6 +20,11 @@ NAME_PATTERN = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 
 
+# Where a skill comes from: the shared folder that ships with the app (ADR-016), or the user's own (ADR-069).
+# TS: type SkillSource = "built-in" | "user"
+type SkillSource = Literal["built-in", "user"]
+
+
 @dataclass(frozen=True)
 class Skill:
     """One skill: what the prompt shows of it, and where its files are."""
@@ -32,6 +37,7 @@ class Skill:
     """The resolved folder holding `SKILL.md`; the model may read anything inside it."""
     size: int = 0
     """Characters in `SKILL.md`: what loading it costs the model's context (≈ size / 4 tokens)."""
+    source: SkillSource = "built-in"
 
 
 def load_skills(root: Path) -> tuple[list[Skill], list[str]]:

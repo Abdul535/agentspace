@@ -94,6 +94,9 @@ type OnStatus = Callable[[WorkspaceStatus, str | None], Awaitable[None]]
 # Looks up the session model in the catalog when the run needs it; None when the catalog doesn't know it.
 type ModelLookup = Callable[[], Awaitable[ModelInfo | None]]
 
+# The skills the session's owner has, built-in and their own (ADR-069), read when the run starts.
+type SkillLoader = Callable[[], Awaitable[list[Skill]]]
+
 
 def model_lookup(model: str, catalog: OpenRouterCatalog) -> ModelLookup:
     """How a run finds what its model can do (window, images, prices) in the catalog (ADR-005), fetched if asked."""
@@ -193,6 +196,7 @@ def run_recipe(
     output_store: OutputStore | None = None,
     agent_policy: AgentPolicy | None = None,
     memory: RunMemory | None = None,
+    skill_loader: SkillLoader | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -215,6 +219,7 @@ def run_recipe(
     tool gets the agent's refusal. None is the built-in default agent.
     With `memory`, the run puts the user's relevant memories in its system prompt and gets the `memory` tool
     (ADR-065); never in a child's run, and the caller leaves it out for an agent that isn't granted it.
+    `skill_loader` gives the session owner's skills, built-in and their own (ADR-069); none: the built-in folder only.
     """
     session = run.session
     active = run.active
@@ -450,9 +455,12 @@ def run_recipe(
         writes = agent_policy is not None or allows_mcp(session.tools)
         if memory is not None and not child and writes:
             tools.append(MemoryTool(memory))
-        # Rescanned every run, so an added or edited skill shows without a restart (ADR-016).
-        # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
-        found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
+        # Reloaded every run, so an added or edited skill shows without a restart (ADR-016, ADR-069).
+        if skill_loader is not None:
+            found_skills = await skill_loader()
+        else:
+            # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
+            found_skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
         if agent_policy is not None:
             # Before the workspace is made: a skill left out is neither listed nor readable (ADR-016 §4).
             found_skills = agent_policy.skills_for(found_skills)

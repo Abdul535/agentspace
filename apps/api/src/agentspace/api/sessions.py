@@ -17,7 +17,6 @@ from agentspace.agent.events import AgentEvent
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, NoticeMessage
 from agentspace.agent.skills import Skill
-from agentspace.agent.skills import load_skills as load_skill_folder
 from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.ai.images import MAX_INPUT_BYTES, ImageError, base64_size, process_image
@@ -45,6 +44,7 @@ from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
+from agentspace.skills.shelf import load_shelf
 from agentspace.tools import TOOL_SETS, ToolSetName
 from agentspace.workspace.browse import open_files
 from agentspace.workspace.sandboxes import Sandboxes, sandbox_skill, skills_folder
@@ -388,8 +388,8 @@ async def with_mentions(
         return row if row is not None and row.user_id == store.user_id else None
 
     async def load_skills() -> list[Skill]:
-        """The shelf's skills where the run's tools reach them: in a sandbox, their copies (ADR-035)."""
-        skills, _ = await asyncify(load_skill_folder)(settings.resolved_skills_dir)
+        """The caller's skills where the run's tools reach them: in a sandbox, their copies (ADR-035, ADR-069)."""
+        skills = (await load_shelf(store.db, settings, store.user_id)).skills
         if settings.workspace_backend == "local" or sandboxes is None:
             return skills
         return [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]

@@ -14,6 +14,8 @@ import {
   type PlaybookUpdate,
   type PromptTemplateCreate,
   type PromptTemplateUpdate,
+  type SkillCreate,
+  type SkillUpdate,
   type ScheduleCreate,
   type ScheduleStatus,
   type SessionDetail,
@@ -217,6 +219,60 @@ export function useSkillFile(name: string, path: string) {
     },
     staleTime: 0,
     retry: false,
+  });
+}
+
+// A change to the user's skills also changes the `/` menu and what an agent can be granted, so all refetch.
+function useInvalidateSkills() {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.commands }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.agentOptions }),
+    ]);
+}
+
+// Saves a new skill of the user's own (ADR-069); a taken name or the per-user limit comes back as an error.
+export function useCreateSkill() {
+  const invalidate = useInvalidateSkills();
+  return useMutation({
+    mutationFn: async (body: SkillCreate) => {
+      const { data, error } = await api.POST("/skills", { body });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: invalidate,
+  });
+}
+
+// Changes one of the user's skills: its description or instructions (its name never changes).
+export function useUpdateSkill() {
+  const invalidate = useInvalidateSkills();
+  return useMutation({
+    mutationFn: async ({ name, change }: { name: string; change: SkillUpdate }) => {
+      const { data, error } = await api.PATCH("/skills/{name}", { params: { path: { name } }, body: change });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: invalidate,
+  });
+}
+
+// Deletes one of the user's skills; agents granted it lose it from their next run.
+export function useDeleteSkill() {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidateSkills();
+  return useMutation({
+    mutationFn: async (name: string) => {
+      const { error } = await api.DELETE("/skills/{name}", { params: { path: { name } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSuccess: async (_data, name) => {
+      // Dropped, not refetched: its page is being left, and a refetch would only 404.
+      queryClient.removeQueries({ queryKey: queryKeys.skill(name) });
+      await invalidate();
+    },
   });
 }
 

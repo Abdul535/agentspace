@@ -3,6 +3,8 @@
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import type { SkillSource } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 
 // "1.2k" for 1234: token counts are estimates, so a rounded figure says enough.
@@ -57,5 +59,18 @@ export function CopyButton({ text, label, className }: { text: string; label: st
       <Copy className={cn(icon, copied && "scale-25 opacity-0 blur-[4px]")} strokeWidth={1.5} />
       <Check className={cn(icon, !copied && "scale-25 opacity-0 blur-[4px]")} strokeWidth={2} />
     </button>
+  );
+}
+
+// Whose skill it is: the user's own (editable) or one that ships with the app (read-only).
+export function SourceBadge({ source }: { source: SkillSource }) {
+  return source === "user" ? (
+    <Badge variant="secondary" className="font-mono uppercase tracking-wide">
+      Yours
+    </Badge>
+  ) : (
+    <Badge variant="outline" className="font-mono uppercase tracking-wide text-muted-foreground">
+      Built-in
+    </Badge>
   );
 }

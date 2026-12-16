@@ -211,6 +211,8 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
             if not trial.openrouter_key:
                 raise TrialError("Set OPENROUTER_API_KEY (in apps/api/.env) to run a model.")
             api.save_key("openrouter", trial.openrouter_key)
+        for skill in task.skills:
+            api.create_skill(skill.name, skill.description, skill.body)
         session_id = api.create_session(agent.model, f"eval: {task.name}")
         api.set_approval_mode(session_id, task.approval_mode)
         for step in task.steps:

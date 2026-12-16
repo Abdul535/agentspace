@@ -31,6 +31,9 @@ evals/core/<task-name>/
   solution/oracle.json    the scripted model's replies that solve it
 ```
 
+A task that needs the user to have skills of their own (ADR-069) puts them in `setup/skills/<name>/SKILL.md`; the
+runner saves each one through `POST /skills` before the first step.
+
 A multi-step task puts each step's files in `steps/<step-name>/` and lists the steps in `task.toml`. Each step is the
 user's next message in the same chat, or an approval answer (`action = "allow"` or `"deny"`, no `instruction.md`):
 
@@ -71,7 +74,7 @@ g.finish()
 ```
 
 `Grade` gives `g.api` (the trial user's API client), `session()`, `reply()`, `tool_calls(name)`,
-`waiting_approval()` and `file(path)`. Add a method to `agentspace/evals/api.py` when a grader needs a route it
+`waiting_approval()`, `folder(path)` and `file(path)`. Add a method to `agentspace/evals/api.py` when a grader needs a route it
 doesn't have yet. The third argument of `check` is shown when the check fails, so put in it what the grader saw.
 
 ### The oracle script

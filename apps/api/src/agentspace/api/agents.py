@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated
 
-from asyncer import asyncify
 from fastapi import APIRouter, HTTPException, Response, status
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, update
@@ -17,7 +16,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.agent.skills import load_skills
 from agentspace.agents.draft import AgentDraft, DraftError, DraftOptions, Option, draft_agent
 from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
@@ -25,6 +23,7 @@ from agentspace.api.deps import DBDep, ProviderLookupDep, SettingsDep, UserDep, 
 from agentspace.config import Settings
 from agentspace.memory.tool import MemoryTool
 from agentspace.session.models import McpServerRow, SessionRow, UserRow, utcnow
+from agentspace.skills.shelf import load_shelf
 from agentspace.tools import TOOL_CLASSES, TOOL_SETS, WEB_TOOLS
 from agentspace.tools.bash import BASH
 from agentspace.tools.show_file import ShowFileTool
@@ -198,11 +197,10 @@ def tool_options(settings: Settings) -> list[ToolOption]:
     return out
 
 
-async def skill_options(settings: Settings) -> list[SkillOption]:
-    """The skills in the shared folder, rescanned on each request like runs do (ADR-016)."""
-    # TS: asyncify runs the blocking folder scan on a worker thread and gives back a promise of its result.
-    skills, _ = await asyncify(load_skills)(settings.resolved_skills_dir)
-    return [SkillOption(name=s.name, description=s.description) for s in skills]
+async def skill_options(db: AsyncSession, settings: Settings, user_id: str) -> list[SkillOption]:
+    """The caller's skills, built-in and their own, reloaded on each request like runs do (ADR-016, ADR-069)."""
+    shelf = await load_shelf(db, settings, user_id)
+    return [SkillOption(name=s.name, description=s.description) for s in shelf.skills]
 
 
 async def server_options(db: AsyncSession, user_id: str) -> list[ServerOption]:
@@ -234,7 +232,7 @@ async def checked_lists(
 ) -> tuple[list[str], list[str], list[str]]:
     """The three allow-lists, each checked against what exists for this user."""
     # Only read what is being changed: a save that keeps the skills never rescans the folder.
-    skill_names = [s.name for s in await skill_options(settings)] if skills else []
+    skill_names = [s.name for s in await skill_options(db, settings, user_id)] if skills else []
     server_ids = [s.id for s in await server_options(db, user_id)] if servers else []
     return (
         checked(tools, GRANTABLE_TOOLS, "tools"),
@@ -279,7 +277,7 @@ async def get_agent_options(db: DBDep, user: UserDep, settings: SettingsDep) -> 
     """What an agent can be given: the grantable tools, the skills, and the caller's MCP servers."""
     return AgentOptions(
         tools=tool_options(settings),
-        skills=await skill_options(settings),
+        skills=await skill_options(db, settings, user.id),
         mcp_servers=await server_options(db, user.id),
         mcp_enabled=settings.mcp_on,
     )
@@ -293,7 +291,10 @@ async def draft(
     provider = provider_or_refusal(lookup, settings.default_provider)
     options = DraftOptions(
         tools=[Option(id=t.name, label=t.name, description=t.description) for t in tool_options(settings)],
-        skills=[Option(id=s.name, label=s.name, description=s.description) for s in await skill_options(settings)],
+        skills=[
+            Option(id=s.name, label=s.name, description=s.description)
+            for s in await skill_options(db, settings, user.id)
+        ],
         mcp_servers=[Option(id=s.id, label=s.name, description=s.name) for s in await server_options(db, user.id)],
     )
     # Not held while the model writes: the draft can take a while.

@@ -1,0 +1,8 @@
+# The user saved a skill of their own with house rules for meeting notes; asked for notes, the agent loads that skill
+# and follows rules it can't guess: where the file goes, its first line and an owners section (user skills, ADR-069).
+
+[metadata]
+capability = "skills"
+
+[agent]
+timeout_sec = 300
