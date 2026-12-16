@@ -12,6 +12,7 @@ import {
   KeyRound,
   ListChecks,
   LoaderCircle,
+  LayoutGrid,
   Plug,
   Search,
 } from "lucide-react";
@@ -192,6 +193,17 @@ export function SessionSidebar() {
         >
           <CalendarClock className="size-4" strokeWidth={1.5} />
           Schedules
+        </Link>
+        <Link
+          href="/apps"
+          aria-current={pathname === "/apps" ? "page" : undefined}
+          className={cn(
+            "flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+            "aria-[current=page]:bg-accent aria-[current=page]:text-foreground aria-[current=page]:shadow-[inset_2px_0_0_var(--primary)]",
+          )}
+        >
+          <LayoutGrid className="size-4" strokeWidth={1.5} />
+          Apps
         </Link>
         <Link
           href="/mcp"

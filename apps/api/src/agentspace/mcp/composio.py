@@ -3,12 +3,14 @@
 Composio keeps each user's app sign-ins (Gmail, Notion, …) and offers them through one MCP address per *session*.
 This module makes a user's session once, saves its id and address, and returns it as an `HttpServer` that joins the
 user's runs like one from the settings page. Our project key travels in that server's headers, which never leave this
-server (ADR-036 §3). It calls Composio's REST API with httpx: their SDK brings an LLM SDK and a websocket client along
-for these two requests.
+server (ADR-036 §3). It also lists the apps a user can connect, starts a sign-in and disconnects one, for the Apps page
+(ADR-068). It calls Composio's REST API with httpx: their SDK brings an LLM SDK and a websocket client along.
 """
 
 import hashlib
 import logging
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from sqlalchemy.dialects.postgresql import insert
@@ -23,6 +25,8 @@ log = logging.getLogger(__name__)
 
 API_BASE = "https://backend.composio.dev"
 SESSION_PATH = "/api/v3.1/tool_router/session"
+# A connected account is Composio's record of one user's sign-in to one app.
+ACCOUNT_PATH = "/api/v3/connected_accounts/{account_id}"
 # Its id and its name: tools are `mcp__composio__<tool>`, so a user's own server can't take the name.
 SERVER_NAME = "composio"
 # A run waits for this on a user's first chat only; later runs read the saved row.
@@ -35,6 +39,46 @@ UNASKED_TOOLS = frozenset({"COMPOSIO_SEARCH_TOOLS", "COMPOSIO_GET_TOOL_SCHEMAS",
 
 class ComposioError(Exception):
     """Composio didn't give a usable session. The message names the cause, never the key."""
+
+
+@dataclass(frozen=True)
+class App:
+    """One app a user can connect (a Composio "toolkit"), and whether they have."""
+
+    slug: str
+    name: str
+    description: str | None
+    logo: str | None
+    connected: bool
+    no_auth: bool
+    """Works without a sign-in, so there's nothing to connect."""
+
+
+@dataclass(frozen=True)
+class AppsPage:
+    """One page of apps, the cursor of the next (None on the last), and how many match in all."""
+
+    apps: list[App]
+    next_cursor: str | None
+    total: int
+
+
+def parse_app(item: Any) -> App:
+    """An app from one item of Composio's toolkit list. Raises `ComposioError` on an item without a slug or name."""
+    if not isinstance(item, dict) or not isinstance(item.get("slug"), str) or not isinstance(item.get("name"), str):
+        raise ComposioError("Composio's app list had an item without a slug or name")
+    meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+    account = item.get("connected_account")
+    description, logo = meta.get("description"), meta.get("logo")
+    return App(
+        slug=item["slug"],
+        name=item["name"],
+        description=description if isinstance(description, str) else None,
+        # Shown as an <img>: only an https address, never a `javascript:` or `data:` one.
+        logo=logo if isinstance(logo, str) and logo.startswith("https://") else None,
+        connected=isinstance(account, dict) and account.get("status") == "ACTIVE",
+        no_auth=item.get("is_no_auth") is True,
+    )
 
 
 def key_fingerprint(api_key: str) -> str:
@@ -71,15 +115,11 @@ class Composio:
 
         A failure leaves nothing saved, so the next run tries again; the run itself goes on without Composio.
         """
-        async with self.db_factory() as db:
-            row = await db.get(ComposioSessionRow, user_id)
-        if row is None or row.key_fingerprint != self.fingerprint:
-            try:
-                session_id, mcp_url = await self._create_session(user_id)
-            except ComposioError as exc:
-                log.warning("Composio: no session for user %s, the run goes on without it: %s", user_id, exc)
-                return None
-            row = await self._save(user_id, session_id, mcp_url)
+        try:
+            row = await self._session(user_id)
+        except ComposioError as exc:
+            log.warning("Composio: no session for user %s, the run goes on without it: %s", user_id, exc)
+            return None
         return HttpServer(
             id=SERVER_NAME,
             name=SERVER_NAME,
@@ -88,26 +128,112 @@ class Composio:
             unasked_tools=UNASKED_TOOLS,
         )
 
-    async def _create_session(self, user_id: str) -> tuple[str, str]:
-        """A new session for the user at Composio: its id and MCP address. Raises `ComposioError`."""
-        # Composio's own code sandbox is off: the agent already has one (ADR-035).
-        body = {"user_id": user_id, "workbench": {"enable": False}}
+    async def apps(
+        self,
+        user_id: str,
+        *,
+        search: str = "",
+        connected_only: bool = False,
+        cursor: str | None = None,
+        limit: int = 30,
+    ) -> AppsPage:
+        """A page of the apps the user can connect, Composio's most used first. Raises `ComposioError`."""
+        row = await self._session(user_id)
+        params: dict[str, str | int] = {"limit": limit}
+        if search:
+            params["search"] = search
+        if connected_only:
+            params["is_connected"] = "true"
+        if cursor:
+            params["cursor"] = cursor
+        data = await self._request("GET", f"{SESSION_PATH}/{row.session_id}/toolkits", params=params)
+        items, next_cursor, total = data.get("items"), data.get("next_cursor"), data.get("total_items")
+        if not isinstance(items, list):
+            raise ComposioError("Composio's app list had no items")
+        return AppsPage(
+            apps=[parse_app(item) for item in items],
+            next_cursor=next_cursor if isinstance(next_cursor, str) and next_cursor else None,
+            total=total if isinstance(total, int) else len(items),
+        )
+
+    async def connect(self, user_id: str, slug: str) -> str:
+        """The address of Composio's sign-in page for one app, for the user to open. Raises `ComposioError`."""
+        row = await self._session(user_id)
+        data = await self._request("POST", f"{SESSION_PATH}/{row.session_id}/link", json={"toolkit": slug})
+        url = data.get("redirect_url")
+        # The browser is sent there: only an https page, never a `javascript:` address.
+        if not isinstance(url, str) or httpx.URL(url).scheme != "https":
+            raise ComposioError("Composio's answer had no sign-in address")
+        return url
+
+    async def disconnect(self, user_id: str, slug: str) -> bool:
+        """Remove the user's sign-in to one app at Composio; False when there was none. Raises `ComposioError`.
+
+        The account is looked up through the user's own session, so a user can only ever remove their own.
+        """
+        row = await self._session(user_id)
+        data = await self._request("GET", f"{SESSION_PATH}/{row.session_id}/toolkits", params={"toolkits": slug})
+        items = data.get("items")
+        if not isinstance(items, list):
+            raise ComposioError("Composio's app list had no items")
+        accounts = [
+            item["connected_account"]["id"]
+            for item in items
+            if isinstance(item, dict)
+            and item.get("slug") == slug
+            and isinstance(item.get("connected_account"), dict)
+            and isinstance(item["connected_account"].get("id"), str)
+        ]
+        if not accounts:
+            return False
+        # Gone already (another tab removed it) is what was asked for, so a 404 counts as done.
+        await self._request("DELETE", ACCOUNT_PATH.format(account_id=accounts[0]), missing_ok=True)
+        return True
+
+    async def _session(self, user_id: str) -> ComposioSessionRow:
+        """The user's saved session, made and saved on first use (or after a key change). Raises `ComposioError`."""
+        async with self.db_factory() as db:
+            row = await db.get(ComposioSessionRow, user_id)
+        if row is None or row.key_fingerprint != self.fingerprint:
+            session_id, mcp_url = await self._create_session(user_id)
+            row = await self._save(user_id, session_id, mcp_url)
+        return row
+
+    async def _request(self, method: str, path: str, *, missing_ok: bool = False, **kwargs: Any) -> dict[str, Any]:
+        """One call to Composio's API with our key, its JSON answer back. Raises `ComposioError`, never naming the key.
+
+        With `missing_ok`, a 404 answers `{}` instead of raising.
+        """
         try:
             # TS: `async with` closes the client at the end of the block, like `await using`.
             async with httpx.AsyncClient(
                 base_url=self.base_url, transport=self.transport, timeout=REQUEST_TIMEOUT_S
             ) as client:
-                response = await client.post(SESSION_PATH, json=body, headers={"x-api-key": self.api_key})
+                response = await client.request(method, path, headers={"x-api-key": self.api_key}, **kwargs)
         except httpx.HTTPError as exc:
             raise ComposioError(f"couldn't reach Composio ({type(exc).__name__})") from exc
         if response.status_code in (401, 403):
             raise ComposioError(f"Composio refused the project key ({response.status_code}); check COMPOSIO_API_KEY")
+        if missing_ok and response.status_code == 404:
+            return {}
         if response.is_error:
             raise ComposioError(f"Composio answered {response.status_code}: {response.text[:200]}")
         try:
             data = response.json()
+        except ValueError as exc:
+            raise ComposioError("Composio's answer wasn't JSON") from exc
+        if not isinstance(data, dict):
+            raise ComposioError("Composio's answer wasn't a JSON object")
+        return data
+
+    async def _create_session(self, user_id: str) -> tuple[str, str]:
+        """A new session for the user at Composio: its id and MCP address. Raises `ComposioError`."""
+        # Composio's own code sandbox is off: the agent already has one (ADR-035).
+        body = {"user_id": user_id, "workbench": {"enable": False}}
+        data = await self._request("POST", SESSION_PATH, json=body)
+        try:
             session_id, mcp_url = data["session_id"], data["mcp"]["url"]
-        except (ValueError, KeyError, TypeError) as exc:
+        except (KeyError, TypeError) as exc:
             raise ComposioError("Composio's answer had no session id or MCP address") from exc
         if not isinstance(session_id, str) or not isinstance(mcp_url, str):
             raise ComposioError("Composio's answer had no session id or MCP address")

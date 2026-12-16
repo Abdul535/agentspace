@@ -3973,6 +3973,174 @@
         }
       }
     },
+    "/composio/apps": {
+      "get": {
+        "tags": [
+          "composio"
+        ],
+        "summary": "List Apps",
+        "description": "A page of apps, most used first; `search` matches names, `connected` keeps only the caller's connected ones.",
+        "operationId": "list_apps_composio_apps_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Search"
+            }
+          },
+          {
+            "name": "connected",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Connected"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppsPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/composio/apps/{slug}/connect": {
+      "post": {
+        "tags": [
+          "composio"
+        ],
+        "summary": "Connect App",
+        "description": "Start the caller's sign-in to one app: the page opens the returned address in a new tab.",
+        "operationId": "connect_app_composio_apps__slug__connect_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,64}$",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectStart"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/composio/apps/{slug}/connection": {
+      "delete": {
+        "tags": [
+          "composio"
+        ],
+        "summary": "Disconnect App",
+        "description": "Remove the caller's sign-in to one app; 404 when they had none.",
+        "operationId": "disconnect_app_composio_apps__slug__connection_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,64}$",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/sessions/{session_id}/terminal": {
       "post": {
         "tags": [
@@ -4555,6 +4723,59 @@
         "title": "Answer",
         "description": "The user's answer to one approval question."
       },
+      "AppPublic": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "logo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logo"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "no_auth": {
+            "type": "boolean",
+            "title": "No Auth"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "description",
+          "logo",
+          "connected",
+          "no_auth"
+        ],
+        "title": "AppPublic",
+        "description": "One app as the page shows it."
+      },
       "ApprovalMode": {
         "type": "string",
         "enum": [
@@ -4570,6 +4791,54 @@
           "deny",
           "timeout"
         ]
+      },
+      "AppsPublic": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "not_configured"
+            ],
+            "title": "Status"
+          },
+          "mcp_enabled": {
+            "type": "boolean",
+            "title": "Mcp Enabled"
+          },
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/AppPublic"
+            },
+            "type": "array",
+            "title": "Apps"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "mcp_enabled",
+          "apps",
+          "next_cursor",
+          "total"
+        ],
+        "title": "AppsPublic",
+        "description": "A page of apps, and whether the agent can use them at all."
       },
       "AssistantMessage": {
         "properties": {
@@ -4920,6 +5189,20 @@
         ],
         "title": "CompactionSummaryMessage",
         "description": "A summary standing in for the older part of the transcript, so it fits the model's window (ADR-009)."
+      },
+      "ConnectStart": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "ConnectStart",
+        "description": "Composio's sign-in page for one app, for the browser to open."
       },
       "Content": {
         "type": "string",

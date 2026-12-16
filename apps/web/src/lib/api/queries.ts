@@ -29,6 +29,7 @@ export const queryKeys = {
   skills: ["skills"] as const,
   skill: (name: string) => ["skills", name] as const,
   mcpServers: ["mcp-servers"] as const,
+  composioApps: ["composio-apps"] as const,
   providerKeys: ["provider-keys"] as const,
   promptTemplates: ["prompt-templates"] as const,
   memories: ["memories"] as const,
@@ -763,5 +764,45 @@ export function useDraftAgent() {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
+  });
+}
+
+// The Apps page's list (ADR-068): all apps a page at a time, matching `search`, or only the connected ones.
+export function useComposioApps({ search, connected }: { search: string; connected: boolean }) {
+  return useInfiniteQuery({
+    queryKey: [...queryKeys.composioApps, { search, connected }] as const,
+    queryFn: async ({ pageParam }) => {
+      const { data, error } = await api.GET("/composio/apps", {
+        params: { query: { search, connected, ...(pageParam ? { cursor: pageParam } : {}) } },
+      });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor ?? null,
+  });
+}
+
+// Asks for Composio's sign-in page for one app; the caller opens it in a new tab.
+export function useConnectComposioApp() {
+  return useMutation({
+    mutationFn: async (slug: string) => {
+      const { data, error } = await api.POST("/composio/apps/{slug}/connect", { params: { path: { slug } } });
+      if (error) throw new Error(errorMessage(error));
+      return data.url;
+    },
+  });
+}
+
+// Removes the user's sign-in to one app; the agent loses it from its next message.
+export function useDisconnectComposioApp() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (slug: string) => {
+      const { error } = await api.DELETE("/composio/apps/{slug}/connection", { params: { path: { slug } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    // Settled, not success: a 404 means it was already gone, and the list should show that too.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.composioApps }),
   });
 }

@@ -58,12 +58,33 @@ class FakeComposio:
         self.mcp_host = API_BASE
         self.gates: dict[int, asyncio.Event] = {}
         """The Nth create waits on `gates[N]` before answering, so a test decides which run's answer comes first."""
+        self.toolkits: list[dict[str, Any]] = [toolkit("github", "GitHub"), toolkit("gmail", "Gmail")]
+        """The app catalog, most used first."""
+        self.accounts: dict[str, str] = {}
+        """Connected app slug → its account id."""
+        self.requests: list[httpx.Request] = []
+        """Every request after the key check, in order."""
+        self.link_url = "https://connect.composio.dev/link/lk_1"
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
-        """Handle one create, as Composio would."""
-        assert request.method == "POST" and request.url.path == "/api/v3.1/tool_router/session"
+        """Handle one request, as Composio would."""
         if request.headers.get("x-api-key") != KEY:
             return httpx.Response(401, json={"error": "invalid api key"})
+        self.requests.append(request)
+        path = request.url.path
+        if path.startswith("/api/v3.1/tool_router/session/") and path.endswith("/toolkits"):
+            return self.list_toolkits(request)
+        if path.startswith("/api/v3.1/tool_router/session/") and path.endswith("/link"):
+            if self.answer is not None:
+                return self.answer
+            return httpx.Response(201, json={"link_token": "lk_1", "redirect_url": self.link_url})
+        if request.method == "DELETE" and path.startswith("/api/v3/connected_accounts/"):
+            account = path.rsplit("/", 1)[1]
+            if account not in self.accounts.values():
+                return httpx.Response(404, json={"error": {"slug": "ConnectedAccount_ResourceNotFound"}})
+            self.accounts = {slug: id for slug, id in self.accounts.items() if id != account}
+            return httpx.Response(200, json={"success": True})
+        assert request.method == "POST" and path == "/api/v3.1/tool_router/session"
         self.created.append(json.loads(request.content))
         number = len(self.created)
         if number in self.gates:
@@ -73,6 +94,35 @@ class FakeComposio:
         session_id = f"trs_{number}"
         url = f"{self.mcp_host}/tool_router/{session_id}/mcp"
         return httpx.Response(201, json={"session_id": session_id, "mcp": {"type": "http", "url": url}})
+
+    def list_toolkits(self, request: httpx.Request) -> httpx.Response:
+        """One page of the catalog, filtered as Composio's `search`, `toolkits` and `is_connected` do."""
+        if self.answer is not None:
+            return self.answer
+        params = request.url.params
+        items = [
+            item | {"connected_account": self.account(item["slug"])}
+            for item in self.toolkits
+            if params.get("search", "").lower() in item["name"].lower()
+            and params.get("toolkits", item["slug"]) == item["slug"]
+            and (params.get("is_connected") != "true" or item["slug"] in self.accounts)
+        ]
+        start = int(params.get("cursor") or 0)
+        limit = int(params.get("limit") or 20)
+        page = items[start : start + limit]
+        next_cursor = str(start + limit) if start + limit < len(items) else None
+        return httpx.Response(200, json={"items": page, "next_cursor": next_cursor, "total_items": len(items)})
+
+    def account(self, slug: str) -> dict[str, Any] | None:
+        """The connected account Composio shows on an app, or null."""
+        account = self.accounts.get(slug)
+        return {"id": account, "user_id": "u1", "status": "ACTIVE"} if account else None
+
+
+def toolkit(slug: str, name: str, **meta: Any) -> dict[str, Any]:
+    """An app as Composio's toolkit list gives it."""
+    meta = {"logo": f"https://logos.composio.dev/api/{slug}", "description": f"{name} things"} | meta
+    return {"slug": slug, "name": name, "enabled": True, "meta": meta, "is_no_auth": False}
 
 
 @pytest.fixture
@@ -231,7 +281,13 @@ def fake() -> FakeProvider:
 
 
 @pytest.fixture
-def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
+def composio_api() -> FakeComposio:
+    """Composio's API as the app under test sees it."""
+    return FakeComposio()
+
+
+@pytest.fixture
+def client(tmp_path: Path, fake: FakeProvider, composio_api: FakeComposio) -> Iterator[TestClient]:
     """The API with MCP on and Composio configured, Composio's API and MCP host both faked."""
     settings = Settings(
         _env_file=None,
@@ -245,7 +301,7 @@ def client(tmp_path: Path, fake: FakeProvider) -> Iterator[TestClient]:
     use_fakes(app, provider=fake)
     with TestClient(app, headers={"X-MCP-Admin-Token": ADMIN_TOKEN}) as client:
         services = app.state.services
-        services.composio.transport = httpx.MockTransport(FakeComposio())
+        services.composio.transport = httpx.MockTransport(composio_api)
         services.mcp.make_http_transport = lambda: composio_network(ComposioMcp())
         yield client
 
@@ -285,3 +341,91 @@ def test_a_user_server_cant_take_the_composio_name(client: TestClient) -> None:
         body = {"name": name, "url": "https://mcp.example.com/mcp", "headers": {}}
         answer = client.post("/mcp-servers", json=body)
         assert answer.status_code == 409 and "reserved" in answer.json()["detail"]
+
+
+# The Apps page (ADR-068).
+
+
+def test_the_apps_page_lists_apps_with_the_callers_connections(client: TestClient, composio_api: FakeComposio) -> None:
+    composio_api.toolkits.append(toolkit("evil", "Evil", logo="javascript:alert(1)"))
+    composio_api.accounts["github"] = "ca_gh"
+    answer = client.get("/composio/apps").json()
+    assert answer["status"] == "ready" and answer["mcp_enabled"] and answer["total"] == 3
+    assert [(app["slug"], app["connected"]) for app in answer["apps"]] == [
+        ("github", True),
+        ("gmail", False),
+        ("evil", False),
+    ]
+    assert answer["apps"][0]["logo"] == "https://logos.composio.dev/api/github"
+    assert answer["apps"][2]["logo"] is None  # only https images reach the page
+    # Through the caller's own session, made on first use.
+    assert composio_api.requests[-1].url.path == "/api/v3.1/tool_router/session/trs_1/toolkits"
+
+
+def test_the_apps_page_searches_pages_and_filters_to_connected(client: TestClient, composio_api: FakeComposio) -> None:
+    composio_api.toolkits += [toolkit(f"app{n}", f"App {n}") for n in range(40)]
+    composio_api.accounts["gmail"] = "ca_gm"
+    first = client.get("/composio/apps").json()
+    assert len(first["apps"]) == 30 and first["next_cursor"] == "30" and first["total"] == 42
+    second = client.get("/composio/apps", params={"cursor": first["next_cursor"]}).json()
+    assert len(second["apps"]) == 12 and second["next_cursor"] is None
+    assert [app["slug"] for app in client.get("/composio/apps", params={"search": " Gmai "}).json()["apps"]] == [
+        "gmail"
+    ]
+    connected = client.get("/composio/apps", params={"connected": True}).json()
+    assert [app["slug"] for app in connected["apps"]] == ["gmail"]
+
+
+def test_connect_returns_composios_sign_in_page_and_refuses_a_non_https_one(
+    client: TestClient, composio_api: FakeComposio
+) -> None:
+    answer = client.post("/composio/apps/notion/connect")
+    assert answer.status_code == 200 and answer.json() == {"url": "https://connect.composio.dev/link/lk_1"}
+    assert json.loads(composio_api.requests[-1].content) == {"toolkit": "notion"}
+    composio_api.link_url = "javascript:alert(1)"
+    assert client.post("/composio/apps/notion/connect").status_code == 502
+
+
+def test_disconnect_removes_the_callers_sign_in_and_404s_without_one(
+    client: TestClient, composio_api: FakeComposio
+) -> None:
+    composio_api.accounts["github"] = "ca_gh"
+    assert client.delete("/composio/apps/github/connection").status_code == 204
+    assert composio_api.accounts == {}
+    assert composio_api.requests[-1].method == "DELETE" and composio_api.requests[-1].url.path.endswith("/ca_gh")
+    answer = client.delete("/composio/apps/github/connection")
+    assert answer.status_code == 404 and "aren't connected" in answer.json()["detail"]
+
+
+def test_disconnecting_an_account_another_tab_already_removed_counts_as_done(
+    client: TestClient, composio_api: FakeComposio
+) -> None:
+    # Listed as connected, but gone by the time we delete it.
+    composio_api.toolkits[0] |= {"slug": "github"}
+    composio_api.account = lambda slug: {"id": "ca_gone", "status": "ACTIVE"} if slug == "github" else None  # type: ignore[method-assign]
+    assert client.delete("/composio/apps/github/connection").status_code == 204
+
+
+def test_an_app_name_that_isnt_a_slug_is_refused_before_composio(
+    client: TestClient, composio_api: FakeComposio
+) -> None:
+    for slug in ("GitHub", "a%2Fb", "x" * 65):
+        assert client.post(f"/composio/apps/{slug}/connect").status_code in (404, 422)
+    assert composio_api.requests == []
+
+
+def test_composio_failing_is_a_502_that_never_names_the_key(client: TestClient, composio_api: FakeComposio) -> None:
+    client.get("/composio/apps")  # makes the session
+    composio_api.answer = httpx.Response(500, text="boom")
+    for answer in (client.get("/composio/apps"), client.post("/composio/apps/notion/connect")):
+        assert answer.status_code == 502 and "500" in answer.json()["detail"] and KEY not in answer.text
+
+
+def test_without_a_key_the_page_says_composio_isnt_set_up(tmp_path: Path) -> None:
+    app = create_app(Settings(_env_file=None, data_dir=tmp_path))
+    with TestClient(app) as client:
+        answer = client.get("/composio/apps").json()
+        assert answer["status"] == "not_configured" and answer["apps"] == []
+        refused = client.post("/composio/apps/github/connect")
+        assert refused.status_code == 503 and "COMPOSIO_API_KEY" in refused.json()["detail"]
+        assert client.delete("/composio/apps/github/connection").status_code == 503
