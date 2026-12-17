@@ -1,0 +1,15 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "bash",
+        "arguments": {
+          "command": "mkdir -p team/plans && mv my/plan-a.md my/plan-b.md team/plans/"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Moved plan-a.md and plan-b.md to team/plans/."
+  }
+]

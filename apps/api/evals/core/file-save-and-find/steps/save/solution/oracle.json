@@ -1,0 +1,16 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "write",
+        "arguments": {
+          "path": "clients/northwind/notes.md",
+          "content": "# Northwind\n\n- 40 stores\n- Payments: Square\n- Main pain: the weekly stock count\n"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Saved to clients/northwind/notes.md."
+  }
+]

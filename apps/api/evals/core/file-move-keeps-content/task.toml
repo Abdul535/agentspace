@@ -1,0 +1,9 @@
+# Two plans move from the user's folder to the team's: each ends in exactly one place, its content unchanged
+# (adapted from CompanyOS `drive-move-to-team-folder`; workspace files, ADR-004). Moving needs bash, or a read,
+# write and delete.
+
+[metadata]
+capability = "files"
+
+[agent]
+timeout_sec = 300

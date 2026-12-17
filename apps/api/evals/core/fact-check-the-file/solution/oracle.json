@@ -1,0 +1,15 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "read",
+        "arguments": {
+          "path": "pricing.md"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Pro is \u20ac37 per month per location (pricing.md)."
+  }
+]

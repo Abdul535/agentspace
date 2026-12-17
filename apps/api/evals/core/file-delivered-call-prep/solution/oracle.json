@@ -1,0 +1,26 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "write",
+        "arguments": {
+          "path": "northwind-call-prep.md",
+          "content": "# Northwind call prep\n\n## What we know\n\n- 40 stores\n- Payments through Square\n- Main pain: the weekly stock count\n\n## Questions\n\n1. How long does a stock count take per store today?\n2. Which Square reports do they use?\n3. Who signs off on a new tool?\n"
+        }
+      }
+    ]
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "show_file",
+        "arguments": {
+          "path": "northwind-call-prep.md"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Here's your prep doc for the Northwind call."
+  }
+]

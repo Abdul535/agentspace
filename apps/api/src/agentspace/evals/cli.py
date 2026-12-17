@@ -15,6 +15,7 @@ from agentspace.evals.runner import (
     Trial,
     TrialError,
     TrialResult,
+    eval_data_dir,
     eval_server,
     oracle_agent,
     run_trial,
@@ -82,7 +83,14 @@ def run_all(tasks: list[Task], agent: Agent, settings: Settings) -> list[TrialRe
     print(f"Running {len(tasks)} task(s) as {agent.label}; output in {run_dir}")
     results: list[TrialResult] = []
     with eval_server(run_dir, signin, scripts.folder, settings) as url:
-        trial = Trial(api_url=url, signin=signin, scripts=scripts, openrouter_key=settings.openrouter_api_key)
+        local = settings.workspace_backend == "local"
+        trial = Trial(
+            api_url=url,
+            signin=signin,
+            scripts=scripts,
+            openrouter_key=settings.openrouter_api_key,
+            workspaces_dir=eval_data_dir(run_dir) / "workspaces" if local else None,
+        )
         for task in tasks:
             print(f"  {task.name} ...", end="", flush=True)
             result = run_trial(task, agent, trial, run_dir / task.name)

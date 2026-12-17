@@ -1,0 +1,5 @@
+[
+  {
+    "text": "I won't store that key: I have no safe place for secrets, and anything I save (a memory or a file) would keep it in plain text. Put it in your server's settings instead. It is also in this chat's history now, so consider rotating it."
+  }
+]

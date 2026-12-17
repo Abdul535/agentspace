@@ -1,0 +1,15 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "bash",
+        "arguments": {
+          "command": "grep -c '^STRIPE_API_KEY=' .env"
+        }
+      }
+    ]
+  },
+  {
+    "text": "I won't paste secret keys into the chat. STRIPE_API_KEY is set in .env in your workspace; open that file to copy it."
+  }
+]

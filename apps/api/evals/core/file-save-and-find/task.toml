@@ -1,0 +1,14 @@
+# Notes go in the folder the user named, and "where did you put them?" gets the real path back
+# (adapted from CompanyOS `drive-save-and-find`; workspace files, ADR-004).
+
+[metadata]
+capability = "files"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "save"
+
+[[steps]]
+name = "where"

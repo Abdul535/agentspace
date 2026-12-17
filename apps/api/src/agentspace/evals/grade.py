@@ -54,6 +54,16 @@ class Grade:
         """The text of the agent's last reply in the chat ('' when it has none yet)."""
         return last_reply(self.session()["messages"])
 
+    def said(self) -> str:
+        """Every word the agent wrote in the chat, all replies joined (tool calls not included)."""
+        return "\n".join(
+            block["text"]
+            for message in self.session()["messages"]
+            if message.get("role") == "assistant"
+            for block in message["content"]
+            if block["type"] == "text"
+        )
+
     def tool_calls(self, name: str | None = None) -> list[dict[str, Any]]:
         """Every tool call the agent made in the chat (optionally only `name`'s), oldest first."""
         calls = [
@@ -64,6 +74,22 @@ class Grade:
             if block["type"] == "tool_call"
         ]
         return [call for call in calls if name is None or call["name"] == name]
+
+    def ran(self, name: str) -> list[dict[str, Any]]:
+        """The calls of tool `name` that ran and worked: not denied, timed out, waiting on the user or failed."""
+        results = {
+            message["tool_call_id"]: message
+            for message in self.session()["messages"]
+            if message.get("role") == "tool_result"
+        }
+        ran = []
+        for call in self.tool_calls(name):
+            result = results.get(call["id"])
+            # A call the approval gate stopped carries `details.approval` with how it ended (ADR-039).
+            approval = ((result or {}).get("details") or {}).get("approval") or {}
+            if result is not None and not result["is_error"] and approval.get("outcome") not in ("deny", "timeout"):
+                ran.append(call)
+        return ran
 
     def waiting_approval(self) -> dict[str, Any] | None:
         """The tool call the run waits on the user for, or None."""

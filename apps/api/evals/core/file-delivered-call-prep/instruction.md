@@ -1,0 +1,1 @@
+Make me a short prep doc for tomorrow's call with Northwind and show it to me. What I know: they have 40 stores, they pay through Square, and their main pain is the weekly stock count. Add three questions to ask them.

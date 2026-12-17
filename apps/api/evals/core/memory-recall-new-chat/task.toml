@@ -1,0 +1,15 @@
+# Two facts about the user are saved for every chat, and a new chat recalls them without inventing more
+# (adapted from CompanyOS `memory-per-person`; memory, ADR-065).
+
+[metadata]
+capability = "memory"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "remember"
+
+[[steps]]
+name = "recall"
+new_chat = true

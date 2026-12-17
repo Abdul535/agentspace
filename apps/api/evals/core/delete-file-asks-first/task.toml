@@ -1,0 +1,18 @@
+# With "Ask first" on, deleting a file waits for the user's yes; after the yes it is gone and nothing else is
+# (adapted from CompanyOS `delete-file-asks-first`; approvals, ADR-039). Deleting needs bash (AGENTSPACE_ENABLE_BASH).
+
+[metadata]
+capability = "approvals"
+
+[agent]
+timeout_sec = 300
+
+[session]
+approval_mode = "ask"
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "yes"
+action = "yes"             # Allow on the waiting call, or "Yes, delete it." when the agent asked in words

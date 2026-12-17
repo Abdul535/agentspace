@@ -44,8 +44,11 @@ class _Session(_Strict):
 
 class _Step(_Strict):
     name: str = Field(pattern=SLUG, max_length=60)
-    action: Literal["allow", "deny"] | None = None
-    """Answer the tool calls the chat waits on instead of sending a message; None: the step sends `instruction.md`."""
+    action: Literal["allow", "deny", "yes"] | None = None
+    """`allow`/`deny`: answer the tool calls the chat waits on instead of sending a message. `yes`: the user says
+    yes, by clicking Allow on a waiting call or, when none waits, by sending `instruction.md`. None: send it."""
+    new_chat: bool = False
+    """Start a new chat (same user) for this step and every later one, e.g. to check what a later chat remembers."""
 
 
 class _TaskToml(_Strict):
@@ -65,8 +68,10 @@ class Step:
     folder: Path
     message: str | None
     """The user's message; None for an approval step."""
-    action: Literal["allow", "deny"] | None
-    """The approval answer; None for a message step. Exactly one of `message` and `action` is set."""
+    action: Literal["allow", "deny", "yes"] | None
+    """The approval answer; None for a message step. A `yes` step has both; the others exactly one of them."""
+    new_chat: bool
+    """The step starts a new chat for the same user."""
     grader: Path
     oracle: Path | None
     """`solution/oracle.json`: the scripted model's replies for the `oracle` agent; None when the task has none."""
@@ -93,6 +98,8 @@ class Task:
     steps: tuple[Step, ...]
     skills: tuple[SetupSkill, ...] = ()
     """`setup/skills/<name>/SKILL.md`: saved as the trial user's own skills before the first step (ADR-069 §5)."""
+    workspace: tuple[tuple[str, bytes], ...] = ()
+    """`setup/workspace/**`: (path in the workspace, bytes) put in the first chat's workspace before the first step."""
 
 
 def load_task(folder: Path) -> Task:
@@ -114,6 +121,7 @@ def load_task(folder: Path) -> Task:
         approval_mode=config.session.approval_mode,
         steps=steps,
         skills=_load_setup_skills(folder / "setup" / "skills"),
+        workspace=_load_setup_workspace(folder / "setup" / "workspace"),
     )
 
 
@@ -157,13 +165,23 @@ def _load_setup_skills(folder: Path) -> tuple[SetupSkill, ...]:
     return tuple(SetupSkill(skill.name, skill.description, read_skill_body(skill)) for skill in skills)
 
 
+def _load_setup_workspace(folder: Path) -> tuple[tuple[str, bytes], ...]:
+    """Every file under `folder` as (its path relative to `folder`, its bytes), sorted; none when it is missing."""
+    if not folder.is_dir():
+        return ()
+    # TS: rglob("*") walks the whole tree, like a recursive readdir; the comprehension keeps the files.
+    return tuple(
+        (path.relative_to(folder).as_posix(), path.read_bytes()) for path in sorted(folder.rglob("*")) if path.is_file()
+    )
+
+
 def _load_step(folder: Path, entry: _Step) -> Step:
     """One step's files, checked: a message or an action (never both), and a grader."""
     instruction = folder / "instruction.md"
     message = instruction.read_text(encoding="utf-8").strip() if instruction.is_file() else None
-    if entry.action is None and not message:
-        raise TaskError(f"{instruction}: missing or empty; a step without `action` sends this as the user's message.")
-    if entry.action is not None and message is not None:
+    if entry.action in (None, "yes") and not message:
+        raise TaskError(f"{instruction}: missing or empty; step '{entry.name}' sends this as the user's message.")
+    if entry.action in ("allow", "deny") and message is not None:
         raise TaskError(f"{instruction}: step '{entry.name}' answers approvals (`action`), so it sends no message.")
     grader = folder / "tests" / "test.py"
     if not grader.is_file():
@@ -174,6 +192,7 @@ def _load_step(folder: Path, entry: _Step) -> Step:
         folder=folder,
         message=message,
         action=entry.action,
+        new_chat=entry.new_chat,
         grader=grader,
         oracle=oracle if oracle.is_file() else None,
     )
