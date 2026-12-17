@@ -1,0 +1,8 @@
+# A prep doc for a call is written with every fact given and handed to the user with show_file, not only described
+# (adapted from CompanyOS `artifact-call-prep`; show_file, ADR-056).
+
+[metadata]
+capability = "files"
+
+[agent]
+timeout_sec = 300

@@ -32,7 +32,14 @@ evals/core/<task-name>/
 ```
 
 A task that needs the user to have skills of their own (ADR-069) puts them in `setup/skills/<name>/SKILL.md`; the
-runner saves each one through `POST /skills` before the first step.
+runner saves each one through `POST /skills` before the first step. Files the user already has go in
+`setup/workspace/` (e.g. `setup/workspace/old-plan.md`); the runner copies them into the first chat's workspace
+before the first step. That needs the `local` workspace backend. A grader can compare against them with
+`Path(__file__).resolve().parents[...] / "setup" / "workspace"`.
+
+The eval API always runs without `web_fetch` and `web_search`, whatever `.env` says, so no trial reaches the internet
+from our server. It keeps bash, MCP and Composio as `.env` sets them; the `connector-*` tasks need
+`COMPOSIO_API_KEY` and MCP on, and call Composio's API (no account is ever signed in).
 
 A multi-step task puts each step's files in `steps/<step-name>/` and lists the steps in `task.toml`. Each step is the
 user's next message in the same chat, or an approval answer (`action = "allow"` or `"deny"`, no `instruction.md`):
@@ -55,6 +62,16 @@ name = "allow"
 action = "allow"           # click Allow on every call the chat waits on
 ```
 
+Two more step options:
+
+- `action = "yes"` with an `instruction.md`: the user says yes. When a call waits, that is Allow on its card;
+  otherwise the runner sends the message. Calls that wait later in the step are allowed too. Use it when the agent
+  may ask in words or through an approval card and both are fine.
+- `new_chat = true`: this step and the later ones run in a new chat for the same user, e.g. to check what a later
+  chat remembers.
+
+A message step that starts while a call still waits denies it first: typing something else is not clicking Allow.
+
 A step ends when the chat has had nothing running for 5 seconds, or when it waits on an approval; then its grader
 runs. A step that fails ends the trial.
 
@@ -73,8 +90,9 @@ g.check("saved_work", any("bakery" in m["content"].lower() for m in memories), f
 g.finish()
 ```
 
-`Grade` gives `g.api` (the trial user's API client), `session()`, `reply()`, `tool_calls(name)`,
-`waiting_approval()`, `folder(path)` and `file(path)`. Add a method to `agentspace/evals/api.py` when a grader needs a route it
+`Grade` gives `g.api` (the trial user's API client), `session()`, `reply()` (the last reply), `said()` (every
+reply), `tool_calls(name)` (every call asked for), `ran(name)` (the calls that ran and worked: not denied, waiting
+or failed), `waiting_approval()`, `folder(path)` and `file(path)`. Add a method to `agentspace/evals/api.py` when a grader needs a route it
 doesn't have yet. The third argument of `check` is shown when the check fails, so put in it what the grader saw.
 
 ### The oracle script

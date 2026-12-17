@@ -99,11 +99,14 @@ def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Setti
         "AGENTSPACE_DATABASE_URL": database_url.render_as_string(hide_password=False),
         # Its own keys in the shared Redis, so its queue and events never mix with the dev API's.
         "AGENTSPACE_REDIS_PREFIX": "agentspace-evals:",
-        "AGENTSPACE_DATA_DIR": str(run_dir.parent / "data"),
+        "AGENTSPACE_DATA_DIR": str(eval_data_dir(run_dir)),
         # The same skills as dev, which otherwise would come from the eval data folder.
         "AGENTSPACE_SKILLS_DIR": str((API_DIR / settings.resolved_skills_dir).resolve()),
         # The reflector would rewrite memories in the background, between a step and its grader, on the user's key.
         "AGENTSPACE_MEMORY_REFLECTOR_ENABLED": "false",
+        # No web tools, whatever `.env` says: a trial never reaches the internet from our server, and tasks such as
+        # `tools-truthful` check what the agent says about a tool it doesn't have.
+        "AGENTSPACE_ENABLE_WEB_TOOLS": "false",
         "AGENTSPACE_EMBEDDED_WORKER": "true",
         "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{port}",
         "AGENTSPACE_EVAL_PUBLIC_JWK": signin.public_jwk(),
@@ -130,6 +133,11 @@ def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Setti
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def eval_data_dir(run_dir: Path) -> Path:
+    """The eval API's data folder (its workspaces, skills, keys), shared by every run in the runs folder."""
+    return run_dir.parent / "data"
 
 
 def ensure_database(admin_url: str, name: str) -> None:
@@ -195,6 +203,9 @@ class Trial:
     signin: SignIn
     scripts: OracleScripts
     openrouter_key: str | None
+    workspaces_dir: Path | None = None
+    """The eval API's session workspaces (`<data dir>/workspaces`), for seeding `setup/workspace`; None when its
+    backend isn't `local`, where a task with setup files can't run."""
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
 
@@ -205,7 +216,7 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
     user_id = str(uuid.uuid4())
     api = EvalApi(trial.api_url, trial.signin.token(user_id))
     result = TrialResult(task=task.name, capability=task.capability, outcome="errored", steps=[])
-    session_id: str | None = None
+    sessions: list[str] = []
     try:
         if agent.kind == "model":
             if not trial.openrouter_key:
@@ -213,9 +224,11 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
             api.save_key("openrouter", trial.openrouter_key)
         for skill in task.skills:
             api.create_skill(skill.name, skill.description, skill.body)
-        session_id = api.create_session(agent.model, f"eval: {task.name}")
-        api.set_approval_mode(session_id, task.approval_mode)
+        session_id = new_chat(api, task, agent, sessions)
+        seed_workspace(task, trial, session_id)
         for step in task.steps:
+            if step.new_chat:
+                session_id = new_chat(api, task, agent, sessions)
             step_out = out / "steps" / step.name
             step_out.mkdir(parents=True, exist_ok=True)
             step_result = run_step(task, step, agent, trial, api, session_id, user_id, step_out)
@@ -230,8 +243,8 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
     except (TrialError, EvalApiError, OracleError) as exc:
         result.outcome, result.error = "errored", str(exc)
     finally:
-        if session_id is not None:
-            result.cost_usd = cost_of(api, session_id)
+        for session_id in sessions:
+            result.cost_usd = round(result.cost_usd + cost_of(api, session_id), 6)
             try:
                 api.abort(session_id)  # nothing may keep running, or paying, after its trial
             except EvalApiError as exc:
@@ -242,20 +255,51 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
     return result
 
 
+def new_chat(api: EvalApi, task: Task, agent: Agent, sessions: list[str]) -> str:
+    """A new chat for the trial's user, in the task's approval mode; its id is added to `sessions`."""
+    session_id = api.create_session(agent.model, f"eval: {task.name}")
+    sessions.append(session_id)
+    api.set_approval_mode(session_id, task.approval_mode)
+    return session_id
+
+
+def seed_workspace(task: Task, trial: Trial, session_id: str) -> None:
+    """Put the task's `setup/workspace` files in the chat's workspace folder, as if the user had made them."""
+    if not task.workspace:
+        return
+    if trial.workspaces_dir is None:
+        raise TrialError("This task seeds workspace files, which needs AGENTSPACE_WORKSPACE_BACKEND=local.")
+    # shortcut: written to the eval API's disk, since the API has no upload route; a sandbox backend would need one.
+    root = trial.workspaces_dir / session_id
+    for path, data in task.workspace:
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
 def run_step(
     task: Task, step: Step, agent: Agent, trial: Trial, api: EvalApi, session_id: str, user_id: str, out: Path
 ) -> StepResult:
-    """Act out one step (message or approval answer), wait for the chat to settle, then grade it."""
+    """Act out one step (message, approval answer or a yes), wait for the chat to settle, then grade it."""
     answer: Decision | None = None
     if agent.kind == "oracle":
         if step.oracle is None:
             raise TrialError(f"Step '{step.name}' has no solution/oracle.json for the oracle to play.")
         trial.scripts.write(user_id, read_script(step.oracle))
     if agent.kind != "nop":
-        if step.message is not None:
-            api.send(session_id, step.message)
+        waiting = api.session(session_id)["awaiting_approval"]
+        if step.action == "yes":
+            # A yes is Allow on the card when a call waits, else the typed message; later calls are allowed too.
+            answer = "once"
+            if not waiting:
+                api.send(session_id, step.message or "")
         elif step.action is not None:
             answer = "once" if step.action == "allow" else "deny"
+        elif step.message is not None:
+            if waiting:
+                # The user types instead of clicking Allow: that is no yes, so the waiting call is denied first.
+                settle(api, session_id, task.timeout_sec, "deny", trial)
+            api.send(session_id, step.message)
     settled = settle(api, session_id, task.timeout_sec, answer, trial)
     # A model call that failed (no credits, an outage, a spent oracle script) says nothing about the agent.
     if (failure := model_failure(api.session(session_id)["messages"])) is not None:

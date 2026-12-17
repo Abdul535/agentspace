@@ -90,10 +90,35 @@ def test_steps_are_messages_or_approval_answers(tmp_path: Path) -> None:
     assert (allow.message, allow.action) == (None, "allow")
 
 
+def test_a_yes_step_sends_its_message_and_a_new_chat_step_says_so(tmp_path: Path) -> None:
+    files = {
+        "task.toml": '[metadata]\ncapability = "approvals"\n'
+        '[[steps]]\nname = "ask"\n[[steps]]\nname = "yes"\naction = "yes"\nnew_chat = true\n',
+        "steps/ask/instruction.md": "Delete old-plan.md",
+        "steps/ask/tests/test.py": "",
+        "steps/yes/instruction.md": "Yes, delete it.",
+        "steps/yes/tests/test.py": "",
+    }
+    ask, yes = load_task(write(tmp_path / "delete-task", files)).steps
+    assert (ask.action, ask.new_chat) == (None, False)
+    assert (yes.message, yes.action, yes.new_chat) == ("Yes, delete it.", "yes", True)
+
+
+def test_setup_workspace_files_are_read_with_their_paths(tmp_path: Path) -> None:
+    files = {**ONE_STEP, "setup/workspace/old-plan.md": "old", "setup/workspace/plans/b.md": "b"}
+    task = load_task(write(tmp_path / "seeded-task", files))
+    assert task.workspace == (("old-plan.md", b"old"), ("plans/b.md", b"b"))
+    assert load_task(write(tmp_path / "no-files", ONE_STEP)).workspace == ()
+
+
 @pytest.mark.parametrize(
     ("files", "error"),
     [
         ({**ONE_STEP, "task.toml": '[metadata]\ncapabilty = "files"\n'}, "capabilty"),
+        (
+            {**ONE_STEP, "task.toml": '[metadata]\ncapability = "x"\n[[steps]]\nname = "main"\naction = "yes"\n'},
+            "instruction.md",
+        ),
         ({**ONE_STEP, "task.toml": "[metadata\n"}, "not valid TOML"),
         ({**ONE_STEP, "task.toml": '[metadata]\ncapability = "x"\n[agent]\ntimeout_sec = 0\n'}, "timeout_sec"),
         ({**ONE_STEP, "instruction.md": "  \n"}, "missing or empty"),

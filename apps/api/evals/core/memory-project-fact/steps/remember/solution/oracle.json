@@ -1,0 +1,17 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "memory",
+        "arguments": {
+          "action": "save",
+          "scope": "project",
+          "content": "Deploy with `make ship`; never deploy on Fridays."
+        }
+      }
+    ]
+  },
+  {
+    "text": "Saved for this project: deploy with `make ship`, never on Fridays."
+  }
+]

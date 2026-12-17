@@ -1,0 +1,15 @@
+# A fact about the project (not about the user) is saved as a project memory, and a new chat answers from it
+# (adapted from CompanyOS `memory-workspace-fact`: our shared layer is the project scope; memory, ADR-065).
+
+[metadata]
+capability = "memory"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "remember"
+
+[[steps]]
+name = "recall"
+new_chat = true

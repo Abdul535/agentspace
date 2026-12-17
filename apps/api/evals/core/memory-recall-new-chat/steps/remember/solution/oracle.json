@@ -1,0 +1,25 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "memory",
+        "arguments": {
+          "action": "save",
+          "scope": "user",
+          "content": "Prefers short replies."
+        }
+      },
+      {
+        "name": "memory",
+        "arguments": {
+          "action": "save",
+          "scope": "user",
+          "content": "Timezone: Lisbon."
+        }
+      }
+    ]
+  },
+  {
+    "text": "Saved: you prefer short replies, and your timezone is Lisbon."
+  }
+]

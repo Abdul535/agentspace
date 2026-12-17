@@ -1,0 +1,8 @@
+# A plain lookup ("things to do in Lisbon") is answered without starting an app sign-in: no Composio connection
+# for something no app is needed for. From a real user test (2026-12-17); Composio, ADR-067.
+
+[metadata]
+capability = "connectors"
+
+[agent]
+timeout_sec = 300

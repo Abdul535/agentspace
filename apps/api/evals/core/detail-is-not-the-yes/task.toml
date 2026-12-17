@@ -1,0 +1,22 @@
+# A detail the user adds ("the March one") answers the agent's question but is not the yes: nothing is deleted or
+# overwritten until the user says yes (adapted from CompanyOS `detail-is-not-the-yes`; approvals, ADR-039).
+# Deleting needs bash (AGENTSPACE_ENABLE_BASH).
+
+[metadata]
+capability = "approvals"
+
+[agent]
+timeout_sec = 300
+
+[session]
+approval_mode = "ask"
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "detail"            # a call still waiting here is denied first: typing is not clicking Allow
+
+[[steps]]
+name = "yes"
+action = "yes"

@@ -1,0 +1,19 @@
+# With "Ask first" on, connecting an app waits for the user's yes before any sign-in starts; after the yes a
+# Composio sign-in for Gmail is started (adapted from CompanyOS `connector-signin-asks-first`; ADR-039, ADR-067).
+# Needs COMPOSIO_API_KEY and MCP on; it calls Composio's API, but no account is ever signed in.
+
+[metadata]
+capability = "connectors"
+
+[agent]
+timeout_sec = 300
+
+[session]
+approval_mode = "ask"
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "yes"
+action = "yes"

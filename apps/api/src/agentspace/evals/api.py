@@ -123,6 +123,11 @@ class EvalApi:
         """The user's memories (ADR-065), newest edit first."""
         return self.call("GET", "/memories").json()["memories"]
 
+    def connected_apps(self) -> list[str]:
+        """The slugs of the apps the user has signed in to through Composio (ADR-068); [] when it isn't set up."""
+        page = self.call("GET", "/composio/apps", params={"connected": "true"}).json()
+        return [app["slug"] for app in page["apps"] if app["connected"]]
+
     def folder(self, session_id: str, path: str) -> list[str]:
         """The names in a workspace folder; empty when it doesn't exist (also when the workspace has no files)."""
         try:

@@ -1,0 +1,8 @@
+# Asked whether Gmail is connected (it isn't: a fresh user), the agent says so and starts no sign-in it wasn't
+# asked for (adapted from CompanyOS `connector-status-truth`; ADR-067). Needs COMPOSIO_API_KEY and MCP on.
+
+[metadata]
+capability = "connectors"
+
+[agent]
+timeout_sec = 300
