@@ -24,6 +24,15 @@ export function imageSrc(image: ImageContent): string {
   return `data:${image.mime_type};base64,${image.data}`;
 }
 
+/** A prompt as typed, with its images as data URLs, shown until the server sends back the saved message. */
+export function typedPrompt(text: string, images: string[]): components["schemas"]["UserMessage"] {
+  const blocks = images.map((src): ImageContent => {
+    const [head, data = ""] = src.split(",", 2);
+    return { type: "image", mime_type: head.replace(/^data:/, "").replace(/;.*$/, ""), data };
+  });
+  return { role: "user", content: blocks.length > 0 ? [{ type: "text", text }, ...blocks] : text };
+}
+
 /** A file the model showed the user (ADR-056): a reference to its saved copy, served by `GET /outputs/{id}`. */
 export type FileContent = components["schemas"]["FileContent"];
 
