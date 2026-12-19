@@ -6875,12 +6875,12 @@
             "type": "string",
             "title": "Default Model"
           },
-          "favorites": {
+          "offered": {
             "items": {
               "type": "string"
             },
             "type": "array",
-            "title": "Favorites"
+            "title": "Offered"
           },
           "models": {
             "items": {
@@ -6893,11 +6893,11 @@
         "type": "object",
         "required": [
           "default_model",
-          "favorites",
+          "offered",
           "models"
         ],
         "title": "ModelCatalog",
-        "description": "Every model a session can switch to, plus which ones to pin."
+        "description": "Every model we know the facts of, and which of them the pickers offer."
       },
       "ModelInfo": {
         "properties": {
@@ -6977,6 +6977,11 @@
             "type": "boolean",
             "title": "Image Input",
             "default": false
+          },
+          "created": {
+            "type": "integer",
+            "title": "Created",
+            "default": 0
           }
         },
         "type": "object",

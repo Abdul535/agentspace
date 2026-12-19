@@ -4,15 +4,8 @@ import { ChevronsUpDown, CircleAlert, Loader2, RotateCw, Sparkles } from "lucide
 import Link from "next/link";
 import { type FormEvent, useId, useState } from "react";
 
+import { ModelList, modelName } from "@/components/chat/model-list";
 import { Button } from "@/components/ui/button";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -347,42 +340,23 @@ function ModelField({ id, value, onChange }: { id: string; value: string; onChan
       />
     );
   }
-  const models = catalog.data?.models ?? [];
+  const info = catalog.data?.models.find((m) => m.id === value);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button id={id} type="button" variant="outline" className="justify-between font-mono font-normal">
-          <span className="truncate">{value || "Pick a model"}</span>
+        <Button id={id} type="button" variant="outline" className="justify-between font-normal">
+          <span className="truncate">{info ? modelName(info) : value || "Pick a model"}</span>
           <ChevronsUpDown />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-96 p-0">
-        <Command defaultValue={value}>
-          <CommandInput placeholder="Search models…" />
-          <CommandList>
-            {catalog.isPending && <p className="py-6 text-center text-sm text-muted-foreground">Loading models…</p>}
-            {catalog.isSuccess && <CommandEmpty>No model matches.</CommandEmpty>}
-            <CommandGroup>
-              {models.map((m) => (
-                <CommandItem
-                  key={m.id}
-                  value={m.id}
-                  keywords={[m.name]}
-                  data-checked={m.id === value}
-                  onSelect={(picked) => {
-                    onChange(picked);
-                    setOpen(false);
-                  }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate">{m.name}</p>
-                    <p className="truncate font-mono text-xs text-muted-foreground">{m.id}</p>
-                  </div>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </CommandList>
-        </Command>
+      <PopoverContent align="start" className="w-72 p-0">
+        <ModelList
+          value={value}
+          onSelect={(picked) => {
+            onChange(picked);
+            setOpen(false);
+          }}
+        />
       </PopoverContent>
     </Popover>
   );

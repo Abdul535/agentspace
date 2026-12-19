@@ -9,6 +9,8 @@ from agentspace.ai.provider import Price
 
 CACHE_SECONDS = 3600  # 1 hour
 FETCH_TIMEOUT = httpx.Timeout(15)
+OFFERED_VENDOR = "anthropic/"
+"""The start of every model id the pickers offer: only Anthropic's, for now (ADR-071)."""
 
 
 # TS: a Pydantic model is a zod schema and its inferred type in one: fields are validated on construction.
@@ -31,6 +33,8 @@ class ModelInfo(BaseModel):
     """Whether the model takes a thinking level (OpenRouter's `reasoning` parameter, ADR-012)."""
     image_input: bool = False
     """Whether the model can see images (`"image"` in OpenRouter's `architecture.input_modalities`, ADR-015)."""
+    created: int = 0
+    """When OpenRouter listed it, in Unix seconds; 0 when not given. Orders the pickers, newest first (ADR-071)."""
 
     def price(self) -> Price | None:
         """Its list price, to estimate what a reply cost; None when either side varies or is missing."""
@@ -83,6 +87,20 @@ class OpenRouterCatalog:
         return sorted(models, key=lambda model: model.name.lower())
 
 
+def offered_models(models: list[ModelInfo], favorites: list[str]) -> list[str]:
+    """The ids a picker offers: Anthropic's models, favourites first in their own order, then newest first (ADR-071)."""
+    # A ":" marks a variant such as `:batch`, which answers later, not in a chat. `~anthropic/…-latest` aliases
+    # fail the prefix test, which is wanted: each repeats a model already listed by its own name.
+    ids = [
+        model.id
+        for model in sorted(models, key=lambda model: model.created, reverse=True)
+        if model.id.startswith(OFFERED_VENDOR) and ":" not in model.id
+    ]
+    # TS: dict.fromkeys is `[...new Set(list)]`: it drops repeats and keeps the first one's place.
+    pinned = [id for id in dict.fromkeys(favorites) if id in ids]
+    return pinned + [id for id in ids if id not in pinned]
+
+
 def to_model_info(raw: dict) -> ModelInfo:
     """One entry of OpenRouter's `/models` response, trimmed to what the picker shows."""
     pricing = raw.get("pricing") or {}
@@ -97,6 +115,7 @@ def to_model_info(raw: dict) -> ModelInfo:
         cache_write_price=per_million(pricing.get("input_cache_write")),
         reasoning="reasoning" in (raw.get("supported_parameters") or []),
         image_input="image" in ((raw.get("architecture") or {}).get("input_modalities") or []),
+        created=raw.get("created") or 0,
     )
 
 
