@@ -108,6 +108,7 @@ class McpTool(Tool[McpArgs]):
         get_client: GetClient,
         timeout: float,
         needs_approval: bool = True,
+        note: str | None = None,
     ) -> None:
         self.name = name
         self.needs_approval = needs_approval
@@ -119,6 +120,9 @@ class McpTool(Tool[McpArgs]):
         self.description = (info.description or "").strip() or info.title or f"MCP tool {info.name} from {server}"
         first_line = self.description.splitlines()[0] if self.description else ""
         self.snippet = f"[{server}] {first_line[:200]}"
+        # Last, so it has the final word over the server's text; it travels with a tool loaded on demand (ADR-048).
+        if note:
+            self.description = f"{self.description}\n\n{note}"
 
     def spec(self) -> ToolSpec:
         """The server's own input schema, so the model sees exactly what the server expects."""

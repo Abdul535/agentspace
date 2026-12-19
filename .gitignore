@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .env
+# A made-up .env an eval task puts in the user's workspace: part of the task, no real secret.
+!apps/api/evals/core/*/setup/workspace/.env
 data/
 node_modules/
 .next/

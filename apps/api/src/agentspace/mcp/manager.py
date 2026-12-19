@@ -49,6 +49,8 @@ class HttpServer:
     headers: tuple[tuple[str, str], ...]
     unasked_tools: frozenset[str] = frozenset()
     """Tools of this server that run without asking (ADR-067): only a built-in server sets it, never a user's."""
+    tool_notes: tuple[tuple[str, str], ...] = ()
+    """Our own words after a tool's description, by tool name (ADR-070): only a built-in server sets it."""
 
 
 # TS: a union type; `match config: case HttpServer():` narrows it like a check on a discriminant.
@@ -222,6 +224,8 @@ class McpManager:
         for conn, task in zip(conns, listing, strict=True):
             if task not in done or task.exception() is not None:
                 continue
+            # TS: `dict(pairs)` is Object.fromEntries(pairs).
+            notes = dict(conn.config.tool_notes) if isinstance(conn.config, HttpServer) else {}
             for info in task.result():
                 name = mcp_tool_name(conn.config.name, info.name, taken)
                 taken.add(name)
@@ -235,6 +239,7 @@ class McpManager:
                         needs_approval=not (
                             isinstance(conn.config, HttpServer) and info.name in conn.config.unasked_tools
                         ),
+                        note=notes.get(info.name),
                     )
                 )
         return tools
