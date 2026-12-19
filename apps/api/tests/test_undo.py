@@ -205,7 +205,7 @@ def test_a_workspace_over_the_limits_runs_its_turn_and_says_why_it_cant_be_undon
 
 def test_undo_wakes_a_sleeping_sandbox_and_lists_files_without_waking_it(fake: FakeProvider, tmp_path: Path) -> None:
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         turn(client, fake, session_id, write("hello.txt", "hi"))

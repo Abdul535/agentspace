@@ -51,7 +51,7 @@ const FALLBACK: Record<number, { reason: string; message: string }> = {
 export type TerminalPhase =
   | { kind: "preparing" } // asking for a ticket
   | { kind: "starting" } // the user asked to wake or start the computer; that takes a few seconds
-  | { kind: "away"; status: AwayStatus; message: string } // asleep (Wake it), empty (Start it), or off
+  | { kind: "away"; status: AwayStatus; message: string } // asleep (Wake it), empty (Start it), off, or no_key (Add key)
   | { kind: "connecting" }
   | { kind: "open" }
   | { kind: "reconnecting"; attempt: number; inMs: number; offline: boolean }

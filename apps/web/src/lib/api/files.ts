@@ -123,8 +123,9 @@ async function loadFile(sessionId: string, path: string, download: boolean): Pro
     parseAs: "blob",
   });
   const refusal = refusalOf(error);
-  if (response.status === 409 && (refusal?.code === "asleep" || refusal?.code === "empty")) {
-    throw new WorkspaceAwayError(refusal.code, refusal.message ?? "");
+  const away = refusal?.code;
+  if (response.status === 409 && (away === "asleep" || away === "empty" || away === "no_key")) {
+    throw new WorkspaceAwayError(away, refusal?.message ?? "");
   }
   if (response.status === 413) throw new FileTooBigError(refusal?.size ?? 0, refusal?.message ?? errorMessage(error));
   if (response.status === 404) throw new FileGoneError(errorMessage(error));

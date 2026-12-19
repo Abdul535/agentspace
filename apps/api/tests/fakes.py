@@ -10,7 +10,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.provider import Provider
-from agentspace.services import ProviderLookup, ProviderSource, Services
+from agentspace.services import ProviderLookup, ProviderSource, SandboxSource, Services
 from agentspace.workspace.sandboxes import Sandboxes
 
 UNSET = object()
@@ -26,6 +26,16 @@ def fixed(provider: Provider) -> ProviderSource:
     return source
 
 
+def fixed_sandboxes(sandboxes: Sandboxes | None) -> SandboxSource:
+    """A sandbox source that gives every user the same `sandboxes`."""
+
+    async def source(db: AsyncSession, user_id: str) -> Sandboxes | None:
+        """The same fake for everyone."""
+        return sandboxes
+
+    return source
+
+
 def apply(services: Services, providers: ProviderSource | None, catalog: object, sandboxes: object) -> None:
     """Set the given fakes on the services."""
     if providers is not None:
@@ -33,7 +43,7 @@ def apply(services: Services, providers: ProviderSource | None, catalog: object,
     if catalog is not UNSET:
         services.catalog = cast(OpenRouterCatalog, catalog)
     if sandboxes is not UNSET:
-        services.sandboxes = cast(Sandboxes | None, sandboxes)
+        services.sandboxes = fixed_sandboxes(cast(Sandboxes | None, sandboxes))
 
 
 def use_fakes(

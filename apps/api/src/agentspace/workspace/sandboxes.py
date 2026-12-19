@@ -53,6 +53,10 @@ class SandboxNameTakenError(Exception):
     """A sandbox with this name already exists (another server, or an earlier attempt, made it)."""
 
 
+class SandboxKeyError(ToolError):
+    """The user has saved no key for the sandbox vendor, so there is no account to open a sandbox on (ADR-072)."""
+
+
 class Sandboxes(Protocol):
     """The vendor's sandboxes, by the name we give them."""
 
@@ -70,6 +74,33 @@ class Sandboxes(Protocol):
     async def start(self, name: str) -> Box:
         """Wake the sandbox called `name` (stopped, archived, or already waking) and return it running."""
         ...
+
+
+NO_KEY = (
+    "This chat has no computer: commands and files run on your own Daytona account, and no key is saved. "
+    "Add a Daytona API key in Settings → API keys, then try again."
+)
+
+
+# TS: matches the `Sandboxes` protocol by shape, so every caller works unchanged.
+class KeylessSandboxes:
+    """The sandboxes of a user without a vendor key: none, and every call says where to add one (ADR-072)."""
+
+    def __init__(self, home: str) -> None:
+        """`home` is the vendor's, since paths shown to the model are built before any sandbox opens."""
+        self.home = home
+
+    async def find(self, name: str) -> Found | None:
+        """Not "none yet": nobody can look without a key."""
+        raise SandboxKeyError(NO_KEY)
+
+    async def create(self, name: str, labels: Mapping[str, str]) -> Box:
+        """Never creates one on someone else's account."""
+        raise SandboxKeyError(NO_KEY)
+
+    async def start(self, name: str) -> Box:
+        """Nothing to wake."""
+        raise SandboxKeyError(NO_KEY)
 
 
 # TS: type WorkspaceStatus = "starting" | "ready" | "failed"

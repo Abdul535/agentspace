@@ -205,8 +205,8 @@ Edit the `.tf` files (or an environment's `env/<env>.tfvars`), then run `ENV=<en
   so the setting is written down: `alert_email = "you@example.com"` (then click the link AWS emails you),
   `workers_max = 8` (or `workers_min`, `worker_slots`).
 - **Tracing:** `langfuse_enabled = true`, apply, then run `set-secrets.sh` and deploy.
-- **A sandbox per session** (ADR-035): `sandboxes_enabled = true`, apply, then run `set-secrets.sh`
-  (it asks for the Daytona API key, from the Daytona dashboard's Keys page) and deploy. Files then live in each
+- **A sandbox per session** (ADR-035): `sandboxes_enabled = true`, apply, then deploy. There is no
+  Daytona secret: each user saves their own key in the app and pays for their sandboxes (ADR-072). Files then live in each
   session's sandbox and survive deploys, and `bash` is on for every user.
 
 ## After the first deploy

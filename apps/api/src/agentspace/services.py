@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from asyncer import asyncify
-from daytona import AsyncDaytona, DaytonaConfig
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -25,12 +24,12 @@ from agentspace.mcp.sign_in import McpSignIn
 from agentspace.run_log import SOCKET_TIMEOUT_SECONDS
 from agentspace.runs import RunManager
 from agentspace.session.db import create_engine, session_factory
-from agentspace.session.keys import list_keys, seed_local_key
+from agentspace.session.keys import list_keys, read_key, seed_local_key
 from agentspace.session.migrate import upgrade_to_head
 from agentspace.tasks.manager import TaskManager
 from agentspace.tracing import Tracer
-from agentspace.workspace.daytona import DaytonaSandboxes
-from agentspace.workspace.sandboxes import Sandboxes, SandboxSpec
+from agentspace.workspace.daytona import DAYTONA, DaytonaAccounts, DaytonaSandboxes
+from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxSpec
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +38,28 @@ type ProviderLookup = Callable[[str], Provider]
 
 # The provider lookup of one user, read from their saved keys; tests swap in one that returns a fake.
 type ProviderSource = Callable[[AsyncSession, str], Awaitable[ProviderLookup]]
+
+# One user's sandboxes, on their own vendor account (ADR-072); None with the local workspace backend (ADR-035).
+type SandboxSource = Callable[[AsyncSession, str], Awaitable[Sandboxes | None]]
+
+
+async def local_workspaces(db: AsyncSession, user_id: str) -> Sandboxes | None:
+    """The sandbox source of the local backend: nobody has any."""
+    return None
+
+
+def keyed_sandboxes(accounts: DaytonaAccounts, box: SecretBox) -> SandboxSource:
+    """The production sandbox source: the user's saved Daytona key opens their own account, never the server's.
+
+    Without a key, every use raises `SandboxKeyError`, so a run that only chats still works.
+    """
+
+    async def source(db: AsyncSession, user_id: str) -> Sandboxes:
+        """The user's sandboxes; their key is read here, so a new key counts from the next run or request."""
+        key = await read_key(db, box, user_id, DAYTONA)
+        return accounts.for_key(key) if key else KeylessSandboxes(DaytonaSandboxes.home)
+
+    return source
 
 
 def keyed_providers(settings: Settings, box: SecretBox) -> ProviderSource:
@@ -73,8 +94,8 @@ class Services:
     mcp: McpManager
     mcp_sign_in: McpSignIn
     catalog: OpenRouterCatalog
-    sandboxes: Sandboxes | None
-    """None with the local workspace backend (ADR-035)."""
+    sandboxes: SandboxSource
+    """Each user's sandboxes, on their own Daytona account (ADR-072)."""
     providers: ProviderSource
     redis: Redis
     """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
@@ -101,11 +122,14 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         statement_timeout_ms=settings.database_statement_timeout_ms,
     )
     db_factory = session_factory(engine)
-    if not settings.supabase_url and settings.openrouter_api_key:
-        # Local mode pays with the local user's own key like everyone else; `.env` only fills it once (ADR-026).
-        async with db_factory() as db:
-            if await seed_local_key(db, box, "openrouter", settings.openrouter_api_key):
-                log.info("Saved OPENROUTER_API_KEY as the local user's OpenRouter key.")
+    if not settings.supabase_url:
+        # Local mode pays with the local user's own keys like everyone else; `.env` only fills them once (ADR-026).
+        for provider, env_key in (("openrouter", settings.openrouter_api_key), (DAYTONA, settings.daytona_api_key)):
+            if not env_key:
+                continue
+            async with db_factory() as db:
+                if await seed_local_key(db, box, provider, env_key):
+                    log.info("Saved the %s key from the environment as the local user's.", provider)
     # Langfuse traces of each run (ADR-018); a no-op without keys.
     tracer = Tracer.from_settings(settings)
     # Run events, stop/steer requests and the queue's doorbell, shared by every process (ADR-029, ADR-037).
@@ -143,18 +167,18 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
     # Sign-ins to remote MCP servers (ADR-047); through the manager's network, so a test's fake covers both.
     mcp_sign_in = McpSignIn(db_factory, box, make_transport=lambda: mcp.make_http_transport())
     mcp.auth_for = mcp_sign_in.auth_for
-    # One Daytona client for every session's sandbox (ADR-035); None keeps workspaces on this machine.
-    daytona = None
-    sandboxes: Sandboxes | None = None
+    # A Daytona client per user's key (ADR-072); None keeps workspaces on this machine.
+    daytona: DaytonaAccounts | None = None
+    sandboxes: SandboxSource = local_workspaces
     if settings.workspace_backend == "daytona":
-        daytona = AsyncDaytona(DaytonaConfig(api_key=settings.daytona_api_key))
         spec = SandboxSpec(
             auto_stop_minutes=settings.sandbox_auto_stop_minutes,
             auto_archive_minutes=settings.sandbox_auto_archive_minutes,
             network=settings.sandbox_network,
             allowed_domains=tuple(settings.sandbox_allowed_domains),
         )
-        sandboxes = DaytonaSandboxes(daytona, spec)
+        daytona = DaytonaAccounts(spec)
+        sandboxes = keyed_sandboxes(daytona, box)
     try:
         yield Services(
             settings=settings,

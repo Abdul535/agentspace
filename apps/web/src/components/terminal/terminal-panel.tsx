@@ -5,7 +5,8 @@ import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
-import { LoaderCircle, Moon, Power, RotateCw, SquareTerminal, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import { KeyRound, LoaderCircle, Moon, Power, RotateCw, SquareTerminal, TriangleAlert, Unplug, WifiOff } from "lucide-react";
+import Link from "next/link";
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -270,6 +271,15 @@ function FullState({ phase, connection }: { phase: TerminalPhase; connection: Co
               Start it
             </Button>
             <Hint>A computer costs a little while it runs, and sleeps after a while without use.</Hint>
+          </Centered>
+        );
+      }
+      if (phase.status === "no_key") {
+        return (
+          <Centered icon={<KeyRound />} title="Add your Daytona key" text={phase.message}>
+            <Button size="sm" asChild>
+              <Link href="/keys">Add key</Link>
+            </Button>
           </Centered>
         );
       }

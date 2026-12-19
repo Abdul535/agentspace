@@ -15,11 +15,37 @@ import { useDeleteProviderKey, useProviderKeys, useSaveProviderKey } from "@/lib
 // Where each provider hands out keys, for the "get a key" link.
 const KEY_PAGES: Record<string, string> = {
   openrouter: "https://openrouter.ai/settings/keys",
+  daytona: "https://app.daytona.io/dashboard/keys",
   tavily: "https://app.tavily.com/home",
 };
 
 // What a key looks like, for the field's placeholder.
-const PLACEHOLDERS: Record<string, string> = { openrouter: "sk-or-v1-…", tavily: "tvly-…" };
+const PLACEHOLDERS: Record<string, string> = { openrouter: "sk-or-v1-…", daytona: "dtn_…", tavily: "tvly-…" };
+
+// What each kind of key is for: its state while missing, the hint under its field, and what removing it stops.
+const PURPOSES: Record<ProviderKey["purpose"], { missing: string; badge: string; hint: string; remove: string }> = {
+  model: {
+    missing: "No key yet: your sessions can't run.",
+    badge: "Missing",
+    hint: "Set a credit limit on it there to cap what the agent can spend.",
+    remove: "Remove this key? Your sessions can't run until you add one again.",
+  },
+  // Chatting works without it; everything that needs the agent's computer doesn't (ADR-072).
+  sandbox: {
+    missing: "No key yet: the agent can chat, but can't run commands or use files.",
+    badge: "Not set",
+    hint: "When you create it, allow write:sandboxes. Each chat's computer runs on your account and stops when idle.",
+    remove:
+      "Remove this key? The agent can't run commands or open its files until you add one again. The files stay in your Daytona account.",
+  },
+  // Only turns on `web_search` (ADR-045).
+  search: {
+    missing: "Optional. Without it, the agent's web search asks you to add one.",
+    badge: "Not set",
+    hint: "Used only for the agent's web search; the free plan covers light use.",
+    remove: "Remove this key? The agent can't search the web until you add one again.",
+  },
+};
 
 // The API keys page: one card per provider with the user's saved key, and add, replace and remove (ADR-026).
 export function ProviderKeys() {
@@ -58,8 +84,7 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
   const [value, setValue] = useState("");
   const [confirming, setConfirming] = useState(false);
   const saved = entry.last4 !== null;
-  // A model key is needed to run at all; the search key only turns on `web_search` (ADR-045).
-  const optional = entry.purpose === "search";
+  const purpose = PURPOSES[entry.purpose];
   const fieldId = `key-${entry.provider}`;
   const keyPage = KEY_PAGES[entry.provider];
   const canSave = value.trim().length >= 8 && !save.isPending;
@@ -85,11 +110,7 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
                 {entry.updated_at && <time dateTime={entry.updated_at}>{formatDate(entry.updated_at)}</time>}
               </span>
             ) : (
-              <span className="text-xs text-pretty text-muted-foreground">
-                {optional
-                  ? "Optional. Without it, the agent's web search asks you to add one."
-                  : "No key yet: your sessions can't run."}
-              </span>
+              <span className="text-xs text-pretty text-muted-foreground">{purpose.missing}</span>
             )}
           </div>
         </div>
@@ -97,10 +118,8 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           <Badge variant="outline" className="font-mono" aria-label={`Saved key ending in ${entry.last4}`}>
             •••• {entry.last4}
           </Badge>
-        ) : optional ? (
-          <Badge variant="outline">Not set</Badge>
         ) : (
-          <Badge variant="destructive">Missing</Badge>
+          <Badge variant={entry.purpose === "model" ? "destructive" : "outline"}>{purpose.badge}</Badge>
         )}
       </div>
 
@@ -111,7 +130,21 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           submit();
         }}
       >
-        <Label htmlFor={fieldId}>{saved ? "Replace with a new key" : `Your ${entry.label} API key`}</Label>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <Label htmlFor={fieldId}>{saved ? "Replace with a new key" : `Your ${entry.label} API key`}</Label>
+          {keyPage && (
+            <a
+              href={keyPage}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-link underline-offset-4 hover:underline"
+            >
+              {saved ? "Manage keys" : "Get a key"} at {new URL(keyPage).host}
+              <ExternalLink className="size-3" aria-hidden />
+              <span className="sr-only">(opens in a new tab)</span>
+            </a>
+          )}
+        </div>
         <div className="flex gap-2">
           <Input
             id={fieldId}
@@ -148,19 +181,9 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           </Tooltip>
         </div>
         <p id={`${fieldId}-hint`} className="text-xs text-pretty text-muted-foreground">
-          {keyPage && (
-            <>
-              Make one at{" "}
-              <a href={keyPage} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-link underline-offset-4 hover:underline">
-                {new URL(keyPage).host}
-                <ExternalLink className="size-3" />
-              </a>
-              .{" "}
-              {optional
-                ? "Used only for the agent's web search; the free plan covers light use."
-                : "Set a credit limit on it there to cap what the agent can spend."}
-            </>
-          )}
+          {purpose.hint}
+          {/* A key of another account opens an empty computer: say so before they swap it. */}
+          {entry.purpose === "sandbox" && saved && " Earlier chats' files stay in the account that made them."}
         </p>
         <SaveResult label={entry.label} save={save} />
       </form>
@@ -170,9 +193,7 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
           {confirming ? (
             <>
               <span className="mr-auto text-xs text-pretty text-muted-foreground">
-                {optional
-                  ? "Remove this key? The agent can't search the web until you add one again."
-                  : "Remove this key? Your sessions can't run until you add one again."}
+                {purpose.remove}
               </span>
               <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending}>
                 Cancel

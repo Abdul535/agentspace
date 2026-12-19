@@ -440,7 +440,7 @@ class ListingBox(HostBox):
 
 def test_with_daytona_the_link_is_the_vendors_signed_url(tmp_path: Path, fake: FakeProvider) -> None:
     vendor = FakeSandboxes("/home/daytona")
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         name = sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id)
@@ -456,7 +456,7 @@ def test_with_daytona_the_link_is_the_vendors_signed_url(tmp_path: Path, fake: F
 
 def test_a_sleeping_sandbox_is_asleep_and_never_woken_by_previews(tmp_path: Path, fake: FakeProvider) -> None:
     vendor = FakeSandboxes("/home/daytona")
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         name = sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id)
@@ -480,7 +480,7 @@ def test_a_sandbox_that_fails_to_list_its_ports_is_a_502_with_the_reason(tmp_pat
             raise ToolError("The sandbox failed (start command): DaytonaError. Try again.")
 
     vendor = FakeSandboxes("/home/daytona")
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         name = sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id)

@@ -267,7 +267,7 @@ def test_a_sleeping_sandbox_is_shown_asleep_and_woken_only_by_the_wake_route(
     fake: FakeProvider, tmp_path: Path
 ) -> None:
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         turn(client, fake, session_id, write("hello.txt", "hi"))
@@ -297,7 +297,7 @@ def test_a_sleeping_sandbox_is_shown_asleep_and_woken_only_by_the_wake_route(
 
 def test_waking_a_chat_that_never_had_a_sandbox_creates_none(fake: FakeProvider, tmp_path: Path) -> None:
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
 
@@ -314,7 +314,7 @@ def test_a_sandbox_that_fails_to_wake_says_why(fake: FakeProvider, tmp_path: Pat
 
         raise ToolError("The sandbox failed (start sandbox): DaytonaError. Try again.")
 
-    with app_client(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test") as client:
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
         use_fakes(client, sandboxes=vendor)
         session_id = new_session(client)
         vendor._add(sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id), {}, running=False)

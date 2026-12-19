@@ -94,9 +94,9 @@ def get_catalog(services: ServicesDep) -> OpenRouterCatalog:
 CatalogDep = Annotated[OpenRouterCatalog, Depends(get_catalog)]
 
 
-def get_sandboxes(services: ServicesDep) -> Sandboxes | None:
-    """The app-wide sandbox vendor (ADR-035); None with the local workspace backend."""
-    return services.sandboxes
+async def get_sandboxes(services: ServicesDep, db: DBDep, user: UserDep) -> Sandboxes | None:
+    """The caller's sandboxes, on their own Daytona account (ADR-072); None with the local workspace backend."""
+    return await services.sandboxes(db, user.id)
 
 
 SandboxesDep = Annotated[Sandboxes | None, Depends(get_sandboxes)]

@@ -425,7 +425,7 @@ async def test_skills_are_rescanned_each_run_and_their_folders_are_readable(reci
 @pytest.fixture
 def sandboxed(tmp_path: Path, fake: FakeProvider) -> Recipe:
     """A session on the sandbox backend, over a fake vendor whose sandboxes keep their files in `tmp_path/box`."""
-    recipe = Recipe(tmp_path, fake, workspace_backend="daytona", daytona_api_key="test")
+    recipe = Recipe(tmp_path, fake, workspace_backend="daytona")
     recipe.sandboxes = FakeSandboxes(str(tmp_path / "box"))
     return recipe
 

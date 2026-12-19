@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-time setup of the staging VPS (ADR-060). Runs ON the server, as root, and is safe to run again:
 #   scp infra/vps/setup.sh root@178.128.104.130:/tmp/ && ssh -t root@178.128.104.130 bash /tmp/setup.sh
-# Adds swap, opens the firewall, checks Docker, and writes the secrets (Daytona and Langfuse optional) to
+# Adds swap, opens the firewall, checks Docker, and writes the settings and secrets (sandboxes and Langfuse optional) to
 # /opt/agentspace/app.env (readable by root only), asking only for the ones still missing, with hidden input, so
 # they never pass through a chat, the shell history or git.
 set -euo pipefail
@@ -75,10 +75,17 @@ ask() {
 ask AGENTSPACE_DATABASE_URL "postgresql+asyncpg://"
 # The staging Upstash database → Connect → its `rediss://` URL.
 ask AGENTSPACE_REDIS_URL "rediss://"
-# Optional: a Daytona sandbox per session (ADR-035). Without it, files stay on this server and `bash` is off.
-if ask DAYTONA_API_KEY "dtn_" optional; then
-  has AGENTSPACE_WORKSPACE_BACKEND || put AGENTSPACE_WORKSPACE_BACKEND daytona
-  has AGENTSPACE_SANDBOX_PREFIX || put AGENTSPACE_SANDBOX_PREFIX agentspace-staging
+# Optional: a Daytona sandbox per session (ADR-035), on each user's own account with the key they save in the app
+# (ADR-072), so there is no Daytona key here. Without it, files stay on this server and `bash` is off.
+if has AGENTSPACE_WORKSPACE_BACKEND; then
+  echo "already set: AGENTSPACE_WORKSPACE_BACKEND"
+else
+  read -rp "Run each chat in a sandbox on the user's own Daytona account? [y/N] " answer
+  if [[ "$answer" == [yY]* ]]; then
+    put AGENTSPACE_WORKSPACE_BACKEND daytona
+    has AGENTSPACE_SANDBOX_PREFIX || put AGENTSPACE_SANDBOX_PREFIX agentspace-staging
+    echo "set: AGENTSPACE_WORKSPACE_BACKEND"
+  fi
 fi
 
 # Optional: Langfuse tracing (ADR-018), on only when both keys are set. Use a staging project of its own.

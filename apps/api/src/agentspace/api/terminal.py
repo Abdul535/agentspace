@@ -24,11 +24,11 @@ from pydantic import BaseModel, Field, ValidationError
 
 from agentspace.api.deps import SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal
 from agentspace.config import Settings
+from agentspace.services import Services
 from agentspace.terminal.computer import Computer, ComputerError, find_computer
 from agentspace.terminal.hub import Attachment, Ended, Output, TerminalHub, TerminalLimitError, at_cap
 from agentspace.terminal.store import TICKET_TTL_SECONDS, Ticket
 from agentspace.workspace.sandbox import TerminalSize
-from agentspace.workspace.sandboxes import Sandboxes
 
 log = logging.getLogger(__name__)
 
@@ -97,9 +97,9 @@ class TerminalTicket(BaseModel):
 
 
 class TerminalAway(BaseModel):
-    """No shell can open now: the sandbox is asleep, there is none yet, or terminals are off on this server."""
+    """No shell can open now: the sandbox is asleep, there is none, terminals are off, or a Daytona key is missing."""
 
-    status: Literal["asleep", "empty", "off"]
+    status: Literal["asleep", "empty", "off", "no_key"]
     message: str
 
 
@@ -215,7 +215,7 @@ async def terminal_socket(websocket: WebSocket) -> None:
     """One browser's connection to one terminal: redeem the ticket, open or reattach, then pump bytes both ways."""
     settings: Settings = websocket.app.state.settings
     hub: TerminalHub = websocket.app.state.terminals
-    sandboxes: Sandboxes | None = websocket.app.state.services.sandboxes
+    services: Services = websocket.app.state.services
     if not origin_allowed(websocket, settings):
         await refuse(websocket, CLOSE_ORIGIN, "origin", "This page isn't allowed to open terminals.")
         return
@@ -231,6 +231,9 @@ async def terminal_socket(websocket: WebSocket) -> None:
             await refuse(websocket, CLOSE_GONE, "gone", "That shell has ended. Start a new one.")
             return
     else:
+        # Closed before the shell opens: a terminal lives for hours and must not hold a connection.
+        async with services.db_factory() as db:
+            sandboxes = await services.sandboxes(db, ticket.user_id)
         try:
             found = await find_computer(ticket.workspace_id, settings=settings, sandboxes=sandboxes, start=False)
         except ComputerError as exc:

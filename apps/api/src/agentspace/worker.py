@@ -91,13 +91,13 @@ def recipe_builder(services: Services) -> BuildLoop:
                 session = await db.get(SessionRow, run.session_id)
                 if session is None:
                     raise LookupError(f"Session {run.session_id} was deleted before its run started.")
+                # The owner's own Daytona account (ADR-072); without a key, only a tool call that needs it fails.
+                sandboxes = await services.sandboxes(db, session.user_id)
                 if run.kind == "undo":
                     # Needs no model or key: it only puts files back (ADR-050).
                     await release(db)
                     folder = settings.workspaces_dir / session.workspace_session_id
-                    undo = undo_recipe(
-                        session, folder, run, settings=settings, sandboxes=services.sandboxes, store=snapshots
-                    )
+                    undo = undo_recipe(session, folder, run, settings=settings, sandboxes=sandboxes, store=snapshots)
                     await undo(emit)
                     return
                 if run.kind == "branch":
@@ -107,7 +107,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                     copied = await copy_branch_files(
                         session,
                         settings=settings,
-                        sandboxes=services.sandboxes,
+                        sandboxes=sandboxes,
                         db_factory=services.db_factory,
                         emit=emit,
                     )
@@ -198,7 +198,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                 lookup_model=model_lookup(session.model, services.catalog),
                 mcp=services.mcp,
                 mcp_servers=servers,
-                sandboxes=services.sandboxes,
+                sandboxes=sandboxes,
                 allow_tool=allow_tool,
                 search_key=search_key,
                 delegate=subagents.delegate(run, session),

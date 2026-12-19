@@ -356,9 +356,7 @@ def test_with_sandboxes_a_remote_server_is_tested_from_our_server_and_no_sandbox
     tmp_path: Path, remote: FakeRemoteServer
 ) -> None:
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    settings = Settings(  # ty: ignore[pydantic-discarded-extra-argument]
-        _env_file=None, data_dir=tmp_path, workspace_backend="daytona", daytona_api_key="test"
-    )
+    settings = Settings(_env_file=None, data_dir=tmp_path, workspace_backend="daytona")
     app = create_app(settings)
     use_fakes(app, sandboxes=vendor)
     with TestClient(app) as client:

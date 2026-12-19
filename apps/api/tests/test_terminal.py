@@ -342,9 +342,7 @@ def test_an_oversized_input_frame_closes_the_socket(client: TestClient) -> None:
 def sandbox_app(tmp_path: Path, fake: FakeProvider) -> tuple[TestClient, FakeSandboxes]:
     """A daytona-backend app with the fake vendor; the caller enters the client."""
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    client = app_client(
-        tmp_path, fake, workspace_backend="daytona", daytona_api_key="test", terminal_idle_seconds=IDLE_SECONDS
-    )
+    client = app_client(tmp_path, fake, workspace_backend="daytona", terminal_idle_seconds=IDLE_SECONDS)
     use_fakes(client, sandboxes=vendor)
     return client, vendor
 
