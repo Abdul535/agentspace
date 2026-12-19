@@ -7,7 +7,14 @@ import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
 
-from agentspace.ai.catalog import CACHE_SECONDS, CatalogError, OpenRouterCatalog
+from agentspace.ai.catalog import (
+    CACHE_SECONDS,
+    CatalogError,
+    ModelInfo,
+    OpenRouterCatalog,
+    offered_models,
+    to_model_info,
+)
 from agentspace.ai.provider import Price
 from agentspace.ai.providers.fake import FakeProvider, text_reply
 from agentspace.config import Settings
@@ -92,16 +99,34 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
         yield client
 
 
-def test_models_route_returns_catalog_default_and_favorites(client: TestClient) -> None:
+def test_models_route_returns_catalog_default_and_offered(client: TestClient) -> None:
     body = client.get("/models").json()
     assert body["default_model"] == "zeta/tools"
-    assert body["favorites"] == ["zeta/tools"]
+    assert body["offered"] == []  # a favourite from another maker is not offered, but `models` still knows it
     assert [m["id"] for m in body["models"]] == ["openrouter/auto", "zeta/tools"]
 
 
 def test_models_route_is_502_when_openrouter_is_down(client: TestClient) -> None:
     use_fakes(client, catalog=catalog_with(lambda request: httpx.Response(503)))
     assert client.get("/models").status_code == 502
+
+
+def test_offers_only_anthropic_chat_models_favorites_first_then_newest() -> None:
+    def model(id: str, created: int) -> ModelInfo:
+        return to_model_info({"id": id, "created": created})
+
+    models = [
+        model("anthropic/claude-old", 1),
+        model("anthropic/claude-new", 3),
+        model("anthropic/claude-new:batch", 3),
+        model("anthropic/claude-mid", 2),
+        model("openai/gpt", 4),
+        model("~anthropic/claude-latest", 5),
+    ]
+
+    assert offered_models(models, []) == ["anthropic/claude-new", "anthropic/claude-mid", "anthropic/claude-old"]
+    favorites = ["anthropic/claude-old", "openai/gpt", "anthropic/claude-old", "anthropic/gone"]
+    assert offered_models(models, favorites) == ["anthropic/claude-old", "anthropic/claude-new", "anthropic/claude-mid"]
 
 
 @pytest.mark.anyio

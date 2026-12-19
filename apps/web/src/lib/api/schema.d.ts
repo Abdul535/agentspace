@@ -2448,13 +2448,13 @@ export interface components {
         Model: string;
         /**
          * ModelCatalog
-         * @description Every model a session can switch to, plus which ones to pin.
+         * @description Every model we know the facts of, and which of them the pickers offer.
          */
         ModelCatalog: {
             /** Default Model */
             default_model: string;
-            /** Favorites */
-            favorites: string[];
+            /** Offered */
+            offered: string[];
             /** Models */
             models: components["schemas"]["ModelInfo"][];
         };
@@ -2489,6 +2489,11 @@ export interface components {
              * @default false
              */
             image_input: boolean;
+            /**
+             * Created
+             * @default 0
+             */
+            created: number;
         };
         Name: string;
         /**

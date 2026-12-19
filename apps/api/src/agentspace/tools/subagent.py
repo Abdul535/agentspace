@@ -29,8 +29,8 @@ class SubagentArgs(BaseModel):
     )
     model: str | None = Field(
         default=None,
-        description="A model id for the subagent, e.g. 'openai/gpt-5-mini'. Leave out to use this chat's model. "
-        "Only set it when the user asks for a model, or for a much simpler task.",
+        description="A model id for the subagent, e.g. 'anthropic/claude-haiku-5.5'. Leave out to use this chat's "
+        "model. Only set it when the user asks for a model, or for a much simpler task.",
     )
     tools: list[str] | None = Field(
         default=None,
