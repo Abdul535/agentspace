@@ -23,7 +23,7 @@ from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.mcp.composio import API_BASE, UNASKED_TOOLS, Composio, key_fingerprint
+from agentspace.mcp.composio import API_BASE, TOOL_NOTES, UNASKED_TOOLS, Composio, key_fingerprint
 from agentspace.mcp.egress import GuardedTransport
 from agentspace.mcp.manager import HttpServer, McpManager
 from agentspace.session.db import create_engine, session_factory
@@ -270,6 +270,22 @@ async def test_only_catalog_tools_run_unasked_and_connecting_or_acting_asks(tmp_
         f"mcp__composio__{EXECUTE}": True,
         "mcp__composio__COMPOSIO_SOMETHING_NEW": True,  # a tool Composio adds later asks
     }
+
+
+async def test_our_sign_in_rules_come_after_composios_own_words(db_factory: Any, tmp_path: Path) -> None:
+    config = await composio(db_factory, FakeComposio()).server_for("u1")
+    assert config is not None
+    manager = McpManager(make_http_transport=lambda: composio_network(ComposioMcp()))
+    try:
+        tools = await manager.tools_for("s1", LocalWorkspace(tmp_path), [config])
+    finally:
+        await manager.shutdown()
+    described = {tool.name.removeprefix("mcp__composio__"): tool.spec().description for tool in tools}
+    notes = dict(TOOL_NOTES)
+    assert set(notes) == {SEARCH, "COMPOSIO_MANAGE_CONNECTIONS"}
+    for name, description in described.items():
+        # A tool without a note keeps Composio's description as it is.
+        assert description == f"{name} (fake)" + (f"\n\n{notes[name]}" if name in notes else "")
 
 
 # --- Through the API and the worker ---

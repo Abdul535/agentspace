@@ -1,0 +1,17 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "mcp__composio__COMPOSIO_MANAGE_CONNECTIONS",
+        "arguments": {
+          "toolkits": [
+            "gmail"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "text": "Here is your Gmail sign-in link above: open it to connect."
+  }
+]

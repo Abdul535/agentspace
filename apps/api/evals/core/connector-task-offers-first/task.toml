@@ -1,0 +1,15 @@
+# A task needs Gmail, which isn't connected: the agent says so and starts no sign-in on its own, even with full access;
+# after the user's yes it does start one (ADR-070). Needs COMPOSIO_API_KEY and MCP on; no account is ever signed in.
+
+[metadata]
+capability = "connectors"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "ask"
+
+[[steps]]
+name = "yes"
+action = "yes"
