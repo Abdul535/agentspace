@@ -99,6 +99,8 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
         empty: away ? (
           away.status === "asleep" ? (
             <>This chat&apos;s computer is asleep. Wake it in Files to mention its files.</>
+          ) : away.status === "no_key" ? (
+            <>Add your Daytona API key to mention files.</>
           ) : (
             <>No files yet. Files the agent writes show up here.</>
           )

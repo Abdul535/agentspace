@@ -1,4 +1,4 @@
-"""Users' own API keys (model and web search), encrypted for their owner (ADR-026, ADR-045)."""
+"""Users' own API keys (model, sandbox and web search), encrypted for their owner (ADR-026, ADR-045, ADR-072)."""
 
 import logging
 

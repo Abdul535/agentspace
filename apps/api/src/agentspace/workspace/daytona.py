@@ -22,9 +22,13 @@ from daytona import (
     AsyncDaytona,
     AsyncSandbox,
     CreateSandboxFromSnapshotParams,
+    DaytonaAuthenticationError,
+    DaytonaConfig,
     DaytonaConflictError,
     DaytonaError,
+    DaytonaFileAccessDeniedError,
     DaytonaFileNotFoundError,
+    DaytonaForbiddenError,
     DaytonaNotFoundError,
     PtySize,
     SandboxState,
@@ -38,6 +42,10 @@ from agentspace.workspace.sandbox import OnBytes, OnOutput, TerminalSize
 from agentspace.workspace.sandboxes import Found, SandboxNameTakenError, SandboxSpec
 
 log = logging.getLogger(__name__)
+
+# The saved-key name and label of the sandbox vendor, on the API keys page (ADR-072).
+DAYTONA = "daytona"
+DAYTONA_LABEL = "Daytona"
 
 # One API call (file info, a small download, a status poll) may take this long before it counts as failed.
 CALL_TIMEOUT_SECONDS = 30
@@ -72,6 +80,14 @@ async def _vendor_call(what: str, timeout: float = CALL_TIMEOUT_SECONDS) -> Asyn
     except DaytonaError as exc:
         # The detail goes to the log; the model gets the kind of failure, never request internals.
         log.warning("Daytona %s failed: %s", what, exc)
+        # The account is the user's own (ADR-072), so these two are theirs to fix, and trying again won't.
+        if isinstance(exc, DaytonaAuthenticationError):
+            raise ToolError("Daytona refused your API key. Replace it in Settings → API keys.") from exc
+        if isinstance(exc, DaytonaForbiddenError) and not isinstance(exc, DaytonaFileAccessDeniedError):
+            raise ToolError(
+                f"Your Daytona account didn't allow this ({what}). At app.daytona.io, check that the key may write "
+                "sandboxes and that the account has credit."
+            ) from exc
         raise ToolError(f"The sandbox failed ({what}): {type(exc).__name__}. Try again.") from exc
 
 
@@ -397,3 +413,31 @@ class DaytonaSandboxes:
     def _allow_list(self) -> str | None:
         """Daytona's comma-separated domain allow list, when the spec asks for one."""
         return ",".join(self._spec.allowed_domains) if self._spec.network == "allow_list" else None
+
+
+class DaytonaAccounts:
+    """One `DaytonaSandboxes` per API key, so each user's sandboxes live on their own Daytona account (ADR-072).
+
+    A client is kept until the process ends, also after its key is replaced: a run, a terminal or an MCP server may
+    still be using it.
+    """
+
+    # shortcut: never evicts; add idle eviction when one process serves many thousands of keys between deploys.
+
+    def __init__(self, spec: SandboxSpec) -> None:
+        """`spec` says how every user's new sandboxes are made."""
+        self._spec = spec
+        self._clients: dict[str, AsyncDaytona] = {}
+
+    def for_key(self, api_key: str) -> DaytonaSandboxes:
+        """The account `api_key` opens; its connections are shared by everything that uses the same key."""
+        client = self._clients.get(api_key)
+        if client is None:
+            client = self._clients[api_key] = AsyncDaytona(DaytonaConfig(api_key=api_key))
+        return DaytonaSandboxes(client, self._spec)
+
+    async def close(self) -> None:
+        """Close every client's connections; one that fails doesn't keep the others open."""
+        clients = list(self._clients.values())
+        self._clients.clear()
+        await asyncio.gather(*(client.close() for client in clients), return_exceptions=True)

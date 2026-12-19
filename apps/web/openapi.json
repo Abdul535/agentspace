@@ -2379,7 +2379,7 @@
           "provider-keys"
         ],
         "summary": "Delete Provider Key",
-        "description": "Remove the caller's key; their sessions can't run until they add one again.",
+        "description": "Remove the caller's key; what it paid for stops working until they add one again.",
         "operationId": "delete_provider_key_provider_keys__provider__delete",
         "security": [
           {
@@ -6004,6 +6004,7 @@
         "type": "string",
         "enum": [
           "model",
+          "sandbox",
           "search"
         ]
       },
@@ -9171,7 +9172,8 @@
             "enum": [
               "asleep",
               "empty",
-              "off"
+              "off",
+              "no_key"
             ],
             "title": "Status"
           },
@@ -9186,7 +9188,7 @@
           "message"
         ],
         "title": "TerminalAway",
-        "description": "No shell can open now: the sandbox is asleep, there is none yet, or terminals are off on this server."
+        "description": "No shell can open now: the sandbox is asleep, there is none, terminals are off, or a Daytona key is missing."
       },
       "TerminalRequest": {
         "properties": {
@@ -10178,7 +10180,8 @@
             "type": "string",
             "enum": [
               "asleep",
-              "empty"
+              "empty",
+              "no_key"
             ],
             "title": "Status"
           },
@@ -10193,7 +10196,7 @@
           "message"
         ],
         "title": "WorkspaceAway",
-        "description": "No files to show now: the sandbox is asleep (wake it to look), or there is no workspace yet."
+        "description": "No files to show now: the sandbox is asleep (wake it to look), there is none yet, or no Daytona key."
       },
       "WorkspaceEntry": {
         "properties": {

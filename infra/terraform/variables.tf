@@ -51,7 +51,7 @@ variable "supabase_url" {
 }
 
 variable "sandboxes_enabled" {
-  description = "Run each session's tools in its own Daytona sandbox (ADR-035): makes the Daytona key secret and turns the backend on."
+  description = "Run each session's tools in its own Daytona sandbox (ADR-035), on the user's own Daytona account with the key they save in the app (ADR-072)."
   type        = bool
   default     = false
 }

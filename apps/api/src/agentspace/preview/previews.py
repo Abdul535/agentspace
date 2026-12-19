@@ -17,7 +17,7 @@ from agentspace.preview.links import PreviewGrant, PreviewSigner, preview_host
 from agentspace.preview.ports import ListeningPort, local_ports, sandbox_ports
 from agentspace.session.models import SessionRow
 from agentspace.workspace.sandbox import Box
-from agentspace.workspace.sandboxes import Sandboxes, sandbox_name, workspace_folder
+from agentspace.workspace.sandboxes import Sandboxes, SandboxKeyError, sandbox_name, workspace_folder
 
 # How long one workspace's port list is reused: a page load's many proxied requests, and several tabs' polls,
 # share one scan. Short, so an app that stopped shows as stopped within a poll or two.
@@ -166,6 +166,9 @@ async def open_previews(
         raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
     try:
         found = await sandboxes.find(sandbox_name(settings.sandbox_prefix, owner))
+    except SandboxKeyError:
+        # No computer, so no app can be running; the chat already says a key is missing (ADR-072).
+        found = None
     except ToolError as exc:
         raise PreviewError("failed", str(exc)) from exc
     if found is not None and not found.running:

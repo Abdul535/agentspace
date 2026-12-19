@@ -429,10 +429,7 @@ def test_without_an_admin_token_configured_no_one_can_change_servers(tmp_path: P
 
 def test_in_a_sandbox_mcp_is_on_needs_no_admin_token_and_tests_in_the_users_test_sandbox(tmp_path: Path) -> None:
     vendor = FakeSandboxes(str(tmp_path / "box"))
-    # The key by its field name: pydantic-settings accepts it, though ty only knows the env alias.
-    settings = Settings(  # ty: ignore[pydantic-discarded-extra-argument]
-        _env_file=None, data_dir=tmp_path, workspace_backend="daytona", daytona_api_key="test"
-    )
+    settings = Settings(_env_file=None, data_dir=tmp_path, workspace_backend="daytona")
     app = create_app(settings)
     use_fakes(app, sandboxes=vendor)
     # No admin token header, and AGENTSPACE_ENABLE_MCP unset: a server reaches only the user's own sandbox.

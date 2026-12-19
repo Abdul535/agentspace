@@ -134,6 +134,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const keys = useProviderKeys();
   const providerKey = keys.data?.find((k) => k.provider === session.data?.provider);
   const missingKey = providerKey && providerKey.last4 === null ? providerKey.label : null;
+  // Without a Daytona key the chat still answers, but has no computer (ADR-072): a note, not a block.
+  const missingSandbox = keys.data?.find((k) => k.purpose === "sandbox" && k.last4 === null)?.label ?? null;
   // A subagent's chat (ADR-052): watched, answered and stopped here, but only its parent's call runs it.
   const parentId = session.data?.parent_session_id ?? null;
   // The chat's playbook (ADR-057), read from the transcript; its strip offers Resume when it stopped short.
@@ -544,6 +546,18 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 Add your {missingKey} API key to start. Runs are billed to your own {missingKey} account.
               </span>
               <Button size="sm" asChild>
+                <Link href="/keys">Add key</Link>
+              </Button>
+            </div>
+          )}
+          {/* One ask at a time: the model key comes first, since nothing runs without it. */}
+          {missingSandbox && !missingKey && !parentId && (
+            <div className="mb-3 flex items-center justify-between gap-3 border px-3 py-2 text-sm">
+              <span className="flex items-center gap-2 text-pretty text-muted-foreground">
+                <KeyRound className="size-4 shrink-0" />
+                You can chat now. To let the agent run commands and use files, add your {missingSandbox} API key.
+              </span>
+              <Button size="sm" variant="outline" asChild>
                 <Link href="/keys">Add key</Link>
               </Button>
             </div>

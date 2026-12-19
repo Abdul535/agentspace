@@ -20,7 +20,7 @@ from agentspace.workspace import FileTooBigError, Workspace
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.paths import OutsideWorkspaceError
 from agentspace.workspace.sandbox import Box, SandboxWorkspace
-from agentspace.workspace.sandboxes import Sandboxes, sandbox_name, workspace_folder
+from agentspace.workspace.sandboxes import Sandboxes, SandboxKeyError, sandbox_name, workspace_folder
 from agentspace.workspace.snapshots import (
     FileChange,
     FileDiff,
@@ -38,8 +38,8 @@ HEAVY_FOLDERS = frozenset(
     {"node_modules", ".git", ".venv", "venv", "__pycache__", ".next", ".turbo", "dist", "build", ".cache", "target"}
 )
 
-# Why there are no files to show: the sandbox sleeps, or there is no workspace yet.
-type AwayStatus = Literal["asleep", "empty"]
+# Why there are no files to show: the sandbox sleeps, there is no workspace yet, or no Daytona key to reach one.
+type AwayStatus = Literal["asleep", "empty", "no_key"]
 # What went wrong with one request, each mapped to its own HTTP status by the route.
 type FilesErrorKind = Literal["bad_path", "not_found", "wrong_kind", "too_big", "failed"]
 
@@ -252,6 +252,7 @@ def asleep(settings: Settings) -> Away:
 
 
 EMPTY = Away("empty", "No files yet. Files the agent writes in this chat show up here.")
+NO_KEY = Away("no_key", "This chat's files live on your own Daytona account. Add your Daytona API key to see them.")
 
 
 async def open_files(session: SessionRow, *, settings: Settings, sandboxes: Sandboxes | None) -> SessionFiles | Away:
@@ -270,6 +271,8 @@ async def open_files(session: SessionRow, *, settings: Settings, sandboxes: Sand
         raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
     try:
         found = await sandboxes.find(sandbox_name(settings.sandbox_prefix, owner))
+    except SandboxKeyError:
+        return NO_KEY
     except ToolError as exc:
         raise FilesError("failed", str(exc)) from exc
     if found is None:

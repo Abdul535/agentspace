@@ -6,7 +6,7 @@ Staging runs on one DigitalOcean VPS (`178.128.104.130`) with Docker Compose (AD
 ```
 browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (grey cloud) → VPS
             VPS: Caddy :443 → api :8000 ─┐
-                                 worker ─┴→ Supabase (staging) + Upstash (staging) + Daytona
+                                 worker ─┴→ Supabase (staging) + Upstash (staging) + Daytona (each user's key)
 ```
 
 | File | Job | When |
@@ -24,7 +24,7 @@ browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (
    it to the droplet.
 3. **SSH.** Check `ssh root@178.128.104.130` logs in with your key, without a password.
 4. **Setup.** Have the staging values ready: the Supabase session pooler URL, the Upstash `rediss://` URL, and
-   optionally a Daytona key and a staging Langfuse project's keys. Then:
+   optionally a staging Langfuse project's keys. (Users bring their own Daytona keys, ADR-072.) Then:
    ```sh
    scp infra/vps/setup.sh root@178.128.104.130:/tmp/ && ssh -t root@178.128.104.130 bash /tmp/setup.sh
    ```

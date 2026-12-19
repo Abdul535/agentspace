@@ -793,7 +793,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Provider Key
-         * @description Remove the caller's key; their sessions can't run until they add one again.
+         * @description Remove the caller's key; what it paid for stops working until they add one again.
          */
         delete: operations["delete_provider_key_provider_keys__provider__delete"];
         options?: never;
@@ -2098,7 +2098,7 @@ export interface components {
             minutes: number;
         };
         /** @enum {string} */
-        KeyPurpose: "model" | "search";
+        KeyPurpose: "model" | "sandbox" | "search";
         /**
          * McpServerCreate
          * @description A new server: a stdio `command` with its args and env, or a remote `url` with its headers.
@@ -3367,14 +3367,14 @@ export interface components {
         TaskStatus: "running" | "done" | "failed" | "stopped" | "timed_out" | "interrupted";
         /**
          * TerminalAway
-         * @description No shell can open now: the sandbox is asleep, there is none yet, or terminals are off on this server.
+         * @description No shell can open now: the sandbox is asleep, there is none, terminals are off, or a Daytona key is missing.
          */
         TerminalAway: {
             /**
              * Status
              * @enum {string}
              */
-            status: "asleep" | "empty" | "off";
+            status: "asleep" | "empty" | "off" | "no_key";
             /** Message */
             message: string;
         };
@@ -3887,14 +3887,14 @@ export interface components {
         };
         /**
          * WorkspaceAway
-         * @description No files to show now: the sandbox is asleep (wake it to look), or there is no workspace yet.
+         * @description No files to show now: the sandbox is asleep (wake it to look), there is none yet, or no Daytona key.
          */
         WorkspaceAway: {
             /**
              * Status
              * @enum {string}
              */
-            status: "asleep" | "empty";
+            status: "asleep" | "empty" | "no_key";
             /** Message */
             message: string;
         };

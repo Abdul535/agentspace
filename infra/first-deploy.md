@@ -270,7 +270,7 @@ and Upstash data is not touched by any of this: it lives outside AWS (last secti
 
    ```sh
    for name in AGENTSPACE_SECRET_KEY AGENTSPACE_DATABASE_URL AGENTSPACE_REDIS_URL \
-               LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY DAYTONA_API_KEY; do
+               LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY; do
      aws secretsmanager delete-secret --secret-id "agentspace-$ENV/$name" \
        --force-delete-without-recovery >/dev/null 2>&1 && echo "deleted: agentspace-$ENV/$name"
    done

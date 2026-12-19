@@ -9,16 +9,18 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  KeyRound,
   LoaderCircle,
   Moon,
   RotateCw,
 } from "lucide-react";
+import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { type WorkspaceAway, useWakeWorkspace } from "@/lib/api/files";
 import { cn } from "@/lib/utils";
 
-/** The sandbox sleeps (with Wake it), or there are no files yet: a designed state, never an error (ADR-058). */
+/** The sandbox sleeps (with Wake it), there are no files yet, or a Daytona key is missing: a designed state, never an error (ADR-058). */
 export function AwayState({ sessionId, away }: { sessionId: string; away: Pick<WorkspaceAway, "status" | "message"> }) {
   const wake = useWakeWorkspace(sessionId);
   if (away.status === "empty") {
@@ -29,6 +31,18 @@ export function AwayState({ sessionId, away }: { sessionId: string; away: Pick<W
         <p className="text-xs text-pretty text-muted-foreground">
           Files the agent writes in this chat show up here as it writes them.
         </p>
+      </div>
+    );
+  }
+  if (away.status === "no_key") {
+    return (
+      <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+        <KeyRound className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
+        <p className="font-medium">Add your Daytona key</p>
+        <p className="text-xs text-pretty text-muted-foreground">{away.message}</p>
+        <Button className="mt-2" size="sm" asChild>
+          <Link href="/keys">Add key</Link>
+        </Button>
       </div>
     );
   }

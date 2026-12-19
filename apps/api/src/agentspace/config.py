@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agentspace.tools import ToolSetName
@@ -131,7 +131,8 @@ class Settings(BaseSettings):
     workspace_backend: Literal["local", "daytona"] = "local"
     """Where sessions' files and commands live: a folder on this server, or a Daytona sandbox per session (ADR-035)."""
     daytona_api_key: str | None = Field(default=None, validation_alias="DAYTONA_API_KEY")
-    """Required by the `daytona` backend; from the Daytona dashboard (Keys)."""
+    """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-072). With the
+    `daytona` backend every user's sandboxes run on their own Daytona account, with the key they saved."""
     sandbox_prefix: str = "agentspace"
     """Starts every sandbox's name (`<prefix>-<session id>`), so dev and production sandboxes are told apart."""
     sandbox_exec_timeout_seconds: float = Field(default=600, gt=0)
@@ -212,14 +213,6 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = Field(default=None, validation_alias="LANGFUSE_SECRET_KEY")
     langfuse_base_url: str = Field(default="https://cloud.langfuse.com", validation_alias="LANGFUSE_BASE_URL")
     """The EU cloud by default; `https://us.cloud.langfuse.com` for the US one, or a self-hosted URL."""
-
-    # TS: a model_validator runs after every field is parsed, like zod's `.superRefine` on the whole object.
-    @model_validator(mode="after")
-    def _daytona_needs_a_key(self) -> Self:
-        """Fail at startup, not on the first prompt, when the sandbox backend has no key."""
-        if self.workspace_backend == "daytona" and not self.daytona_api_key:
-            raise ValueError("AGENTSPACE_WORKSPACE_BACKEND=daytona needs DAYTONA_API_KEY.")
-        return self
 
     @property
     def mcp_on(self) -> bool:

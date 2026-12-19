@@ -236,7 +236,7 @@ class McpOAuthPendingRow(SQLModel, table=True):
 
 
 class ProviderKeyRow(SQLModel, table=True):
-    """A user's own API key for one model provider; their runs are paid with it (ADR-026)."""
+    """A user's own API key for one provider; what they use there is paid with it (ADR-026, ADR-072)."""
 
     __tablename__ = "provider_keys"
 

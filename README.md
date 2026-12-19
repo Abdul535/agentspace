@@ -81,7 +81,7 @@ Full reasoning and trade-offs are in the ADRs: [`ADR-001`](.agents/adr/ADR-001-m
 Set in the environment or `apps/api/.env`: `OPENROUTER_API_KEY`, `AGENTSPACE_DEFAULT_MODEL`
 (default `anthropic/claude-sonnet-5.5`), `AGENTSPACE_DEFAULT_PROVIDER`, `AGENTSPACE_DATA_DIR`,
 `AGENTSPACE_DATABASE_URL`, `AGENTSPACE_REDIS_URL` (default the local one on port 55379), `AGENTSPACE_MAX_TURNS`, `AGENTSPACE_MAX_OUTPUT_TOKENS`, `AGENTSPACE_ENABLE_BASH`
-(default `false`: the `bash` tool runs commands unsandboxed as your user), `AGENTSPACE_ENABLE_WEB_TOOLS` (default `false`: gives `all`-preset sessions `web_fetch` and `web_search`, ADR-045; search needs a Tavily key on the API keys page), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (both set turns on a Langfuse trace per run, ADR-018;
+(default `false`: the `bash` tool runs commands unsandboxed as your user), `AGENTSPACE_ENABLE_WEB_TOOLS` (default `false`: gives `all`-preset sessions `web_fetch` and `web_search`, ADR-045; search needs a Tavily key on the API keys page), `AGENTSPACE_WORKSPACE_BACKEND` (default `local`; `daytona` runs each chat in a sandbox on the user's own Daytona account, with the key they save on the API keys page, ADR-072; `DAYTONA_API_KEY` fills it once for the local user), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (both set turns on a Langfuse trace per run, ADR-018;
 `LANGFUSE_BASE_URL` defaults to the EU cloud, `https://us.cloud.langfuse.com` for the US one). See
 [`config.py`](apps/api/src/agentspace/config.py).
 

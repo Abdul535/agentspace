@@ -56,9 +56,9 @@ class FolderListing(BaseModel):
 
 
 class WorkspaceAway(BaseModel):
-    """No files to show now: the sandbox is asleep (wake it to look), or there is no workspace yet."""
+    """No files to show now: the sandbox is asleep (wake it to look), there is none yet, or no Daytona key."""
 
-    status: Literal["asleep", "empty"]
+    status: Literal["asleep", "empty", "no_key"]
     message: str
 
 

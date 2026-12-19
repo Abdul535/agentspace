@@ -13,12 +13,12 @@ from agentspace.agent.tool import ToolError
 from agentspace.config import Settings
 from agentspace.terminal.local import open_local_terminal
 from agentspace.workspace.sandbox import Box, OnBytes, Terminal, TerminalSize
-from agentspace.workspace.sandboxes import Sandboxes, ensure, sandbox_name, workspace_folder
+from agentspace.workspace.sandboxes import Sandboxes, SandboxKeyError, ensure, sandbox_name, workspace_folder
 
 # Opens a shell of the given size whose output goes to the callback.
 type OpenShell = Callable[[TerminalSize, OnBytes], Awaitable[Terminal]]
 # Why there is no computer to open a shell on now.
-type AwayStatus = Literal["asleep", "empty", "off"]
+type AwayStatus = Literal["asleep", "empty", "off", "no_key"]
 
 
 @dataclass(frozen=True)
@@ -51,6 +51,10 @@ def _asleep(settings: Settings) -> NoComputer:
 EMPTY = NoComputer(
     "empty",
     "The agent gets one the first time it uses a tool, or you can start one now.",
+)
+NO_KEY = NoComputer(
+    "no_key",
+    "This chat's computer runs on your own Daytona account. Add your Daytona API key to open a terminal.",
 )
 OFF = NoComputer(
     "off",
@@ -108,6 +112,8 @@ async def find_computer(
         if code != 0:
             raise ComputerError(f"Couldn't make the workspace folder: {''.join(errors).strip() or f'exit {code}'}")
         return Computer(_sandbox_shell(box, root))
+    except SandboxKeyError:
+        return NO_KEY
     except ToolError as exc:
         raise ComputerError(f"This chat's computer couldn't be reached: {exc}") from exc
 
