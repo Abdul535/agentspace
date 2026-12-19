@@ -1,7 +1,7 @@
 "use client";
 
 import { CircleAlert, CircleCheck, ExternalLink, LayoutGrid, Loader2, RotateCw, Search, Unplug } from "lucide-react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -28,11 +28,11 @@ export function AppsPage() {
   const all = useComposioApps({ search, connected: false });
   const connected = useComposioApps({ search: "", connected: true });
   // Apps whose sign-in tab was opened, with its address, until the list shows them connected.
-  const [waiting, setWaiting] = useState<Record<string, string>>({});
+  const [waiting, setWaiting] = useState<Record<string, string | undefined>>({});
 
   // Coming back from Composio's tab is when a sign-in has most likely finished: look again then.
   useEffect(() => {
-    if (Object.keys(waiting).length === 0) return;
+    if (!Object.values(waiting).some(Boolean)) return;
     const recheck = () => {
       if (document.visibilityState === "visible") {
         void all.refetch();
@@ -114,12 +114,37 @@ export function AppsPage() {
         </div>
       )}
 
-      {!searching && mine.length > 0 && (
-        <section className="flex flex-col gap-2" aria-labelledby="apps-connected">
+      {/* Always one row tall, even when loading or empty, so connecting the first app doesn't push the list down. */}
+      {!searching && !notConfigured && !all.isError && (
+        <section className="flex flex-col gap-2" aria-labelledby="apps-connected" aria-busy={connected.isFetching}>
           <h2 id="apps-connected" className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
-            Connected <span className="tabular-nums">· {mine.length}</span>
+            Connected {connected.data && <span className="tabular-nums">· {mine.length}</span>}
           </h2>
-          <ul className="grid grid-cols-1 gap-px border bg-border sm:grid-cols-2">{mine.map(card)}</ul>
+          {connected.isPending ? (
+            <AppGridSkeleton count={2} label="Loading connected apps" />
+          ) : mine.length > 0 ? (
+            <AppGrid>{mine.map(card)}</AppGrid>
+          ) : (
+            <div className="flex min-h-15.5 items-center gap-3 border border-dashed px-3 text-xs text-muted-foreground">
+              {connected.isError ? (
+                <>
+                  <span role="alert" className="text-destructive">
+                    Can&apos;t load your connected apps.
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void connected.refetch()}
+                    disabled={connected.isFetching}
+                  >
+                    {connected.isFetching ? "Trying…" : "Try again"}
+                  </Button>
+                </>
+              ) : (
+                "No apps connected yet. Pick one below and it shows up here."
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -149,17 +174,7 @@ export function AppsPage() {
             )}
           </h2>
           {all.isPending ? (
-            <ul className="grid grid-cols-1 gap-px border bg-border sm:grid-cols-2" aria-label="Loading apps">
-              {Array.from({ length: 8 }, (_, index) => (
-                <li key={index} className="flex items-center gap-3 bg-card p-3">
-                  <Skeleton className="size-9 shrink-0" />
-                  <div className="flex flex-1 flex-col gap-1.5">
-                    <Skeleton className="h-3.5 w-24" />
-                    <Skeleton className="h-3 w-40" />
-                  </div>
-                </li>
-              ))}
-            </ul>
+            <AppGridSkeleton count={8} label="Loading apps" />
           ) : apps.length === 0 ? (
             <div className="flex flex-col items-center gap-2 border border-dashed p-10 text-center">
               <LayoutGrid className="text-muted-foreground" strokeWidth={1.5} />
@@ -167,7 +182,7 @@ export function AppsPage() {
               <p className="text-xs text-pretty text-muted-foreground">Try a shorter name, such as &ldquo;git&rdquo;.</p>
             </div>
           ) : (
-            <ul className="grid grid-cols-1 gap-px border bg-border sm:grid-cols-2">{apps.map(card)}</ul>
+            <AppGrid>{apps.map(card)}</AppGrid>
           )}
           {all.hasNextPage && (
             <Button
@@ -186,7 +201,35 @@ export function AppsPage() {
   );
 }
 
+// App cards in two columns; an odd last card keeps its size and an empty cell fills the space beside it.
+function AppGrid({ children, label }: { children: ReactNode[]; label?: string }) {
+  return (
+    <ul className="grid grid-cols-1 gap-px border bg-border sm:grid-cols-2" aria-label={label}>
+      {children}
+      {children.length % 2 === 1 && <li aria-hidden className="hidden bg-card sm:block" />}
+    </ul>
+  );
+}
+
+// Placeholder cards, the same height as real ones.
+function AppGridSkeleton({ count, label }: { count: number; label: string }) {
+  return (
+    <AppGrid label={label}>
+      {Array.from({ length: count }, (_, index) => (
+        <li key={index} className="flex items-center gap-3 bg-card p-3">
+          <Skeleton className="size-9 shrink-0" />
+          <div className="flex flex-1 flex-col gap-1.5">
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+        </li>
+      ))}
+    </AppGrid>
+  );
+}
+
 // One app: its logo, name and what it is, and connect, waiting for sign-in, or connected with disconnect.
+// Every state fits the same box: one line under the name and a fixed-width control, so nothing on the page moves.
 function AppCard({
   app,
   waitingUrl,
@@ -195,7 +238,7 @@ function AppCard({
 }: {
   app: ComposioApp;
   waitingUrl: string | undefined;
-  onWaiting: (url: string) => void;
+  onWaiting: (url: string | undefined) => void;
   onRecheck: () => void;
 }) {
   const connect = useConnectComposioApp();
@@ -220,33 +263,66 @@ function AppCard({
 
   function startDisconnect() {
     if (window.confirm(`Disconnect ${app.name}? The agent can't use it until you connect it again.`)) {
+      // That sign-in is over: without this the card would go back to waiting for it once disconnected.
+      onWaiting(undefined);
       disconnect.mutate(app.slug);
     }
   }
 
+  // Only the error for the action the card offers now: an old one no longer applies once the state changed.
+  const error = app.connected
+    ? disconnect.error && `Couldn't disconnect: ${disconnect.error.message}`
+    : connect.error && `Couldn't start the sign-in: ${connect.error.message}`;
+
   return (
-    <li className="flex flex-col gap-2 bg-card p-3 sm:last:odd:col-span-2">
-      <div className="flex items-center gap-3">
-        <AppLogo app={app} />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium">{app.name}</span>
-          {app.description && (
-            <span className="line-clamp-1 text-xs text-muted-foreground" title={app.description}>
+    <li className="flex items-center gap-3 bg-card p-3">
+      <AppLogo app={app} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="truncate text-sm font-medium">{app.name}</span>
+        {error ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span role="alert" tabIndex={0} className="truncate text-xs text-destructive">
+                {error}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">{error}</TooltipContent>
+          </Tooltip>
+        ) : waitingUrl ? (
+          <div className="flex items-center gap-2 text-xs">
+            <span role="status" className="truncate text-muted-foreground">
+              {blocked ? "Your browser blocked the tab" : "Waiting for sign-in…"}
+            </span>
+            {!blocked && (
+              <button
+                type="button"
+                className="shrink-0 text-link underline-offset-2 hover:underline"
+                onClick={onRecheck}
+              >
+                Check again
+              </button>
+            )}
+          </div>
+        ) : (
+          app.description && (
+            <span className="truncate text-xs text-muted-foreground" title={app.description}>
               {app.description}
             </span>
-          )}
-        </div>
+          )
+        )}
+      </div>
+      <div className="flex h-7 w-28 shrink-0 items-center justify-end gap-1">
         {app.no_auth ? (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span tabIndex={0} className="shrink-0 text-xs text-muted-foreground">
+              <span tabIndex={0} className="text-xs text-muted-foreground">
                 No sign-in
               </span>
             </TooltipTrigger>
             <TooltipContent side="top">Works without an account, so there&apos;s nothing to connect.</TooltipContent>
           </Tooltip>
         ) : app.connected ? (
-          <div className="flex shrink-0 items-center gap-1">
+          <>
             <span className="flex items-center gap-1 text-xs text-success">
               <CircleCheck className="size-3.5" strokeWidth={1.75} />
               Connected
@@ -266,44 +342,22 @@ function AppCard({
               </TooltipTrigger>
               <TooltipContent side="top">{disconnect.isPending ? "Disconnecting…" : `Disconnect ${app.name}`}</TooltipContent>
             </Tooltip>
-          </div>
+          </>
+        ) : waitingUrl && blocked ? (
+          // A plain link is never blocked; once it's clicked we're waiting like any other sign-in.
+          <Button variant="outline" size="sm" className="w-full" asChild>
+            <a href={waitingUrl} target="_blank" rel="noopener noreferrer" onClick={() => setBlocked(false)}>
+              Open sign-in
+              <ExternalLink data-icon="inline-end" />
+            </a>
+          </Button>
         ) : (
-          <Button variant="outline" size="sm" className="shrink-0" disabled={connect.isPending} onClick={startConnect}>
+          <Button variant="outline" size="sm" className="w-full" disabled={connect.isPending} onClick={startConnect}>
             {connect.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-            {waitingUrl ? "Connect again" : "Connect"}
+            {connect.isPending ? "Opening…" : waitingUrl ? "Connect again" : "Connect"}
           </Button>
         )}
       </div>
-      {waitingUrl && !app.connected && (
-        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-muted/50 px-2 py-1.5 text-xs">
-          <span className="flex items-center gap-1.5 text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
-            {blocked ? "Your browser blocked the new tab." : "Waiting for you to sign in on Composio's page…"}
-          </span>
-          <a
-            href={waitingUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 text-link underline-offset-2 hover:underline"
-          >
-            Open sign-in page
-            <ExternalLink className="size-3" strokeWidth={1.75} />
-          </a>
-          <button type="button" className="text-link underline-offset-2 hover:underline" onClick={onRecheck}>
-            Check again
-          </button>
-        </div>
-      )}
-      {connect.error && (
-        <p role="alert" className="text-xs text-pretty text-destructive">
-          Couldn&apos;t start the sign-in: {connect.error.message}
-        </p>
-      )}
-      {disconnect.error && (
-        <p role="alert" className="text-xs text-pretty text-destructive">
-          Couldn&apos;t disconnect: {disconnect.error.message}
-        </p>
-      )}
     </li>
   );
 }
