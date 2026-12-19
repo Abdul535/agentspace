@@ -80,7 +80,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
     setInput((current) => [...texts, current].filter(Boolean).join("\n\n")),
   );
   // While attached to a run, its snapshot is the transcript; the fetched one may be missing what it saved since.
-  const messages = [...(run.base ?? session.data?.messages ?? []), ...run.messages];
+  // The prompt just sent goes last until its saved copy arrives, so sending never leaves the chat blank.
+  const messages = [...(run.base ?? session.data?.messages ?? []), ...run.messages, ...(run.sent ? [run.sent] : [])];
   // Each turn that wrote files gets an undo control under it (ADR-050); `undoTarget` is the one being undone.
   const snapshots = useTurnSnapshots(sessionId);
   const [undoTarget, setUndoTarget] = useState<string | null>(null);
@@ -177,6 +178,21 @@ export function Chat({ sessionId }: { sessionId: string }) {
     branchedAt !== null &&
     (session.data?.branch_has_files ?? false) &&
     !messages.slice(branchedAt).some((m) => m.role === "notice");
+
+  // Between a send (or a finished step) and the next words nothing streams: say the agent is on it.
+  // Left out when something else on screen already says what the run is doing or waiting for.
+  const working =
+    run.running &&
+    !run.draft &&
+    !run.draftThinking &&
+    run.pendingTools.size === 0 &&
+    run.approval === null &&
+    run.retry === null &&
+    !run.compacting &&
+    !run.workspaceStarting &&
+    !run.reconnecting &&
+    !run.undoing &&
+    !copyingFiles;
 
   // After a message: its turn's undo, "Branched here" on a branch, and links to the branches made from it.
   const afterMessage = new Map<number, ReactNode>(undoControls);
@@ -454,6 +470,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 toolOutput={run.toolOutput}
                 toolDetails={run.toolDetails}
                 running={run.running}
+                working={working}
                 approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
                 afterMessage={afterMessage}
                 actionsFor={parentId ? undefined : actionsFor}
@@ -478,11 +495,11 @@ export function Chat({ sessionId }: { sessionId: string }) {
               Connection lost. Reconnecting…
             </p>
           )}
-          {/* Faded in after a second, so a run a worker takes at once (always, in dev) never flashes it. */}
+          {/* Faded in late: a run a worker took at once still looks queued while it connects to its MCP servers. */}
           {run.waitingForWorker && (
             <p
               role="status"
-              className="mb-3 flex animate-in items-center gap-2 text-sm text-pretty text-muted-foreground fade-in fill-mode-backwards delay-1000"
+              className="mb-3 flex animate-in items-center gap-2 text-sm text-pretty text-muted-foreground fade-in fill-mode-backwards delay-3000"
             >
               <Loader2 className="size-4 shrink-0 animate-spin" />
               Waiting for a free worker… Your message is saved, and the reply starts as soon as one is free. Stop

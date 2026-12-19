@@ -19,6 +19,7 @@ from test_mcp import ADMIN_TOKEN
 from test_mcp_http import FakeRemoteServer
 from test_runs import sse_events
 
+from agentspace.agent.tool import ToolContext
 from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
 from agentspace.config import Settings
@@ -26,6 +27,7 @@ from agentspace.main import create_app
 from agentspace.mcp.composio import API_BASE, TOOL_NOTES, UNASKED_TOOLS, Composio, key_fingerprint
 from agentspace.mcp.egress import GuardedTransport
 from agentspace.mcp.manager import HttpServer, McpManager
+from agentspace.mcp.tools import McpArgs
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.models import ComposioSessionRow, UserRow
 from agentspace.workspace.local import LocalWorkspace
@@ -286,6 +288,114 @@ async def test_our_sign_in_rules_come_after_composios_own_words(db_factory: Any,
     for name, description in described.items():
         # A tool without a note keeps Composio's description as it is.
         assert description == f"{name} (fake)" + (f"\n\n{notes[name]}" if name in notes else "")
+
+
+class GatedMcp(ComposioMcp):
+    """The MCP server, answering only while its gate is open, or not at all while `down`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.down = False
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        """Wait for the gate, then answer (404, which is never retried, while down)."""
+        await self.gate.wait()
+        return httpx.Response(404, text="down") if self.down else self(request)
+
+
+def gated_manager(server: GatedMcp, wait_timeout: float = 5) -> McpManager:
+    """A manager whose remote servers are all `server`."""
+    return McpManager(
+        wait_timeout=wait_timeout,
+        make_http_transport=lambda: GuardedTransport(
+            httpx.MockTransport(server.answer), resolve=FakeDns({"backend.composio.dev": [["34.120.1.1"]]})
+        ),
+    )
+
+
+def remembered(session_id: str = "trs_1") -> HttpServer:
+    """A Composio session's server, whose tools are remembered between chats (ADR-071)."""
+    return HttpServer(
+        id="composio",
+        name="composio",
+        url=mcp_url(session_id),
+        headers=(("x-api-key", KEY),),
+        remember_tools=True,
+    )
+
+
+async def test_the_next_chat_gets_remembered_tools_without_waiting_and_can_call_them(tmp_path: Path) -> None:
+    server = GatedMcp()
+    manager = gated_manager(server)
+    workspace = LocalWorkspace(tmp_path)
+    try:
+        first = await manager.tools_for("s1", workspace, [remembered()])
+        server.gate.clear()
+        # The server answers nothing now: waiting for it would hit this timeout.
+        second = await asyncio.wait_for(manager.tools_for("s2", workspace, [remembered()]), timeout=1)
+        assert [t.name for t in second] == [t.name for t in first] != []
+        search = next(t for t in second if t.name.endswith(SEARCH))
+        # A call made before the background connect is done waits for that same connect.
+        call = asyncio.create_task(
+            search.execute(McpArgs.model_validate({"text": "hello"}), ToolContext(workspace=workspace))
+        )
+        await asyncio.sleep(0)
+        assert not call.done()
+        server.gate.set()
+        result = await asyncio.wait_for(call, timeout=5)
+        assert "hello" in str(result.content)
+    finally:
+        await manager.shutdown()
+
+
+async def test_another_users_session_is_asked_and_never_gets_the_remembered_tools(tmp_path: Path) -> None:
+    server = GatedMcp()
+    manager = gated_manager(server, wait_timeout=0.1)
+    workspace = LocalWorkspace(tmp_path)
+    try:
+        assert await manager.tools_for("s1", workspace, [remembered("trs_1")])
+        server.gate.clear()
+        assert await manager.tools_for("s2", workspace, [remembered("trs_2")]) == []
+    finally:
+        await manager.shutdown()
+
+
+async def test_a_changed_tool_list_joins_the_run_after_and_a_failed_refresh_forgets_it(tmp_path: Path) -> None:
+    server = GatedMcp()
+    manager = gated_manager(server)
+    workspace = LocalWorkspace(tmp_path)
+
+    async def offered(session_id: str) -> int:
+        """How many tools a new chat gets, once its background refresh has ended too."""
+        tools = await manager.tools_for(session_id, workspace, [remembered()])
+        await asyncio.gather(*manager.refreshing)
+        return len(tools)
+
+    try:
+        assert await offered("s1") == 4
+        server.server.tools = server.server.tools[:1]
+        assert await offered("s2") == 4  # still the remembered list; this run's refresh hears the new one
+        assert await offered("s3") == 1
+        server.down = True
+        assert await offered("s4") == 1
+        assert await offered("s5") == 0  # forgotten: asked again, and the server is down
+    finally:
+        await manager.shutdown()
+
+
+async def test_an_old_list_is_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = GatedMcp()
+    manager = gated_manager(server, wait_timeout=0.1)
+    workspace = LocalWorkspace(tmp_path)
+    try:
+        assert await manager.tools_for("s1", workspace, [remembered()])
+        monkeypatch.setattr("agentspace.mcp.manager.TOOL_LIST_MAX_AGE_S", -1)
+        server.gate.clear()
+        assert await manager.tools_for("s2", workspace, [remembered()]) == []
+    finally:
+        await manager.shutdown()
 
 
 # --- Through the API and the worker ---

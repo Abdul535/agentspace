@@ -148,6 +148,7 @@ class Composio:
             headers=(("x-api-key", self.api_key),),
             unasked_tools=UNASKED_TOOLS,
             tool_notes=TOOL_NOTES,
+            remember_tools=True,
         )
 
     async def apps(

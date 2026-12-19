@@ -13,8 +13,9 @@ import {
   errorMessage,
   type Mention,
   type Message,
+  type UserMessage,
 } from "./client";
-import { textOf } from "./content";
+import { textOf, typedPrompt } from "./content";
 import { mayHaveWritten, refreshFiles } from "./files";
 import { queryKeys } from "./queries";
 import {
@@ -45,6 +46,8 @@ type RunState = {
   base: Message[] | null;
   /** Messages finished during this run, shown until the refetched transcript has them. */
   messages: Message[];
+  /** The prompt just sent, shown at once; null once the server sends back its saved copy or refuses it. */
+  sent: UserMessage | null;
   /** Text of the assistant message being streamed; null when none is streaming. */
   draft: string | null;
   /** Reasoning of the assistant message being streamed, which arrives before its text (ADR-012); null when none. */
@@ -80,6 +83,7 @@ const idle: RunState = {
   running: false,
   base: null,
   messages: [],
+  sent: null,
   draft: null,
   draftThinking: null,
   pendingTools: new Set(),
@@ -132,6 +136,7 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         ...s,
         base: event.messages,
         messages: [],
+        sent: null,
         draft,
         draftThinking: thinking || null,
         pendingTools: new Set(event.pending_tools),
@@ -151,7 +156,16 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       }
       return s;
     case "message_end":
-      return { ...s, messages: [...s.messages, event.message], draft: null, draftThinking: null };
+      return {
+        ...s,
+        messages: [...s.messages, event.message],
+        // In the same update as the saved copy arrives, so the prompt never shows twice or blinks.
+        sent: event.message.role === "user" ? null : s.sent,
+        // The prompt's own copy comes before `run_queued`, so a message after it means a worker has the run.
+        waitingForWorker: false,
+        draft: null,
+        draftThinking: null,
+      };
     case "tool_execution_start":
       return { ...s, pendingTools: new Set(s.pendingTools).add(event.tool_call_id) };
     case "tool_execution_update": {
@@ -218,11 +232,14 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
   // Reads one run stream into state; when it ends, swaps the live copy for the saved transcript.
   // A stream that drops before the run ends is reopened after the last event seen (ADR-028).
-  async function listen(open: (signal: AbortSignal) => AsyncGenerator<RunStreamItem>, undoing = false) {
+  async function listen(
+    open: (signal: AbortSignal) => AsyncGenerator<RunStreamItem>,
+    { undoing = false, sent = null }: { undoing?: boolean; sent?: UserMessage | null } = {},
+  ) {
     if (controller.current) return;
     const abort = new AbortController();
     controller.current = abort;
-    setState({ ...idle, running: true, undoing });
+    setState({ ...idle, running: true, undoing, sent });
 
     let error: string | null = null;
     let started = false;
@@ -279,7 +296,10 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           // Stopped on purpose, refused by the server, or failed before the run sent anything: don't retry.
           if (abort.signal.aborted) break;
           if (e instanceof HttpError || lastId === null) {
-            error = e instanceof Error ? e.message : String(e);
+            const reason = e instanceof Error ? e.message : String(e);
+            error = reason;
+            // Never saved as far as we know: gone with its reason shown, not left looking sent.
+            setState((s) => ({ ...s, sent: null, error: reason }));
             break;
           }
         }
@@ -349,7 +369,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         if (!started && e instanceof HttpError) onRefused?.();
         throw e;
       }
-    });
+    }, { sent: typedPrompt(content, images) });
   }
 
   // Have the agent answer the transcript as it stands, e.g. after an error, a stop or a server restart.
@@ -374,7 +394,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
   // Put the files back to how they were before a turn (ADR-050); runs like any other run of the session.
   function undo(snapshotId: string) {
-    void listen((signal) => streamUndo(sessionId, snapshotId, signal), true);
+    void listen((signal) => streamUndo(sessionId, snapshotId, signal), { undoing: true });
   }
 
   function updateQueued(next: QueuedMessage[]) {

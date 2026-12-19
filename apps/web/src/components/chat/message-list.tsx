@@ -49,6 +49,7 @@ export function MessageList({
   toolDetails,
   approvals,
   running,
+  working,
   afterMessage,
   actionsFor,
   replaced,
@@ -62,6 +63,8 @@ export function MessageList({
   approvals: Approvals;
   /** A run is going: a discarded try at the end awaits its retry, and a call with no result is still running rather than unfinished. */
   running: boolean;
+  /** The run is going but has nothing to show yet, so a "Working…" line holds the reply's place. */
+  working: boolean;
   /** Extra controls placed after a message, by its index: each turn's undo (ADR-050), branch markers (ADR-054). */
   afterMessage?: Map<number, ReactNode>;
   /** Actions under a prompt or a reply, by index: "Branch from here" and "Edit and resend" (ADR-054). */
@@ -155,11 +158,13 @@ export function MessageList({
         );
       })}
       {draftThinking && <Thinking text={draftThinking} streaming={!draft} />}
-      {draft !== null && (
+      {/* An empty draft has no words yet; "Working…" stands in for it. */}
+      {draft && (
         <Streamdown plugins={plugins} isAnimating animated={streamAnimation}>
           {draft}
         </Streamdown>
       )}
+      {working && <Working />}
     </div>
   );
 }
@@ -367,6 +372,19 @@ function Thinking({ text, streaming = false }: { text: string; streaming?: boole
         {text}
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+// The agent is on it but has nothing to show yet. Faded in after a moment, so quick gaps between steps never flash it.
+function Working() {
+  return (
+    <p
+      role="status"
+      className="flex animate-in items-center gap-2 self-start text-sm text-muted-foreground fade-in fill-mode-backwards delay-200"
+    >
+      <span className="size-1.5 animate-pulse rounded-full bg-primary motion-reduce:animate-none" aria-hidden />
+      Working…
+    </p>
   );
 }
 

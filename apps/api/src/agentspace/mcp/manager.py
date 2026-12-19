@@ -4,7 +4,8 @@ Each session gets its own server connections, made on its first run. A stdio ser
 starts through the run's workspace (on this server, or in the session's sandbox,
 ADR-036); a remote one is reached over HTTP from this server only (§3). Both are closed
 after a while idle. A run waits a short time for servers to connect; a server that
-is slow keeps connecting in the background and joins a later run. A dead connection
+is slow keeps connecting in the background and joins a later run. A built-in server
+whose tools we heard recently isn't waited for at all (ADR-071). A dead connection
 (a crash, or a sandbox that stopped) is made again on the next call.
 """
 
@@ -25,6 +26,11 @@ from agentspace.mcp.tools import GetClient, McpTool, mcp_tool_name
 from agentspace.workspace import Workspace
 
 log = logging.getLogger(__name__)
+
+# How old a remembered tool list may be (ADR-071). Every run refreshes it, so only a quiet user's list gets this old.
+TOOL_LIST_MAX_AGE_S = 3600
+# Remembered lists kept in one process, one per user of a built-in server; past it the oldest is dropped.
+TOOL_LISTS_KEPT = 500
 
 
 # TS: frozen=True makes the fields readonly; `==` compares field by field, which spots a changed config.
@@ -51,6 +57,8 @@ class HttpServer:
     """Tools of this server that run without asking (ADR-067): only a built-in server sets it, never a user's."""
     tool_notes: tuple[tuple[str, str], ...] = ()
     """Our own words after a tool's description, by tool name (ADR-070): only a built-in server sets it."""
+    remember_tools: bool = False
+    """Offer the tools last heard and connect in the background (ADR-071): only a built-in server sets it."""
 
 
 # TS: a union type; `match config: case HttpServer():` narrows it like a check on a discriminant.
@@ -156,6 +164,14 @@ class SessionConnections:
     last_used: float = field(default_factory=time.monotonic)
 
 
+@dataclass(frozen=True)
+class ToolList:
+    """The tools a server last offered, and when it said so."""
+
+    tools: list[McpToolInfo]
+    heard_at: float
+
+
 class McpManager:
     """Every session's MCP connections, in this process's memory, like runs (ADR-007)."""
 
@@ -183,6 +199,10 @@ class McpManager:
         self.auth_for = auth_for
         """Each remote server's OAuth token source (ADR-047), so a signed-in server gets its bearer token."""
         self.sessions: dict[str, SessionConnections] = {}
+        self.tool_lists: dict[ServerConfig, ToolList] = {}
+        """Tools last heard from `remember_tools` servers, by config, so an edited one or another user's never mixes."""
+        self.refreshing: set[asyncio.Task[None]] = set()
+        """Background connects of those servers, kept so shutdown can cancel them."""
         self.reaper: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -245,9 +265,40 @@ class McpManager:
         return tools
 
     async def _list(self, conn: Connection) -> list[McpToolInfo]:
-        """The server's tools, connecting first if needed."""
-        client = await conn.get_client()
-        return await client.list_tools()
+        """The server's tools: the ones last heard if it allows that, else asked for, connecting first if needed."""
+        saved = self.tool_lists.get(conn.config)
+        if saved is None or time.monotonic() - saved.heard_at > TOOL_LIST_MAX_AGE_S:
+            return await self._ask(conn)
+        # Connects now, while the model writes, so the first call usually finds the server ready.
+        task = asyncio.create_task(self._refresh(conn))
+        self.refreshing.add(task)
+        task.add_done_callback(self.refreshing.discard)
+        return saved.tools
+
+    async def _ask(self, conn: Connection) -> list[McpToolInfo]:
+        """Ask the server for its tools, connecting first if needed, and remember them if it allows that."""
+        try:
+            client = await conn.get_client()
+            tools = await client.list_tools()
+        except Exception:
+            # Not offered from memory again until it answers: the next run waits for it and may go on without it.
+            self.tool_lists.pop(conn.config, None)
+            raise
+        if isinstance(conn.config, HttpServer) and conn.config.remember_tools:
+            # Popped first, so a refreshed list moves to the end and the first one is the oldest.
+            self.tool_lists.pop(conn.config, None)
+            self.tool_lists[conn.config] = ToolList(tools, time.monotonic())
+            if len(self.tool_lists) > TOOL_LISTS_KEPT:
+                # TS: `next(iter(d))` is the first key, like `map.keys().next().value`.
+                del self.tool_lists[next(iter(self.tool_lists))]
+        return tools
+
+    async def _refresh(self, conn: Connection) -> None:
+        """Connect and hear the tools again in the background; a failure only means the next run asks and waits."""
+        try:
+            await self._ask(conn)
+        except Exception as exc:
+            log.warning("MCP server %s: refreshing its tools failed: %s", conn.config.name, exc)
 
     def _client_getter(self, session: SessionConnections, conn: Connection) -> GetClient:
         """For a tool: its server's client, marking the session as in use."""
@@ -285,4 +336,7 @@ class McpManager:
             self.reaper.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self.reaper
+        for task in self.refreshing:
+            task.cancel()
+        await asyncio.gather(*self.refreshing, return_exceptions=True)
         await asyncio.gather(*(self.close_session(sid) for sid in list(self.sessions)))
