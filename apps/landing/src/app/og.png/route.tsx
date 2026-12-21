@@ -24,7 +24,10 @@ export function GET() {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 16, fontSize: 32, fontWeight: 700 }}>
-        <div style={{ width: 28, height: 28, background: "#f5c518" }} />
+        <svg width="40" height="40" viewBox="0 0 32 32">
+          <path d="M11 3H3v26h8M21 3h8v26h-8" fill="none" stroke="#ececec" strokeWidth="3" />
+          <rect x="11" y="11" width="10" height="10" fill="#f5c518" />
+        </svg>
         {SITE.name}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>

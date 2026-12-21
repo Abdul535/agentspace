@@ -61,7 +61,11 @@ function SiteHeader() {
     <header className="sticky top-0 z-10 border-b bg-sidebar">
       <div className="mx-auto flex h-12 max-w-6xl items-center gap-6 px-4 sm:px-6">
         <a href="#top" className="flex items-center gap-2 text-[13px] font-bold tracking-tight">
-          <span aria-hidden className="size-3 bg-primary" />
+          {/* The brackets mark: the space (brackets) around the agent (yellow square). */}
+          <svg viewBox="0 0 32 32" aria-hidden="true" className="size-4 shrink-0">
+            <path d="M11 3H3v26h8M21 3h8v26h-8" fill="none" stroke="currentColor" strokeWidth="3" />
+            <rect x="11" y="11" width="10" height="10" className="fill-primary" />
+          </svg>
           {SITE.name}
         </a>
         <nav aria-label="Sections" className="hidden items-center gap-5 text-[12.5px] text-muted-foreground sm:flex">
