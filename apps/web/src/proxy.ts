@@ -35,6 +35,6 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Not the API (it checks its own token), Next's assets or the favicon.
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"],
+  // Not the API (it checks its own token), Next's assets or the logo files, so signed-out pages still get a tab icon.
+  matcher: ["/((?!api|_next/static|_next/image|icon.svg|logo.svg).*)"],
 };
