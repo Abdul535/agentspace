@@ -1,0 +1,333 @@
+"""The load-test scenarios. Each sets up its chats first, then runs its load while the sampler reads the servers.
+
+- `burst_send`: many prompts sent at the same moment, the cliff of scaling item #1 (a request holding two database
+  connections).
+- `open_streams`: many chat streams held open while a few runs start and stop, the cliff of item #2 (one Redis
+  connection per open stream).
+- `steady`: people using the app for a while: the sidebar polling, chats opened, prompts sent and replies read.
+"""
+
+import asyncio
+import contextlib
+import random
+import uuid
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from functools import partial
+
+import httpx
+
+from agentspace.evals.signin import SignIn
+from loadtest.client import SEND, Api
+from loadtest.fake_model import MODEL, ReplyShape, prompt
+from loadtest.report import Call, Recorder, error_summary
+from loadtest.sampler import Sampler
+
+SETUP_AT_ONCE = 4
+"""Setup calls in flight at once: few enough that setting up never trips the limits a scenario measures."""
+IDLE_POLL_SECONDS = 10.0
+RUNNING_POLL_SECONDS = 2.0
+"""How often the sidebar refetches the chat list: `useSessions` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
+NEW_CHAT_SHARE = 0.2
+"""How often a person in `steady` starts a new chat instead of going back to one of theirs."""
+STOP_AFTER_SECONDS = 1.0
+"""How long a churned run streams before its person presses Stop."""
+STOPPED_WITHIN_SECONDS = 30.0
+"""How long a churned run may take from its prompt to its end, Stop included, before it counts as a `timeout`."""
+WRAP_UP_SECONDS = 10.0
+"""How long after the hold ends a churned run still in flight may take to end, so a failed Stop can't stretch the
+load by `STOPPED_WITHIN_SECONDS`; a healthy start-and-stop takes about a second."""
+
+
+class ScenarioError(Exception):
+    """The scenario couldn't set itself up, so it measured nothing; says what failed."""
+
+
+# TS: @dataclass writes the constructor from the annotated fields below.
+@dataclass
+class Bench:
+    """What a scenario runs with: the API's HTTP client, its sign-in, the recorder and a way to sample the servers."""
+
+    http: httpx.AsyncClient
+    recorder: Recorder
+    signin: SignIn | None
+    """Signs a token for each new user; None on a no-login API, where every simulated user is the one local user."""
+    measure: Callable[[], Sampler]
+    """A new sampler, for `async with bench.measure() as sampler:` around the load."""
+
+    def user(self) -> Api:
+        """A new simulated user: a fresh user id with its own token, or the local user on a no-login API."""
+        token = self.signin.token(str(uuid.uuid4())) if self.signin is not None else None
+        return Api(self.http, self.recorder, token)
+
+    @property  # TS: a getter: `bench.people`, no call
+    def people(self) -> str:
+        """How the title names the simulated users."""
+        return "users" if self.signin is not None else "chats of the one local user"
+
+
+@dataclass(frozen=True)  # TS: frozen=True makes instances read-only, like Readonly<T>
+class Outcome:
+    """What a scenario found besides its calls: what ran, its own findings, and the server samples."""
+
+    title: str
+    notes: list[str]
+    sampler: Sampler
+    runs: int | None
+    """Runs that went from prompt to end during the load, to give Redis commands per run; None when runs that
+    started before the load (open-streams' held ones) make that number meaningless."""
+
+
+async def burst_send(bench: Bench, *, sends: int, shape: ReplyShape) -> Outcome:
+    """`sends` users send a prompt at the same moment, then read their replies to the end."""
+    users = [bench.user() for _ in range(sends)]
+    chats = await new_chats(bench.recorder, users)
+    go = asyncio.Event()  # TS: like a promise anyone can resolve with `go.set()`; `await go.wait()` waits for it
+
+    async def send(user: Api, chat: str) -> Call:
+        """Wait at the line, then send and read the reply."""
+        await go.wait()
+        return await user.send(chat, prompt(shape))
+
+    bench.recorder.phase = "load"
+    # TS: `async with` is like `await using`: the sampler starts here and stops when the block ends, even on an error.
+    async with bench.measure() as sampler:
+        # TS: like Promise.all over the tasks it starts, but it also cancels the others if one throws.
+        async with asyncio.TaskGroup() as group:
+            sending = [group.create_task(send(user, chat)) for user, chat in zip(users, chats, strict=True)]
+            await asyncio.sleep(0.1)  # every task is waiting on `go` by now
+            go.set()
+    answered = sum(task.result().ok for task in sending)
+    return Outcome(
+        title=f"burst-send: {sends} prompts sent at the same moment by {sends} {bench.people}",
+        notes=[f"{answered} of {sends} were queued and answered to the end."],
+        sampler=sampler,
+        runs=answered,
+    )
+
+
+async def open_streams(bench: Bench, *, streams: int, chats: int, hold: float, ramp: float, churn: int) -> Outcome:
+    """`streams` chat streams opened over `ramp` seconds on `chats` running chats and held for `hold` seconds, while
+    `churn` other users keep starting a run and stopping it."""
+    # One piece a second, for longer than the setup, the ramp and the hold together; stopped once the hold ends.
+    long_run = ReplyShape(pieces=int(ramp + hold) + 120, piece_ms=1000)
+    holders = [bench.user() for _ in range(chats)]
+    churners = [bench.user() for _ in range(churn)]
+    held_chats = await new_chats(bench.recorder, holders)
+    churn_chats = await new_chats(bench.recorder, churners)
+    everyone = list(zip(holders + churners, held_chats + churn_chats, strict=True))
+    try:
+        # TS: partial(f, a, b=1) is `() => f(a, { b: 1 })`: a call to make later.
+        start = [
+            partial(user.send, chat, prompt(long_run), stop_at="agent_start")
+            for user, chat in zip(holders, held_chats, strict=True)
+        ]
+        started = await at_most(SETUP_AT_ONCE, start)
+        if failed := [call for call in started if not call.ok]:  # TS: `:=` assigns and tests at once
+            raise ScenarioError(f"{len(failed)} of {chats} chats couldn't start their run: {error_summary(failed)}.")
+
+        loop = asyncio.get_running_loop()
+        bench.recorder.phase = "load"
+        async with bench.measure() as sampler, asyncio.TaskGroup() as group:
+            until = loop.time() + ramp + hold
+            watching = [
+                group.create_task(watch_later(holders[i % chats], held_chats[i % chats], ramp * i / streams, until))
+                for i in range(streams)
+            ]
+            for user, chat in zip(churners, churn_chats, strict=True):
+                group.create_task(churn_until(user, chat, until))
+    finally:
+        # Stop every run still going (the held ones, a churned one whose Stop failed), even when the load failed.
+        bench.recorder.phase = "cleanup"
+        await at_most(SETUP_AT_ONCE, [partial(user.stop, chat) for user, chat in everyone])
+
+    watched = [task.result() for task in watching]
+    held = sum(call.ok for call in watched)
+    notes = [
+        f"{streams} streams opened over {ramp:.0f} s on {chats} running chats and held for {hold:.0f} s: "
+        f"{held} stayed open to the end"
+        + (f", {streams - held} failed ({error_summary(watched)})." if held < streams else ".")
+    ]
+    if churn:
+        sends = [call for call in bench.recorder.of("load") if call.route == SEND]
+        stopped = sum(call.ok for call in sends)
+        notes.append(
+            f"Meanwhile {other_users(churn)} sent {len(sends)} prompts, each to start a run and press Stop: "
+            f"{stopped} ran and stopped cleanly."
+        )
+    return Outcome(
+        title=f"open-streams: {streams} chat streams held open, {other_users(churn)} starting and stopping runs",
+        notes=notes,
+        sampler=sampler,
+        runs=None,
+    )
+
+
+def other_users(count: int) -> str:
+    """`1 other user` or `2 other users`."""
+    return f"{count} other user" + ("" if count == 1 else "s")
+
+
+async def watch_later(user: Api, chat: str, delay: float, until: float) -> Call:
+    """Open the chat's stream after `delay` seconds, as one more open tab, and hold it until `until`."""
+    await asyncio.sleep(delay)
+    return await user.watch(chat, until=until)
+
+
+async def churn_until(user: Api, chat: str, until: float) -> None:
+    """Start a run, let it stream a moment, press Stop, and again, until `until`."""
+    loop = asyncio.get_running_loop()
+    long_run = ReplyShape(pieces=600, piece_ms=1000)
+    while loop.time() < until:
+        timeout = min(STOPPED_WITHIN_SECONDS, until + WRAP_UP_SECONDS - loop.time())
+        await start_and_stop(user, chat, long_run, timeout=timeout)
+        await asyncio.sleep(STOP_AFTER_SECONDS)
+
+
+async def start_and_stop(user: Api, chat: str, shape: ReplyShape, *, timeout: float) -> None:
+    """Send a prompt, press Stop once a worker has started its run, and read its stream to the end; a run not over
+    `timeout` seconds after the prompt fails as `timeout`."""
+    started = asyncio.Event()
+
+    def on_event(kind: str) -> None:
+        """Note when the worker starts the run."""
+        if kind == "agent_start":
+            started.set()
+
+    send = user.send(chat, prompt(shape), expect="aborted", on_event=on_event, timeout=timeout)
+    sending = asyncio.create_task(send)
+    waiting = asyncio.create_task(started.wait())
+    await asyncio.wait({sending, waiting}, return_when=asyncio.FIRST_COMPLETED)
+    waiting.cancel()
+    if sending.done():
+        # It failed before a run started. A chat still busy with an earlier run (a Stop that failed) gets Stop
+        # pressed, as its person would, so the next prompt can start one.
+        if sending.result().error == "http 409":
+            await user.stop(chat)
+        return
+    await asyncio.sleep(STOP_AFTER_SECONDS)
+    await user.stop(chat)
+    await sending
+
+
+async def steady(
+    bench: Bench, *, users: int, duration: float, think: tuple[float, float], shape: ReplyShape, seed: int
+) -> Outcome:
+    """`users` people for `duration` seconds: each sidebar polls while they open chats, send prompts and read
+    the replies, with `think` seconds (a random span) between one reply and their next prompt."""
+    loop = asyncio.get_running_loop()
+    people = [bench.user() for _ in range(users)]
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler, asyncio.TaskGroup() as group:
+        until = loop.time() + duration
+        # People arrive over the first quarter of the run (10 s at most), not all in the same instant.
+        ramp = min(10.0, duration / 4)
+        visits = [
+            group.create_task(visit(person, random.Random(seed + i), until, ramp, think, shape))
+            # TS: enumerate gives [index, item] pairs, like array.entries().
+            for i, person in enumerate(people)
+        ]
+    replies = sum(task.result() for task in visits)
+    made = sum(call.ok for call in bench.recorder.of("load") if call.route == "POST /sessions")
+    return Outcome(
+        title=(
+            f"steady: {users} {bench.people} for {duration:.0f} s, thinking {think[0]:g}-{think[1]:g} s between prompts"
+        ),
+        notes=[f"{replies} replies read to the end ({replies / duration:.1f} a second); {made} chats made."],
+        sampler=sampler,
+        runs=replies,
+    )
+
+
+async def visit(
+    user: Api, rng: random.Random, until: float, ramp: float, think: tuple[float, float], shape: ReplyShape
+) -> int:
+    """One person until `until`: their sidebar polls while they open chats, send prompts and read the replies.
+
+    Returns how many replies they read to the end.
+    """
+    loop = asyncio.get_running_loop()
+    await asyncio.sleep(rng.uniform(0, ramp))
+    sidebar = Sidebar(user)
+    chats: list[str] = []
+    replies = 0
+    # The sidebar polls beside the person until `until`; the group waits for it, or cancels it if they fail.
+    async with asyncio.TaskGroup() as group:
+        group.create_task(sidebar.poll(until))
+        while True:
+            await asyncio.sleep(rng.uniform(*think))
+            if loop.time() >= until:
+                break
+            if not chats or rng.random() < NEW_CHAT_SHARE:
+                chat = await user.create_chat(MODEL)
+                if chat is None:
+                    continue
+                chats.append(chat)
+                sidebar.refresh()
+            else:
+                chat = rng.choice(chats)
+            await user.load_chat(chat)
+            call = await user.send(chat, prompt(shape), on_event=sidebar.follow)
+            replies += call.ok
+            # When a run ends the chat refetches itself and the list (`use-agent-run.ts`).
+            sidebar.refresh()
+            await user.load_chat(chat)
+    return replies
+
+
+class Sidebar:
+    """A person's sidebar chat list, fetched as `useSessions` does: every 10 s, every 2 s while a chat runs."""
+
+    def __init__(self, user: Api) -> None:
+        """`user`'s sidebar, not fetched yet."""
+        self.user = user
+        self.wake = asyncio.Event()
+
+    def refresh(self) -> None:
+        """Fetch now, as the web app's query invalidation does."""
+        self.wake.set()
+
+    def follow(self, kind: str) -> None:
+        """Refresh once a sent prompt's run is queued, as the chat does on its stream's first event."""
+        if kind == "run_queued":
+            self.refresh()
+
+    async def poll(self, until: float) -> None:
+        """Fetch the list until `until`: 2 s after the last fetch while a chat runs, 10 s otherwise, or on refresh."""
+        loop = asyncio.get_running_loop()
+        while loop.time() < until:
+            self.wake.clear()
+            chats = await self.user.list_chats()
+            running = any(chat.get("running") for chat in chats or [])
+            wait = RUNNING_POLL_SECONDS if running else IDLE_POLL_SECONDS
+            # TS: like try { ... } catch (e) { if (!(e instanceof TimeoutError)) throw e }: waking up is optional.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(min(loop.time() + wait, until)):
+                    await self.wake.wait()
+
+
+async def new_chats(recorder: Recorder, users: list[Api]) -> list[str]:
+    """One chat on the load-test model per user, made a few at a time; `ScenarioError` if any can't be made."""
+    made = await at_most(SETUP_AT_ONCE, [partial(user.create_chat, MODEL) for user in users])
+    chats = [chat for chat in made if chat is not None]
+    if len(chats) < len(users):
+        failed = [call for call in recorder.of("setup") if not call.ok]
+        raise ScenarioError(
+            f"{len(users) - len(chats)} of {len(users)} chats couldn't be made: {error_summary(failed)}."
+        )
+    return chats
+
+
+# TS: `at_most[T]` is a generic function, like `async function atMost<T>(...)`.
+async def at_most[T](limit: int, jobs: Iterable[Callable[[], Awaitable[T]]]) -> list[T]:
+    """Run the jobs, at most `limit` at a time; their results in order."""
+    gate = asyncio.Semaphore(limit)
+
+    async def run(job: Callable[[], Awaitable[T]]) -> T:
+        """One job, once the gate lets it through."""
+        async with gate:
+            return await job()
+
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(run(job)) for job in jobs]
+    return [task.result() for task in tasks]

@@ -1,0 +1,118 @@
+# Load test
+
+A repeatable load test for the API (scaling item #0 in `.agents/notes/scaling-todo.md`). Run a scenario before and
+after a scaling fix and compare the two reports. It never calls a real model, so a run costs nothing.
+
+## Run it
+
+From `apps/api`, with the local Postgres and Redis up (`bash ../../scripts/db.sh --server`):
+
+```sh
+uv run python -m loadtest burst-send     # 10 prompts at the same moment (item #1)
+uv run python -m loadtest open-streams   # 150 chat streams held open while runs start and stop (item #2)
+uv run python -m loadtest steady         # 20 people using the app for 60 s
+uv run python -m loadtest steady --help  # every scenario's sizes, such as --users 50 --duration 120
+```
+
+Each takes under a minute and a half at its default sizes. The report is printed and saved with the servers' logs in
+`loadtest/.runs/<run>/` (`report.txt`, `report.json` with every sample, `api.log`, `worker.log`). The command exits 0
+when nothing failed, 1 when the load hit errors, and 2 when the scenario couldn't run.
+
+For each run the tool starts, and afterwards stops and deletes:
+
+- one API process, as the production image runs it: uvicorn, no reload, no embedded worker;
+- one run worker process (ADR-037), as production runs it beside the API;
+- a fresh database `agentspace_loadtest_<run>` on the local Postgres and the Redis key prefix
+  `agentspace-loadtest:<run>:`, so the dev database and other checkouts are untouched (`--keep` keeps the database
+  and the chats' data folder).
+
+Ctrl-C and `kill` clean up too; only `kill -9` leaves the servers and the database behind. It refuses to run when the
+API, `AGENTSPACE_DATABASE_URL` or `AGENTSPACE_REDIS_URL` points anywhere but this machine.
+
+## The fake model
+
+Load-test chats use the model id `loadtest/fake`. The stock app has no setting or model id for the fake provider
+(`agentspace/ai/providers/fake.py`; only the tests and the evals' `eval/oracle` use it), so the load-test servers
+(`server.py` for the API, `worker.py` for the worker) start the real app and swap its provider source and model catalog
+for `fake_model.py`: `FakeProvider` replies paced like a streaming model. A prompt's directive sets a reply's shape,
+such as `[loadtest pieces=40 piece_ms=50 piece_chars=20]` (40 pieces of 20 characters, one every 50 ms); the scenarios
+set it with `--pieces` and `--piece-ms`. Any other model id gets an error reply, and the servers ignore the OpenRouter,
+Daytona, Composio and Langfuse keys and the hosted Supabase URL in `.env`.
+
+## Users and settings
+
+Each simulated user is a real user with its own id and token. The tool makes a key pair per run, the API checks tokens
+with the production verifier against that public key (the eval API's mechanism, ADR-066 §2), and the user is created
+on its first request as in production. There is no auth backdoor, and per-user limits apply per simulated user as they
+do per person, so they stay at their defaults (`AGENTSPACE_MAX_RUNS_PER_USER` is 3; no scenario gives a user more than
+one run at a time).
+
+Settings that differ from a plain `pnpm dev:api`, and why:
+
+- `AGENTSPACE_WORKER_CONCURRENCY`: one slot per simulated user who can have a run going (production: 8 per worker
+  task), so runs never wait for a free slot and the API is what gets measured. Change it with `--worker-slots`.
+- `AGENTSPACE_EMBEDDED_WORKER=false`, as in production; the memory reflector, web tools, MCP and bash are off, so a
+  run measures only the scenario's load whatever your `.env` turns on.
+
+Any other setting can be changed for one run with `--env`, for example `--env AGENTSPACE_DATABASE_POOL_SIZE=10` to see
+whether a bigger pool moves a cliff. The report's first lines list the code version and the settings that ran.
+
+### Against servers you started yourself
+
+`--api-url` skips starting servers, for example to run the API under a profiler. Start the load-test API and worker on
+a throwaway database (never the shared `postgres` one: the load fills it with chats) and a Redis prefix of their own
+(with the default one, another checkout's dev worker would take their runs):
+
+```sh
+docker exec supabase_db_agentspace psql -U postgres -c 'create database agentspace_loadtest_manual'
+export AGENTSPACE_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55322/agentspace_loadtest_manual
+export AGENTSPACE_REDIS_PREFIX=agentspace-loadtest:manual: AGENTSPACE_DATA_DIR=loadtest/.runs/manual-data
+export AGENTSPACE_EMBEDDED_WORKER=false AGENTSPACE_MEMORY_REFLECTOR_ENABLED=false
+export AGENTSPACE_MAX_RUNS_PER_USER=1000 AGENTSPACE_WORKER_CONCURRENCY=50
+uv run uvicorn --factory loadtest.server:create_app --port 8160 &
+until curl -sf localhost:8160/health >/dev/null; do sleep 0.5; done  # the API has migrated the database
+AGENTSPACE_AUTO_MIGRATE=false uv run python -m loadtest.worker &
+uv run python -m loadtest burst-send --api-url http://127.0.0.1:8160 --api-pid "$(lsof -iTCP:8160 -sTCP:LISTEN -t)"
+```
+
+That API has no login, so every simulated user is the one local user, each with a chat of their own; hence the raised
+`AGENTSPACE_MAX_RUNS_PER_USER`, which would otherwise refuse that user's fourth run at once. The tool samples the
+database named by the same `AGENTSPACE_DATABASE_URL`; `--api-pid` adds the API process's own numbers. Stop both
+servers and drop the database when done.
+
+## The scenarios
+
+- `burst-send`: `--sends` users, each with a chat, send a prompt at the same moment and read the reply to the end.
+  Measures what item #1 is about: a prompt's request holding database connections while it queues its run.
+- `open-streams`: `--chats` running chats (default one per stream) followed by `--streams` open chat streams
+  (`GET /sessions/{id}/events`, a reloaded tab), opened over `--ramp` seconds and held for `--hold`, while `--churn`
+  other users keep starting a run and pressing Stop. Measures item #2: one Redis connection per open stream.
+- `steady`: `--users` people for `--duration` seconds. Each one's sidebar polls the chat list as the web app does
+  (every 10 s, every 2 s while a chat runs, and on each run's start and end); they open a chat (a new one a fifth of
+  the time), send a prompt, read the reply, reload the chat and wait `--think` seconds. `--seed` repeats the choices.
+
+## Reading the report
+
+- Notes: the scenario's own result in a sentence, such as how many streams stayed open to the end.
+- Per route: calls, how many worked, and latency, the time to the answer's status line (a stream's opening), as
+  p50/p95/p99/max. Under a streaming route come its milestones, each timed from the request: `first event` (time to
+  the first stream event), `run queued`, `run started` (a worker took it), `first piece of the reply` and `run ended`.
+- Errors by kind, with what the first one said: `http 500`, `stream cut` (the server ended a stream early), `timeout`,
+  `run <reason>` (a run that ended other than expected, such as `run error`), or a network error's name, such as
+  `ConnectError`.
+- Server numbers, sampled every `--sample-ms` (250) during the load, at their peak with the value before the load in
+  parentheses: the run database's Postgres connections (in use, idle in a transaction, waiting on a lock) and the whole
+  Postgres server's; each server process's open Postgres and Redis connections, CPU (100% is one core) and memory;
+  Redis's connected and blocked clients, connections refused, commands run (in all, the fastest second, per run) and
+  the most-run commands. With the default settings, a process at 10 Postgres connections has its whole pool open
+  (5 + 5 overflow): another request waits up to 10 s for one, then fails. At 100 Redis connections it has its whole
+  redis-py pool (100 by default): another command fails with `Too many connections`. Redis's own numbers cover the
+  whole Redis server, which every checkout's dev servers share, so keep other servers quiet while measuring; the
+  process lines count only the run's own servers.
+- Exceptions the servers it started logged during the load, by kind: the causes behind the client's errors.
+- The load tester's own CPU: near 100% means the tool, not the API, was the bottleneck; use smaller sizes.
+
+## Its tests
+
+`uv run pytest loadtest` runs the tests of the report maths and the fake model. CI's pytest collects only `tests/`,
+so it never runs the load test itself.

@@ -20,7 +20,7 @@ them).
 
 ## Checklist
 
-- [ ] 0. A repeatable load test, so every fix below can be measured
+- [x] 0. A repeatable load test, so every fix below can be measured
 - [ ] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
 - [ ] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
@@ -46,6 +46,15 @@ them).
 streams open, against a local or staging API whose model is the fake provider
 (`apps/api/src/agentspace/ai/providers/fake.py`), so a run costs nothing. It reports errors, p95 latency, database
 pool waits and Redis connections. Run it before and after each fix.
+
+**Baseline** on 5b7b337, default sizes (`apps/api/loadtest/README.md`): `burst-send` 10 → 0 of 10 answered, all
+`http 500` after 10.05 s (the API logged 10 `QueuePool limit ... connection timed out`; 10 to 12 connections idle in a
+transaction); `open-streams` 150 → 98 or 99 held, 51 or 52 cut once the API had 100 Redis connections
+(`MaxConnectionsError`), and about 9 in 10 prompts sent meanwhile got `http 500`; `steady` 20 users for 60 s → no
+errors, 174 replies, p95 20 to 31 ms on every route, first piece of a reply p95 106 ms, about 114 Redis commands per
+run (51 of them `XADD`, for a 40-piece reply).
+
+**Fixed:** `uv run python -m loadtest <burst-send|open-streams|steady>` from `apps/api` starts its own API and run worker on a throwaway database, answers with a paced fake model (`loadtest/fake`) and signs a real token per simulated user, then reports errors by kind, p50/p95/p99 per route, stream milestones, Postgres, Redis and process peaks, and the exceptions the servers logged. Left out: staging runs (it refuses servers not on this machine) and a direct per-request pool-wait timer (pool timeouts from the log and the API's open connections stand in for it).
 
 ## 1. A request holds two database connections (proven)
 
