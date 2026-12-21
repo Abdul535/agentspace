@@ -14,9 +14,15 @@ import { authEnabled, safeNext, type SignInReason } from "@/lib/auth/config";
 // What the panel says under the title, by why the user is here.
 const MESSAGES: Record<SignInReason | "default", string> = {
   default: "Sign in to run agents, each with its own computer.",
-  expired: "Your session ended. Sign in again to pick up where you left off.",
+  expired: "You were signed out. Sign in again to pick up where you left off.",
   "signed-out": "You're signed out. Sign in again whenever you like.",
 };
+
+// A reason as a sentence: a full stop added unless it already ends in one, so "…: {reason}. Try again." never doubles it.
+function asSentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
 
 // The sign-in box: why you're here, any error from the last try, and the Google button.
 export function SignInPanel() {
@@ -59,7 +65,7 @@ export function SignInPanel() {
       {error && (
         <Alert variant="destructive">
           <CircleAlert />
-          <AlertDescription>Google sign-in didn&apos;t finish: {error} Try again.</AlertDescription>
+          <AlertDescription>Google sign-in didn&apos;t finish: {asSentence(error)} Try again.</AlertDescription>
         </Alert>
       )}
 

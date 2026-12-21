@@ -131,8 +131,8 @@ export function ApprovalModePicker({
         </div>
         <AlwaysAllowed allowed={allowed} full={mode === "full"} removing={removing} busy={update.isPending} onAskAgain={askAgain} />
         {update.isError && (
-          <p role="alert" className="px-3 pb-2 text-xs text-destructive">
-            {update.error.message}
+          <p role="alert" className="px-3 pb-2 text-xs text-pretty text-destructive">
+            Couldn&apos;t change the approvals: {update.error.message}
           </p>
         )}
       </PopoverContent>

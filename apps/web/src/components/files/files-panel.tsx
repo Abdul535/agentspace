@@ -42,6 +42,8 @@ export function FilesPanel({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [openFile, setOpenFile] = useState<string | null>(initialFile);
   const [picked, setPicked] = useState<PickedChange | null>(null);
+  // Tabs switched with the arrow keys snap their bar over; a click slides it (DESIGN.md "Motion").
+  const [viaKeys, setViaKeys] = useState(false);
   const fetching = useIsFetching({ queryKey: filesKeys.all(sessionId) }) > 0;
   const changes = changeCount(snapshots);
 
@@ -89,14 +91,21 @@ export function FilesPanel({
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
-            {fetching ? "Refreshing…" : "Refresh (changes made outside a turn, like a background task's)"}
+            {fetching ? "Refreshing…" : "Refresh: show changes from the terminal or background tasks"}
           </TooltipContent>
         </Tooltip>
       </header>
       <Tabs defaultValue="files" className="min-h-0 flex-1 gap-0">
-        <TabsList className="h-9 w-full shrink-0 justify-start gap-0 rounded-none border-b bg-transparent p-0">
-          <PanelTab value="files">All files</PanelTab>
-          <PanelTab value="changes">
+        <TabsList
+          className="group/panel-tabs h-9 w-full shrink-0 justify-start gap-0 rounded-none border-b bg-transparent p-0"
+          data-input={viaKeys ? "keys" : "pointer"}
+          onKeyDown={() => setViaKeys(true)}
+          onPointerDown={() => setViaKeys(false)}
+        >
+          <PanelTab value="files" toward="right">
+            All files
+          </PanelTab>
+          <PanelTab value="changes" toward="left">
             Changes
             {changes > 0 && (
               <span className="border border-input px-1 font-mono text-[10.5px] text-muted-foreground tabular-nums">
@@ -128,14 +137,22 @@ export function FilesPanel({
   );
 }
 
-// A tab in the Workshop style: square, with the yellow selection bar under the active one (DESIGN.md).
-function PanelTab({ value, children }: { value: string; children: React.ReactNode }) {
+// A tab in the Workshop style: square, with the yellow selection bar under the active one (DESIGN.md). Each bar
+// shrinks and grows from the side `toward` the other tab, so switching reads as one bar sliding across.
+function PanelTab({ value, toward, children }: { value: string; toward: "left" | "right"; children: React.ReactNode }) {
   return (
     <TabsTrigger
       value={value}
-      className="h-full flex-none gap-1.5 rounded-none border-0 px-4 text-xs font-semibold text-muted-foreground shadow-none transition-colors duration-150 after:hidden hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground data-[state=active]:shadow-[inset_0_-2px_0_var(--primary)] dark:data-[state=active]:border-0 dark:data-[state=active]:bg-transparent"
+      className="group/tab relative h-full flex-none gap-1.5 rounded-none border-0 px-4 text-xs font-semibold text-muted-foreground shadow-none transition-colors duration-150 after:hidden hover:text-foreground data-[state=active]:bg-transparent data-[state=active]:text-foreground dark:data-[state=active]:border-0 dark:data-[state=active]:bg-transparent"
     >
       {children}
+      <span
+        aria-hidden
+        className={cn(
+          "absolute inset-x-0 bottom-0 h-0.5 scale-x-0 bg-primary transition-transform duration-move ease-in-out group-data-[state=active]/tab:scale-x-100 group-data-[input=keys]/panel-tabs:transition-none motion-reduce:transition-none",
+          toward === "left" ? "origin-left" : "origin-right",
+        )}
+      />
     </TabsTrigger>
   );
 }

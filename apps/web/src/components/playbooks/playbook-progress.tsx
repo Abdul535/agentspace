@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { PlaybookStepMessage } from "@/lib/api/client";
+import { DOCK_ENTER } from "@/lib/motion";
 import type { PlaybookProgress, StepState } from "@/lib/playbooks";
 import { cn } from "@/lib/utils";
 
@@ -42,7 +43,7 @@ export function PlaybookProgressStrip({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="mb-3 border bg-card text-sm motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+      className={cn("mb-3 border bg-card text-sm", DOCK_ENTER)}
     >
       <div className="flex min-h-9 items-center gap-2 bg-muted px-3 py-1.5">
         <CollapsibleTrigger

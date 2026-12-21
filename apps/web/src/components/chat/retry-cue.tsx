@@ -29,6 +29,7 @@ export function RetryCue({ retry }: { retry: AutoRetry }) {
   return <Countdown key={retry.attempt} retry={retry} />;
 }
 
+// The cue itself: seconds to the next try, which try it is, and why the last one failed.
 function Countdown({ retry }: { retry: AutoRetry }) {
   const left = useSecondsLeft(useDeadline(retry));
   const tries = `try ${retry.attempt} of ${retry.max_attempts}`;
@@ -43,7 +44,7 @@ function Countdown({ retry }: { retry: AutoRetry }) {
         {left > 0 ? `Retrying in ${left} s (${tries})` : `Retrying now (${tries})…`}
       </p>
       <p className="line-clamp-2 pl-6 text-xs text-pretty break-words text-muted-foreground">
-        The last try failed: {retry.error_message.replace(/\.$/, "")}. Nothing to do: it retries by itself, and Stop cancels it.
+        The last try failed: {retry.error_message.replace(/\.$/, "")}. It retries on its own; Stop cancels it.
       </p>
     </div>
   );

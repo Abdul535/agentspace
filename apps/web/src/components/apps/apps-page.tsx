@@ -1,8 +1,9 @@
 "use client";
 
-import { CircleAlert, CircleCheck, ExternalLink, LayoutGrid, Loader2, RotateCw, Search, Unplug } from "lucide-react";
+import { CircleCheck, ExternalLink, LayoutGrid, Loader2, Search, Unplug } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -72,27 +73,26 @@ export function AppsPage() {
         <h1 className="text-xl font-semibold tracking-tight text-balance">Apps</h1>
         <p className="text-sm text-pretty text-muted-foreground">
           Connect the apps you use, such as GitHub, Gmail or Notion, and the agent can work with them in your chats.
-          You sign in on Composio&apos;s page; the agent still asks before it does anything in an app.
+          You sign in on Composio&apos;s page. In Ask first mode, the agent asks before it does anything in an app.
         </p>
       </header>
 
       {notConfigured && (
         <Alert>
-          <AlertTitle>Composio isn&apos;t set up</AlertTitle>
+          <AlertTitle>Apps aren&apos;t set up</AlertTitle>
           <AlertDescription className="text-pretty">
-            Apps are connected through Composio. Set <code className="font-mono">COMPOSIO_API_KEY</code> to a project
-            key (it starts with <code className="font-mono">ak_</code>) in <code className="font-mono">apps/api/.env</code>{" "}
-            and restart the API.
+            Apps connect through Composio, which isn&apos;t set up on this agentspace yet. Whoever runs it can turn them
+            on with <code className="font-mono">COMPOSIO_API_KEY</code>, a Composio project key that starts with{" "}
+            <code className="font-mono">ak_</code>.
           </AlertDescription>
         </Alert>
       )}
       {first && !notConfigured && !first.mcp_enabled && (
         <Alert>
-          <AlertTitle>MCP is off</AlertTitle>
+          <AlertTitle>The agent can&apos;t use apps yet</AlertTitle>
           <AlertDescription className="text-pretty">
-            You can connect apps, but the agent gets them only once{" "}
-            <code className="font-mono">AGENTSPACE_ENABLE_MCP=true</code> is set in{" "}
-            <code className="font-mono">apps/api/.env</code> and the API restarted.
+            You can connect apps now. The agent gets them once whoever runs agentspace turns on MCP with{" "}
+            <code className="font-mono">AGENTSPACE_ENABLE_MCP=true</code>.
           </AlertDescription>
         </Alert>
       )}
@@ -124,42 +124,24 @@ export function AppsPage() {
             <AppGridSkeleton count={2} label="Loading connected apps" />
           ) : mine.length > 0 ? (
             <AppGrid>{mine.map(card)}</AppGrid>
+          ) : connected.isError ? (
+            <LoadError
+              what="your connected apps"
+              error={connected.error}
+              onRetry={() => void connected.refetch()}
+              retrying={connected.isFetching}
+              className="min-h-15.5"
+            />
           ) : (
             <div className="flex min-h-15.5 items-center gap-3 border border-dashed px-3 text-xs text-muted-foreground">
-              {connected.isError ? (
-                <>
-                  <span role="alert" className="text-destructive">
-                    Can&apos;t load your connected apps.
-                  </span>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void connected.refetch()}
-                    disabled={connected.isFetching}
-                  >
-                    {connected.isFetching ? "Trying…" : "Try again"}
-                  </Button>
-                </>
-              ) : (
-                "No apps connected yet. Pick one below and it shows up here."
-              )}
+              No apps connected yet. Pick one below and it shows up here.
             </div>
           )}
         </section>
       )}
 
       {all.isError && (
-        <Alert variant="destructive">
-          <CircleAlert />
-          <AlertTitle>Can&apos;t load apps</AlertTitle>
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span className="text-pretty">{all.error.message}</span>
-            <Button variant="outline" size="sm" onClick={() => void all.refetch()} disabled={all.isFetching}>
-              <RotateCw data-icon="inline-start" className={all.isFetching ? "animate-spin" : undefined} />
-              Try again
-            </Button>
-          </AlertDescription>
-        </Alert>
+        <LoadError what="the apps" error={all.error} onRetry={() => void all.refetch()} retrying={all.isFetching} />
       )}
 
       {!notConfigured && !all.isError && (
@@ -229,7 +211,7 @@ function AppGridSkeleton({ count, label }: { count: number; label: string }) {
 }
 
 // One app: its logo, name and what it is, and connect, waiting for sign-in, or connected with disconnect.
-// Every state fits the same box: one line under the name and a fixed-width control, so nothing on the page moves.
+// Every state fits the same box: one line under the name and a fixed-height control, so nothing on the page moves.
 function AppCard({
   app,
   waitingUrl,
@@ -244,6 +226,9 @@ function AppCard({
   const connect = useConnectComposioApp();
   const disconnect = useDisconnectComposioApp();
   const [blocked, setBlocked] = useState(false);
+  // Asking "Disconnect?" in place of the card's line and control; only while the app is still connected.
+  const [confirmingState, setConfirming] = useState(false);
+  const confirming = confirmingState && app.connected;
 
   function startConnect() {
     // Opened now, inside the click, so a popup blocker allows it; pointed at Composio once we have the address.
@@ -262,24 +247,34 @@ function AppCard({
   }
 
   function startDisconnect() {
-    if (window.confirm(`Disconnect ${app.name}? The agent can't use it until you connect it again.`)) {
-      // That sign-in is over: without this the card would go back to waiting for it once disconnected.
-      onWaiting(undefined);
-      disconnect.mutate(app.slug);
-    }
+    // That sign-in is over: without this the card would go back to waiting for it once disconnected.
+    onWaiting(undefined);
+    // Closed either way once it settles: a failure shows on the card's line, with the Disconnect button back.
+    disconnect.mutate(app.slug, { onSettled: () => setConfirming(false) });
   }
 
   // Only the error for the action the card offers now: an old one no longer applies once the state changed.
   const error = app.connected
-    ? disconnect.error && `Couldn't disconnect: ${disconnect.error.message}`
+    ? disconnect.error && `Couldn't disconnect ${app.name}: ${disconnect.error.message}`
     : connect.error && `Couldn't start the sign-in: ${connect.error.message}`;
 
   return (
-    <li className="flex items-center gap-3 bg-card p-3">
+    <li
+      className="flex items-center gap-3 bg-card p-3"
+      // Escape answers "Disconnect?" with Cancel, like the button.
+      onKeyDown={(event) => {
+        if (confirming && event.key === "Escape" && !disconnect.isPending) setConfirming(false);
+      }}
+    >
       <AppLogo app={app} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-medium">{app.name}</span>
-        {error ? (
+        {confirming ? (
+          // Wraps rather than cutting off: the question has to be read before it's answered.
+          <span role="status" className="text-xs text-pretty text-muted-foreground">
+            {disconnect.isPending ? "Disconnecting…" : "Disconnect? The agent loses access to it."}
+          </span>
+        ) : error ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <span role="alert" tabIndex={0} className="truncate text-xs text-destructive">
@@ -311,8 +306,26 @@ function AppCard({
           )
         )}
       </div>
-      <div className="flex h-7 w-28 shrink-0 items-center justify-end gap-1">
-        {app.no_auth ? (
+      {/* At least as wide as its widest everyday control; the two-button question widens it for a moment. */}
+      <div className="flex h-7 min-w-28 shrink-0 items-center justify-end gap-1">
+        {confirming ? (
+          <>
+            {/* Focus starts on the safe choice, so the button it replaced doesn't drop it to the page. */}
+            <Button variant="ghost" size="xs" onClick={() => setConfirming(false)} disabled={disconnect.isPending} autoFocus>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              size="xs"
+              disabled={disconnect.isPending}
+              onClick={startDisconnect}
+              aria-label={`Disconnect ${app.name}`}
+            >
+              {disconnect.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+              Disconnect
+            </Button>
+          </>
+        ) : app.no_auth ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <span tabIndex={0} className="text-xs text-muted-foreground">
@@ -334,13 +347,15 @@ function AppCard({
                   size="icon-sm"
                   className="text-muted-foreground hover:text-destructive"
                   aria-label={`Disconnect ${app.name}`}
-                  disabled={disconnect.isPending}
-                  onClick={startDisconnect}
+                  onClick={() => {
+                    disconnect.reset();
+                    setConfirming(true);
+                  }}
                 >
-                  {disconnect.isPending ? <Loader2 className="animate-spin" /> : <Unplug />}
+                  <Unplug />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent side="top">{disconnect.isPending ? "Disconnecting…" : `Disconnect ${app.name}`}</TooltipContent>
+              <TooltipContent side="top">{`Disconnect ${app.name}`}</TooltipContent>
             </Tooltip>
           </>
         ) : waitingUrl && blocked ? (

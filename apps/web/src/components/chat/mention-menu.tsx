@@ -63,7 +63,7 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
     fileData?.status === "ready"
       ? fileData.paths.slice(0, PER_GROUP).map((path) => ({
           pick: { kind: "file", path },
-          detail: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "Workspace root",
+          detail: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "Top folder",
           disabled: null,
         }))
       : [];
@@ -120,7 +120,7 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
         status: skills.status,
         error: skills.error?.message ?? null,
         retry: () => void skills.refetch(),
-        empty: (skills.data?.skills.length ?? 0) === 0 ? <>No skills on the shelf yet.</> : <>No skill matches.</>,
+        empty: (skills.data?.skills.length ?? 0) === 0 ? <>No skills yet.</> : <>No skill matches.</>,
       },
     },
     {
@@ -209,7 +209,7 @@ export function MentionMenu({
               <div role="alert" className="flex items-center justify-between gap-3 px-3 py-1 text-xs">
                 <span className="flex items-center gap-1.5 text-pretty text-destructive">
                   <CircleAlert className="size-3.5 shrink-0" />
-                  Can&apos;t load {group.title.toLowerCase()}: {group.state.error}
+                  Couldn&apos;t load {group.title.toLowerCase()}: {group.state.error}
                 </span>
                 {/* Mouse down would move focus out of the textarea; keep it there. */}
                 <Button size="xs" variant="outline" onMouseDown={(e) => e.preventDefault()} onClick={group.state.retry}>
@@ -233,8 +233,9 @@ export function MentionMenu({
                     aria-selected={at === active}
                     aria-disabled={option.disabled ? true : undefined}
                     title={option.disabled ?? undefined}
+                    // No transition: the arrow keys move this highlight, and it must keep up with them.
                     className={cn(
-                      "flex cursor-pointer items-baseline gap-2 px-3 py-1.5 text-sm transition-colors duration-150",
+                      "flex cursor-pointer items-baseline gap-2 px-3 py-1.5 text-sm",
                       at === active && "bg-accent shadow-[inset_2px_0_0_var(--primary)]",
                       option.disabled && "cursor-not-allowed",
                     )}
@@ -264,7 +265,7 @@ export function MentionMenu({
       </div>
       {truncated && (
         <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">
-          Big workspace: only part of it was searched. Type more of the path.
+          Lots of files: only some were searched. Type more of the path.
         </p>
       )}
       <div className="border-t px-1 py-1">

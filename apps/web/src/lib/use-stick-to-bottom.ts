@@ -1,0 +1,77 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { RELEASE_EVENT } from "@/lib/motion";
+
+// How far from the very bottom still counts as at it: room for fractional scroll positions, not for reading.
+const AT_BOTTOM_PX = 4;
+// Keys that scroll a focused transcript up; pressing one means the reader wants to look back.
+const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+
+/**
+ * Keeps a scrolling transcript on its newest content while the reader is at the bottom, and leaves them alone once
+ * they scroll up. It opens at the bottom, follows anything that grows (streamed text, a tool's output, an image
+ * loading), and `jumpToLatest` brings a reader who scrolled up back down. Pass the refs to the scrolling element and
+ * to the content inside it.
+ */
+export function useStickToBottom() {
+  const [scroller, setScroller] = useState<HTMLElement | null>(null);
+  const [content, setContent] = useState<HTMLElement | null>(null);
+  // A ref for the observers, which run outside React; state for drawing "Jump to latest".
+  const pinned = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+
+  useEffect(() => {
+    if (!scroller || !content) return;
+    const el = scroller;
+    // Only a change re-renders, not every scroll event.
+    const setPinned = (next: boolean) => {
+      if (pinned.current === next) return;
+      pinned.current = next;
+      setAtBottom(next);
+    };
+    // Where the scroll position last stood, so a scroll event can tell a move up from text that grew underneath.
+    let lastTop = el.scrollTop;
+    // Runs after layout and before paint, so following never shows a frame of the old position.
+    const follow = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+      lastTop = el.scrollTop;
+    });
+    follow.observe(content);
+    follow.observe(el);
+    // The very bottom pins; only a move up unpins. New output can land between our own scroll and its event and
+    // leave a gap, but the reader didn't move, so that keeps following.
+    const onScroll = () => {
+      const top = el.scrollTop;
+      if (el.scrollHeight - top - el.clientHeight < AT_BOTTOM_PX) setPinned(true);
+      else if (top < lastTop) setPinned(false);
+      lastTop = top;
+    };
+    // Scrolling up unpins at once, before new output could pull the reader back down mid-gesture.
+    const onWheel = (event: WheelEvent) => event.deltaY < 0 && setPinned(false);
+    const onKey = (event: KeyboardEvent) => SCROLL_UP_KEYS.has(event.key) && setPinned(false);
+    // A smooth scroll up from code (revealCard) would be cut short by the next follow, so it releases first.
+    const onRelease = () => setPinned(false);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("keydown", onKey);
+    el.addEventListener(RELEASE_EVENT, onRelease);
+    return () => {
+      follow.disconnect();
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("keydown", onKey);
+      el.removeEventListener(RELEASE_EVENT, onRelease);
+    };
+  }, [scroller, content]);
+
+  // Back to the newest content and following it again: after the reader's own send, or from "Jump to latest".
+  function jumpToLatest() {
+    pinned.current = true;
+    setAtBottom(true);
+    scroller?.scrollTo({ top: scroller.scrollHeight });
+  }
+
+  return { scrollerRef: setScroller, contentRef: setContent, atBottom, jumpToLatest };
+}

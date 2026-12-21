@@ -65,6 +65,33 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Motion tokens (DESIGN.md "Motion", ADR-073). Tailwind turns them into classes: `ease-out`, `ease-in-out`,
+   `duration-press`, `duration-move`, `duration-exit`; tw-animate-css's enter and exit read the same ones.
+   `static` keeps every variable in the CSS, so plain `var(--ease-out)` works too. */
+@theme static {
+  /* Things that enter, leave or answer a press: fast at the start, where the eye is. Overrides Tailwind's weak one. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* Something already on screen moving to a new place: a sliding indicator, a reordered row. */
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  /* Color and background changes keep DESIGN.md's "150ms ease"; Tailwind's default curve starts too slowly. */
+  --default-transition-timing-function: ease;
+  --transition-duration-press: 160ms;
+  --transition-duration-move: 200ms;
+  /* Leaving is quicker than arriving: the user has already moved on. */
+  --transition-duration-exit: 100ms;
+}
+
+/* Anything pressable: colors ease over 150ms and a press shrinks it to 97%, so a click is felt at once. Popover
+   triggers keep their size: their popover is placed from the trigger's box, which a press would knock off by a pixel. */
+@utility pressable {
+  transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+  transition-duration: 150ms, 150ms, 150ms, 150ms, 150ms, var(--transition-duration-press);
+  transition-timing-function: ease, ease, ease, ease, ease, var(--ease-out);
+  &:active:not(:disabled, [aria-disabled="true"], [aria-haspopup]) {
+    scale: 0.97;
+  }
+}
+
 /* Workshop theme (see DESIGN.md): light values here, dark values under .dark. Radius 0 squares every rounded-* class. */
 :root {
   --background: #f4f4f2;
@@ -193,4 +220,32 @@
 }
 [data-panel-resizing] iframe {
   pointer-events: none;
+}
+
+/* Reduced motion keeps every fade and drops the movement: tw-animate-css enters and exits lose their slide, zoom,
+   turn and blur here, so components don't need `motion-safe:` copies of them (DESIGN.md "Motion"). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-enter-scale: 1 !important;
+    --tw-enter-rotate: 0 !important;
+    --tw-enter-blur: 0 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+    --tw-exit-scale: 1 !important;
+    --tw-exit-rotate: 0 !important;
+    --tw-exit-blur: 0 !important;
+  }
+}
+
+/* While the theme flips, nothing transitions, so every color changes in the same frame instead of some fading and
+   some snapping. components/theme-toggle.tsx sets the attribute for one frame. */
+[data-theme-switching],
+[data-theme-switching] *,
+[data-theme-switching] *::before,
+[data-theme-switching] *::after {
+  transition: none !important;
 }

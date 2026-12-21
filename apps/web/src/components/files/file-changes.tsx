@@ -231,7 +231,7 @@ export function DiffView({ sessionId, picked, onBack }: { sessionId: string; pic
           </p>
         ) : lines.length === 0 ? (
           <p className="px-3 py-6 text-xs text-muted-foreground">
-            {picked.change === "added" || picked.change === "deleted" ? "An empty file." : "Only the file's mode changed."}
+            {picked.change === "added" || picked.change === "deleted" ? "An empty file." : "Only the file's permissions changed."}
           </p>
         ) : (
           <pre className="py-1 font-mono text-xs leading-5">

@@ -3,6 +3,7 @@
 import { CircleCheck, CircleX, Globe, KeyRound, Loader2, Pencil, Plug, Plus, ShieldX, Trash2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { McpServerForm } from "@/components/mcp/mcp-server-form";
 import { SignInPanel, SignInResultBanner } from "@/components/mcp/mcp-sign-in";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -12,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Waits } from "@/components/unsaved-changes";
 import type { McpServer, McpServerCreate, McpServerTest, McpServerUpdate } from "@/lib/api/client";
 import { getMcpAdminToken, setMcpAdminToken, subscribeMcpAdminToken } from "@/lib/api/mcp-admin-token";
 import {
@@ -51,8 +53,8 @@ export function McpServers() {
           <h1 className="text-xl font-semibold tracking-tight text-balance">MCP servers</h1>
           <p className="text-sm text-pretty text-muted-foreground">
             {sandboxed
-              ? "Programs that give the agent more tools: a command that starts inside a session's own computer, next to its files, or a remote server our server connects to by URL. Each enabled one joins your sessions on their next message."
-              : "Programs that give the agent more tools: a command the API starts, or a remote server it connects to by URL. Each enabled one joins your sessions on their next message."}
+              ? "Programs that give the agent more tools: a command that starts inside a chat's own computer, next to its files, or a remote server agentspace connects to by URL. Each one you switch on joins your chats from their next message."
+              : "Programs that give the agent more tools: a command agentspace starts, or a remote server it connects to by URL. Each one you switch on joins your chats from their next message."}
           </p>
         </div>
         <Button onClick={() => openForm(null)}>
@@ -67,9 +69,9 @@ export function McpServers() {
         <Alert>
           <AlertTitle>MCP is off</AlertTitle>
           <AlertDescription className="text-pretty">
-            Starting a server runs its command on this machine, so the API starts or connects to none until you set{" "}
-            <code className="font-mono">AGENTSPACE_ENABLE_MCP=true</code> in <code className="font-mono">apps/api/.env</code>{" "}
-            and restart it. You can still add servers now.
+            MCP is turned off in this agentspace, so no server starts or connects yet. You can still add servers now.
+            Whoever runs agentspace can turn it on with <code className="font-mono">AGENTSPACE_ENABLE_MCP=true</code>{" "}
+            (it&apos;s off by default because a server runs its command on their machine).
           </AlertDescription>
         </Alert>
       )}
@@ -78,16 +80,23 @@ export function McpServers() {
         <Alert>
           <AlertTitle>No admin token</AlertTitle>
           <AlertDescription className="text-pretty">
-            Adding, changing or testing a server needs a secret only you know. Set{" "}
-            <code className="font-mono">AGENTSPACE_MCP_ADMIN_TOKEN</code> in <code className="font-mono">apps/api/.env</code>,
-            restart the API, then enter it below.
+            Adding, changing or testing a server needs an admin token, and this agentspace has none yet. Whoever runs
+            agentspace can set one with <code className="font-mono">AGENTSPACE_MCP_ADMIN_TOKEN</code>; a field to enter it
+            then shows here.
           </AlertDescription>
         </Alert>
       )}
       {servers.data?.admin_token_set && !sandboxed && <AdminTokenField />}
 
       {servers.isPending && <Skeleton className="h-24 w-full" />}
-      {servers.isError && <p className="text-sm text-destructive">Can&apos;t load MCP servers.</p>}
+      {servers.isError && (
+        <LoadError
+          what="your MCP servers"
+          error={servers.error}
+          onRetry={() => void servers.refetch()}
+          retrying={servers.isFetching}
+        />
+      )}
       {servers.data?.servers.length === 0 && (
         <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed p-10 text-center">
           <Plug className="text-muted-foreground" />
@@ -138,6 +147,9 @@ function ServerCard({
   const update = useUpdateMcpServer();
   const remove = useDeleteMcpServer();
   const test = useTestMcpServer();
+  const [confirming, setConfirming] = useState(false);
+  // While a switch is saving it shows where it's going: the list only catches up once the save lands.
+  const enabled = update.isPending ? (update.variables.change.enabled ?? server.enabled) : server.enabled;
   const remote = server.transport === "http";
   const envCount = Object.keys(server.env).length;
   const headerCount = server.header_names.length;
@@ -145,7 +157,7 @@ function ServerCard({
   const signIn = server.sign_in ?? (test.data?.needs_sign_in ? { status: "needs_sign_in" as const, error: null } : null);
   // Why Test can't be pressed right now, shown on hover and focus; undefined when it can.
   const testBlocked = !canTest
-    ? "MCP is off: set AGENTSPACE_ENABLE_MCP=true in the API to start servers."
+    ? "MCP is turned off in this agentspace. Whoever runs it can turn it on with AGENTSPACE_ENABLE_MCP=true."
     : test.isPending
       ? "A test is already running."
       : undefined;
@@ -171,13 +183,20 @@ function ServerCard({
             </span>
           )}
         </div>
-        <Switch
-          checked={server.enabled}
-          disabled={update.isPending}
-          onCheckedChange={(enabled) => update.mutate({ id: server.id, change: { enabled } })}
-          aria-label={server.enabled ? `Disable ${server.name}` : `Enable ${server.name}`}
-        />
+        <Waits reason={update.isPending ? (enabled ? "Turning it on…" : "Turning it off…") : null}>
+          <Switch
+            checked={enabled}
+            disabled={update.isPending}
+            onCheckedChange={(next) => update.mutate({ id: server.id, change: { enabled: next } })}
+            aria-label={`Use ${server.name}`}
+          />
+        </Waits>
       </div>
+      {update.isError && (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          Couldn&apos;t turn {update.variables.change.enabled ? "on" : "off"} {server.name}: {update.error.message}
+        </p>
+      )}
       <div className="flex gap-2">
         <Tooltip>
           {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
@@ -202,7 +221,7 @@ function ServerCard({
           <TooltipContent side="top" id={testBlocked ? `test-blocked-${server.id}` : undefined}>
             {testBlocked ??
               (remote
-                ? "Connect to it from our server and list its tools"
+                ? "Connect to it from agentspace and list its tools"
                 : sandboxed
                   ? "Start it once in your test computer and list its tools"
                   : "Start it once and list its tools")}
@@ -212,17 +231,42 @@ function ServerCard({
           <Pencil data-icon="inline-start" />
           Edit
         </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="ml-auto text-muted-foreground hover:text-destructive"
-          disabled={remove.isPending}
-          onClick={() => window.confirm(`Delete ${server.name}?`) && remove.mutate(server.id)}
-        >
-          <Trash2 data-icon="inline-start" />
-          Delete
-        </Button>
+        {!confirming && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto text-muted-foreground hover:text-destructive"
+            onClick={() => {
+              remove.reset();
+              setConfirming(true);
+            }}
+            aria-label={`Delete ${server.name}`}
+          >
+            <Trash2 data-icon="inline-start" />
+            Delete
+          </Button>
+        )}
       </div>
+      {confirming && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+          <span className="mr-auto text-xs text-pretty text-muted-foreground">
+            Delete {server.name}? Chats stop getting its tools from their next message.
+          </span>
+          {/* Focus starts on the safe choice, so the Delete button it replaced doesn't drop it to the page. */}
+          <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending} autoFocus>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(server.id)}>
+            {remove.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+            {remove.isPending ? "Deleting…" : "Delete server"}
+          </Button>
+        </div>
+      )}
+      {remove.isError && (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          Couldn&apos;t delete {server.name}: {remove.error.message}
+        </p>
+      )}
       {remote && signIn && <SignInPanel server={server} signIn={signIn} />}
       {test.isPending && (remote ? <TestConnecting /> : <TestStarting sandboxed={sandboxed} />)}
       {!test.isPending && test.error && (
@@ -242,15 +286,20 @@ function TestStarting({ sandboxed }: { sandboxed: boolean }) {
         {sandboxed ? "Starting a test computer…" : "Starting the server…"}
       </span>
       <span className="text-xs text-pretty text-muted-foreground">
-        {sandboxed
-          ? "The server runs in a computer of your own, kept for tests. Creating or waking it can take a minute; then the server starts and lists its tools."
-          : "Starting it and listing its tools. A first `npx` or `uvx` start downloads the server, which can take a while."}
+        {sandboxed ? (
+          "The server runs in a computer of your own, kept for tests. Creating or waking it can take a minute; then the server starts and lists its tools."
+        ) : (
+          <>
+            Starting it and listing its tools. The first start with <code className="font-mono">npx</code> or{" "}
+            <code className="font-mono">uvx</code> downloads the server, which can take a while.
+          </>
+        )}
       </span>
     </div>
   );
 }
 
-// While a remote server is tested: our server connects to it, no computer to start.
+// While a remote server is tested: agentspace connects to it, no computer to start.
 function TestConnecting() {
   return (
     <div role="status" aria-live="polite" className="flex flex-col gap-1 border bg-muted/50 p-3">
@@ -259,7 +308,8 @@ function TestConnecting() {
         Connecting…
       </span>
       <span className="text-xs text-pretty text-muted-foreground">
-        Our server is connecting to the URL and listing its tools. This takes a few seconds; it gives up after 30.
+        agentspace is connecting to the URL and listing its tools. This takes a few seconds; it gives up after 30
+        seconds.
       </span>
     </div>
   );
@@ -374,7 +424,7 @@ function AdminTokenField() {
           autoComplete="off"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={saved ? "Saved in this browser" : "The value of AGENTSPACE_MCP_ADMIN_TOKEN"}
+          placeholder={saved ? "Saved in this browser" : "Admin token, from whoever runs agentspace"}
         />
         <Button type="submit" variant="outline" disabled={!draft.trim()}>
           Save
@@ -386,7 +436,9 @@ function AdminTokenField() {
         )}
       </div>
       <p className="text-xs text-pretty text-muted-foreground">
-        Needed to add, change, delete or test servers, since those run commands on the API&apos;s machine.
+        Needed to add, change, delete or test servers, since they run commands on the machine agentspace runs on.
+        Whoever runs agentspace has it (as <code className="font-mono">AGENTSPACE_MCP_ADMIN_TOKEN</code>); it&apos;s
+        saved in this browser only.
       </p>
     </form>
   );

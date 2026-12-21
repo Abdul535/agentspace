@@ -1,8 +1,11 @@
 "use client";
 
-import { CircleAlert, CircleCheck, ExternalLink, KeyRound, Loader2, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, CircleAlert, CircleCheck, ExternalLink, KeyRound, Loader2, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,10 +28,10 @@ const PLACEHOLDERS: Record<string, string> = { openrouter: "sk-or-v1-…", dayto
 // What each kind of key is for: its state while missing, the hint under its field, and what removing it stops.
 const PURPOSES: Record<ProviderKey["purpose"], { missing: string; badge: string; hint: string; remove: string }> = {
   model: {
-    missing: "No key yet: your sessions can't run.",
-    badge: "Missing",
+    missing: "No key yet: your chats can't run.",
+    badge: "Not set",
     hint: "Set a credit limit on it there to cap what the agent can spend.",
-    remove: "Remove this key? Your sessions can't run until you add one again.",
+    remove: "Remove this key? Your chats can't run until you add one again.",
   },
   // Chatting works without it; everything that needs the agent's computer doesn't (ADR-072).
   sandbox: {
@@ -56,17 +59,14 @@ export function ProviderKeys() {
       <header className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold tracking-tight text-balance">API keys</h1>
         <p className="text-sm text-pretty text-muted-foreground">
-          Your sessions run on your own accounts, so each provider bills you for what the agent uses. Keys are stored
+          Your chats run on your own accounts, so each provider bills you for what the agent uses. Keys are stored
           encrypted and never shown again after you save them.
         </p>
       </header>
 
       {keys.isPending && <Skeleton className="h-40 w-full" />}
       {keys.isError && (
-        <p className="flex items-center gap-2 text-sm text-destructive">
-          <CircleAlert className="size-4" />
-          Can&apos;t load your keys: {keys.error.message}
-        </p>
+        <LoadError what="your keys" error={keys.error} onRetry={() => void keys.refetch()} retrying={keys.isFetching} />
       )}
       <ul className="flex flex-col gap-3">
         {keys.data?.map((entry) => (
@@ -87,7 +87,8 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
   const purpose = PURPOSES[entry.purpose];
   const fieldId = `key-${entry.provider}`;
   const keyPage = KEY_PAGES[entry.provider];
-  const canSave = value.trim().length >= 8 && !save.isPending;
+  const typed = value.trim().length;
+  const canSave = typed >= 8 && !save.isPending;
 
   function submit() {
     if (!canSave) return;
@@ -176,7 +177,9 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
                 ? `Asking ${entry.label} whether the key works…`
                 : canSave
                   ? `Checks the key with ${entry.label}, then saves it`
-                  : "Paste a key first"}
+                  : typed > 0
+                    ? "That's too short to be a key. Paste the whole key."
+                    : "Paste a key first"}
             </TooltipContent>
           </Tooltip>
         </div>
@@ -195,7 +198,14 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
               <span className="mr-auto text-xs text-pretty text-muted-foreground">
                 {purpose.remove}
               </span>
-              <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending}>
+              {/* Focus starts on the safe choice, so the Remove button it replaced doesn't drop it to the page. */}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirming(false)}
+                disabled={remove.isPending}
+                autoFocus
+              >
                 Cancel
               </Button>
               <Button
@@ -208,7 +218,7 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
                 }}
               >
                 {remove.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-                Remove key
+                {remove.isPending ? "Removing…" : "Remove key"}
               </Button>
             </>
           ) : (
@@ -220,8 +230,8 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
         </div>
       )}
       {remove.isError && (
-        <p role="alert" className="text-sm text-destructive">
-          Can&apos;t remove the key: {remove.error.message}
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          Couldn&apos;t remove the key: {remove.error.message}
         </p>
       )}
     </li>
@@ -232,23 +242,43 @@ function KeyCard({ entry }: { entry: ProviderKey }) {
 function SaveResult({ label, save }: { label: string; save: ReturnType<typeof useSaveProviderKey> }) {
   if (save.isError) {
     return (
-      <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+      <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
         <CircleAlert className="mt-0.5 size-4 shrink-0" />
-        {save.error.message}
+        <span>Couldn&apos;t save the key: {save.error.message}</span>
       </p>
     );
   }
   if (!save.isSuccess) return null;
-  return save.data.checked ? (
-    <p role="status" className="flex items-center gap-1.5 text-sm text-success">
-      <CircleCheck className="size-4 shrink-0" />
-      {label} accepted the key. Your sessions use it from the next message.
-    </p>
-  ) : (
-    <p role="status" className="flex items-start gap-1.5 text-sm text-muted-foreground">
-      <CircleAlert className="mt-0.5 size-4 shrink-0" />
-      Saved, but {label} couldn&apos;t be reached to check it. If a run fails, check the key here.
-    </p>
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      {save.data.checked ? (
+        <p role="status" className="flex items-center gap-1.5 text-sm text-success">
+          <CircleCheck className="size-4 shrink-0" />
+          {label} accepted the key. Your chats use it from the next message.
+        </p>
+      ) : (
+        <p role="status" className="flex items-start gap-1.5 text-sm text-muted-foreground">
+          <CircleAlert className="mt-0.5 size-4 shrink-0" />
+          Saved, but {label} couldn&apos;t be reached to check it. If a run fails, check the key here.
+        </p>
+      )}
+      {/* Reading the URL needs a Suspense boundary in this Next.js version; it shows only after a save anyway. */}
+      <Suspense fallback={null}>
+        <BackToChat />
+      </Suspense>
+    </div>
+  );
+}
+
+// A link back to the chat that sent the user here (`/keys?next=/sessions/<id>`); only a chat's own path is taken.
+function BackToChat() {
+  const next = useSearchParams().get("next");
+  if (!next || !/^\/sessions\/[A-Za-z0-9-]+$/.test(next)) return null;
+  return (
+    <Link href={next} className="inline-flex items-center gap-1 text-sm text-link underline-offset-4 hover:underline">
+      <ArrowLeft className="size-3.5" aria-hidden />
+      Back to your chat
+    </Link>
   );
 }
 

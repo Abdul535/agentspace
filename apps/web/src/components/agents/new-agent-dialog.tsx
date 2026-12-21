@@ -4,6 +4,7 @@ import { CircleAlert, Copy, FilePlus2, Loader2, Sparkles } from "lucide-react";
 import { useId, useState } from "react";
 
 import type { AgentOrigin, AgentValues } from "@/components/agents/agent-form";
+import { modelNameFor } from "@/components/chat/model-list";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,12 +18,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Agent, DefaultAgent } from "@/lib/api/client";
-import { useDraftAgent } from "@/lib/api/queries";
+import { useDraftAgent, useModels } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 
 // The fewest characters the server drafts from; shorter says too little to pick tools for.
 const MIN_DESCRIPTION = 10;
 
+// The three ways to start, as the dialog's choices.
 const STARTS: { key: AgentOrigin; title: string; help: string; icon: typeof Sparkles }[] = [
   {
     key: "describe",
@@ -71,6 +73,7 @@ export function NewAgentDialog({
   const [description, setDescription] = useState("");
   const [sourceId, setSourceId] = useState<string>("default");
   const draft = useDraftAgent();
+  const models = useModels().data?.models;
   const model = defaultAgent?.model ?? "";
   const sources: { id: string; agent: Agent | DefaultAgent }[] = [
     ...(defaultAgent ? [{ id: "default", agent: defaultAgent }] : []),
@@ -152,7 +155,8 @@ export function NewAgentDialog({
             {draft.isPending ? (
               <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="size-3.5 animate-spin" />
-                Drafting with {model || "the default model"}… usually 5–20 seconds. Billed to your own key.
+                Drafting with {model ? modelNameFor(model, models) : "the default model"}… usually 5–20 seconds. Billed
+                to your own key.
               </p>
             ) : (
               <p className="text-xs text-muted-foreground">
@@ -160,9 +164,9 @@ export function NewAgentDialog({
               </p>
             )}
             {draft.isError && (
-              <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+              <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
                 <CircleAlert className="mt-0.5 size-4 shrink-0" />
-                {draft.error.message}
+                <span>Couldn&apos;t draft the agent: {draft.error.message}</span>
               </p>
             )}
           </div>

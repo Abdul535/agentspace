@@ -1,7 +1,7 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { ArrowLeft, Download, FileX, LoaderCircle } from "lucide-react";
+import { ArrowLeft, CircleAlert, Download, FileX, LoaderCircle } from "lucide-react";
 import { Streamdown } from "streamdown";
 
 import { Preview, sizeLabel } from "@/components/chat/output-card";
@@ -44,43 +44,64 @@ function fenced(text: string, language: string): string {
 }
 
 /** Download for the file in view, with why it can't when it is over the download cap. */
-function DownloadButton({ sessionId, path, size }: { sessionId: string; path: string; size: number | null }) {
-  const download = useDownloadFile(sessionId);
+function DownloadButton({
+  download,
+  path,
+  size,
+}: {
+  download: ReturnType<typeof useDownloadFile>;
+  path: string;
+  size: number | null;
+}) {
   const blocked =
     size !== null && size > MAX_DOWNLOAD_BYTES
       ? `Too big to download here (${sizeLabel(size)}; the limit is ${sizeLabel(MAX_DOWNLOAD_BYTES)}).`
       : null;
   return (
-    <>
-      <Tooltip>
-        {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-        <TooltipTrigger asChild>
-          <span tabIndex={blocked ? 0 : undefined}>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Download ${path}`}
-              disabled={blocked !== null || download.isPending}
-              onClick={() => download.mutate(path)}
-            >
-              {download.isPending ? <LoaderCircle className="animate-spin" /> : <Download />}
-            </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{blocked ?? "Download"}</TooltipContent>
-      </Tooltip>
-      {download.isError && (
-        <span className="sr-only" role="alert">
-          Download failed: {download.error.message}
+    <Tooltip>
+      {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+      <TooltipTrigger asChild>
+        <span tabIndex={blocked ? 0 : undefined}>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Download ${path}`}
+            disabled={blocked !== null || download.isPending}
+            onClick={() => download.mutate(path)}
+          >
+            {download.isPending ? <LoaderCircle className="animate-spin" /> : <Download />}
+          </Button>
         </span>
-      )}
-    </>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        {blocked ??
+          (download.isPending
+            ? "Downloading…"
+            : download.isError && download.variables === path
+              ? "Download again"
+              : "Download")}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** Why the last download of this file failed, in a strip under the header; it clears when the next try starts. */
+function DownloadError({ download, path }: { download: ReturnType<typeof useDownloadFile>; path: string }) {
+  // Only this file's failure: the viewer may stay mounted while another file is opened in it.
+  if (!download.isError || download.variables !== path) return null;
+  return (
+    <p role="alert" className="flex items-start gap-1.5 border-b px-3 py-1.5 text-xs text-pretty text-destructive">
+      <CircleAlert className="mt-px size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
+      Couldn&apos;t download it: {download.error.message}
+    </p>
   );
 }
 
 /** One workspace file, opened from the tree: a header with Back and Download, then the file or why not. */
 export function FileViewer({ sessionId, path, onBack }: { sessionId: string; path: string; onBack: () => void }) {
   const query = useFileContent(sessionId, path);
+  // Held here, not in the button, so its error can show as a full-width strip right under the button's row.
+  const download = useDownloadFile(sessionId);
   const name = path.split("/").pop() ?? path;
   const tooBig = query.error instanceof FileTooBigError ? query.error : null;
   const size = query.data?.size ?? tooBig?.size ?? null;
@@ -104,8 +125,9 @@ export function FileViewer({ sessionId, path, onBack }: { sessionId: string; pat
         {query.isFetching && !query.isPending && (
           <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-label="Updating" />
         )}
-        <DownloadButton sessionId={sessionId} path={path} size={size} />
+        <DownloadButton download={download} path={path} size={size} />
       </div>
+      <DownloadError download={download} path={path} />
       <div className="min-h-0 flex-1 overflow-auto">
         <Body sessionId={sessionId} name={name} query={query} />
       </div>
@@ -113,6 +135,7 @@ export function FileViewer({ sessionId, path, onBack }: { sessionId: string; pat
   );
 }
 
+// The file itself, or the designed state that says why it can't show.
 function Body({ sessionId, name, query }: { sessionId: string; name: string; query: ReturnType<typeof useFileContent> }) {
   if (query.isPending) {
     return (

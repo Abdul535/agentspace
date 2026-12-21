@@ -65,7 +65,7 @@ export function CommandMenu({
         <div role="alert" className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
           <span className="flex items-center gap-2 text-pretty text-destructive">
             <CircleAlert className="size-4 shrink-0" />
-            Can&apos;t load commands: {error}
+            Couldn&apos;t load your commands: {error}
           </span>
           {/* Mouse down would move focus out of the textarea; keep it there. */}
           <Button size="sm" variant="outline" onMouseDown={(e) => e.preventDefault()} onClick={onRetry}>
@@ -80,8 +80,8 @@ export function CommandMenu({
               <>No commands yet. Save a prompt you use often as a template, then type /its-name here.</>
             ) : (
               <>
-                No command matches <span className="font-mono text-foreground">/{query}</span>. Sending it will say so;
-                start the message with a space to send it as plain text.
+                No command named <span className="font-mono text-foreground">/{query}</span>. To send it as plain text,
+                start with a space.
               </>
             )}
           </p>
@@ -100,8 +100,9 @@ export function CommandMenu({
               id={commandOptionId(index)}
               role="option"
               aria-selected={index === active}
+              // No transition: the arrow keys move this highlight, and it must keep up with them (DESIGN.md "Motion").
               className={cn(
-                "flex cursor-pointer items-baseline gap-2 px-3 py-1.5 text-sm transition-colors duration-150",
+                "flex cursor-pointer items-baseline gap-2 px-3 py-1.5 text-sm",
                 index === active && "bg-accent shadow-[inset_2px_0_0_var(--primary)]",
               )}
               onMouseDown={(e) => e.preventDefault()}

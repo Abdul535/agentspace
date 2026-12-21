@@ -1,14 +1,19 @@
 "use client";
 
-import { Bot, CircleAlert, Copy, Loader2, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
+import { Bot, Copy, Loader2, MessageSquarePlus, Pencil, Plus, Trash2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { AgentForm, type AgentOrigin, type AgentValues } from "@/components/agents/agent-form";
 import { NewAgentDialog, copyOf } from "@/components/agents/new-agent-dialog";
+import { modelNameFor } from "@/components/chat/model-list";
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { FINISH_OPEN_EDIT, Waits } from "@/components/unsaved-changes";
 import type { Agent, DefaultAgent } from "@/lib/api/client";
-import { useAgents, useDefaultAgent, useDeleteAgent } from "@/lib/api/queries";
+import { useAgents, useCreateSession, useDefaultAgent, useDeleteAgent, useModels } from "@/lib/api/queries";
 
 // What the page is editing: nothing, a saved agent, or a new one with its starting values.
 type Editing = null | { kind: "edit"; id: string } | { kind: "new"; values: AgentValues; origin: AgentOrigin };
@@ -17,12 +22,25 @@ type Editing = null | { kind: "edit"; id: string } | { kind: "new"; values: Agen
 export function Agents() {
   const agents = useAgents();
   const defaultAgent = useDefaultAgent();
+  const models = useModels().data?.models;
   const [editing, setEditing] = useState<Editing>(null);
+  // Whether the open form has changes it hasn't saved; opening another one waits until it's saved or cancelled.
+  const [dirty, setDirty] = useState(false);
   const [dialog, setDialog] = useState(false);
+  // A form still on the page: an edited agent deleted in another tab takes its form (and its block) with it.
+  const formOpen =
+    editing?.kind === "new" || (editing?.kind === "edit" && (agents.data ?? []).some((a) => a.id === editing.id));
+  const waits = formOpen && dirty ? FINISH_OPEN_EDIT : null;
+
+  // Opens a form (or closes it, with null). A drafted agent counts as unsaved from the start: it took a model call.
+  function open(next: Editing) {
+    setEditing(next);
+    setDirty(next?.kind === "new" && next.origin === "describe");
+  }
 
   function startNew(values: AgentValues, origin: AgentOrigin) {
     setDialog(false);
-    setEditing({ kind: "new", values, origin });
+    open({ kind: "new", values, origin });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -33,14 +51,16 @@ export function Agents() {
           <h1 className="text-xl font-semibold tracking-tight text-balance">Agents</h1>
           <p className="text-sm text-pretty text-muted-foreground">
             An agent is a set of instructions plus the tools, skills and MCP servers it may use, and nothing else. Pick
-            one in a new chat&apos;s composer; the chat runs as it from then on.
+            one in a new chat before its first message; the chat keeps it after that.
           </p>
         </div>
         {editing?.kind !== "new" && (
-          <Button onClick={() => setDialog(true)}>
-            <Plus data-icon="inline-start" />
-            New agent
-          </Button>
+          <Waits reason={waits}>
+            <Button onClick={() => setDialog(true)} disabled={waits !== null}>
+              <Plus data-icon="inline-start" />
+              New agent
+            </Button>
+          </Waits>
         )}
       </header>
 
@@ -50,12 +70,18 @@ export function Agents() {
           key={`${editing.origin}-${editing.values.name}`}
           initial={editing.values}
           origin={editing.origin}
-          onDone={() => setEditing(null)}
+          onDirtyChange={setDirty}
+          onDone={() => open(null)}
         />
       )}
 
       {defaultAgent.data && (
-        <DefaultCard agent={defaultAgent.data} onDuplicate={() => startNew(copyOf(defaultAgent.data), "duplicate")} />
+        <DefaultCard
+          agent={defaultAgent.data}
+          modelName={modelNameFor(defaultAgent.data.model, models)}
+          waits={waits}
+          onDuplicate={() => startNew(copyOf(defaultAgent.data), "duplicate")}
+        />
       )}
 
       {agents.isPending && (
@@ -65,16 +91,12 @@ export function Agents() {
         </div>
       )}
       {agents.isError && (
-        <div role="alert" className="flex items-center justify-between gap-3 border px-3 py-2 text-sm">
-          <span className="flex items-center gap-2 text-destructive">
-            <CircleAlert className="size-4 shrink-0" />
-            Can&apos;t load your agents: {agents.error.message}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => void agents.refetch()}>
-            <RotateCw data-icon="inline-start" />
-            Retry
-          </Button>
-        </div>
+        <LoadError
+          what="your agents"
+          error={agents.error}
+          onRetry={() => void agents.refetch()}
+          retrying={agents.isFetching}
+        />
       )}
       {agents.isSuccess && agents.data.length === 0 && editing?.kind !== "new" && (
         <div className="flex flex-col items-center gap-3 border border-dashed px-6 py-10 text-center">
@@ -97,13 +119,15 @@ export function Agents() {
           {agents.data.map((agent) =>
             editing?.kind === "edit" && editing.id === agent.id ? (
               <li key={agent.id}>
-                <AgentForm agent={agent} initial={valuesOf(agent)} onDone={() => setEditing(null)} />
+                <AgentForm agent={agent} initial={valuesOf(agent)} onDirtyChange={setDirty} onDone={() => open(null)} />
               </li>
             ) : (
               <AgentCard
                 key={agent.id}
                 agent={agent}
-                onEdit={() => setEditing({ kind: "edit", id: agent.id })}
+                modelName={modelNameFor(agent.model, models)}
+                waits={waits}
+                onEdit={() => open({ kind: "edit", id: agent.id })}
                 onDuplicate={() => startNew(copyOf(agent), "duplicate")}
               />
             ),
@@ -162,30 +186,65 @@ function Access({ tools, skills, servers }: { tools: string[]; skills: number | 
 }
 
 // The built-in agent: read-only, but it can be copied to start from.
-function DefaultCard({ agent, onDuplicate }: { agent: DefaultAgent; onDuplicate: () => void }) {
+function DefaultCard({
+  agent,
+  modelName,
+  waits,
+  onDuplicate,
+}: {
+  agent: DefaultAgent;
+  modelName: string;
+  /** Why Duplicate can't open a form now (another one has unsaved changes), or null. */
+  waits: string | null;
+  onDuplicate: () => void;
+}) {
   return (
     <section className="flex items-start justify-between gap-3 border bg-card p-4" aria-label="Default agent">
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="flex flex-wrap items-baseline gap-2">
           <span className="text-sm font-semibold">{agent.name}</span>
-          <Meta>Built in · {agent.model}</Meta>
+          <Meta>Built-in · {modelName}</Meta>
         </span>
         <span className="text-sm text-pretty text-muted-foreground">
           {agent.description} New chats use it unless you pick another.
         </span>
         <Access tools={agent.tools} skills={null} servers={null} />
       </div>
-      <Button variant="ghost" size="sm" onClick={onDuplicate} aria-label="Duplicate the default agent">
-        <Copy data-icon="inline-start" />
-        Duplicate
-      </Button>
+      <Waits reason={waits}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onDuplicate}
+          disabled={waits !== null}
+          aria-label="Duplicate the default agent"
+        >
+          <Copy data-icon="inline-start" />
+          Duplicate
+        </Button>
+      </Waits>
     </section>
   );
 }
 
-// One saved agent: name, description, model and access, with edit, duplicate and delete.
-function AgentCard({ agent, onEdit, onDuplicate }: { agent: Agent; onEdit: () => void; onDuplicate: () => void }) {
+// One saved agent: name, description, model and access, with a new chat as it, edit, duplicate and delete.
+function AgentCard({
+  agent,
+  modelName,
+  waits,
+  onEdit,
+  onDuplicate,
+}: {
+  agent: Agent;
+  modelName: string;
+  /** Why Edit and Duplicate can't open a form now (another one has unsaved changes), or null. */
+  waits: string | null;
+  onEdit: () => void;
+  onDuplicate: () => void;
+}) {
+  const router = useRouter();
   const remove = useDeleteAgent();
+  // A chat made with the agent set runs as it from its first message (ADR-059).
+  const newChat = useCreateSession();
   const [confirming, setConfirming] = useState(false);
 
   return (
@@ -195,21 +254,57 @@ function AgentCard({ agent, onEdit, onDuplicate }: { agent: Agent; onEdit: () =>
           <span className="flex flex-wrap items-baseline gap-2">
             <span className="text-sm font-semibold text-link">{agent.name}</span>
             <Meta>
-              v{agent.version} · {agent.model} · {agent.chats} chat{agent.chats === 1 ? "" : "s"}
+              v{agent.version} · {modelName} · {agent.chats} chat{agent.chats === 1 ? "" : "s"}
             </Meta>
           </span>
           {agent.description && <span className="text-sm text-pretty text-muted-foreground">{agent.description}</span>}
           <Access tools={agent.tools} skills={agent.skills.length} servers={agent.mcp_servers.length} />
         </div>
         <div className="flex shrink-0 gap-1">
-          <Button variant="ghost" size="sm" onClick={onEdit} aria-label={`Edit ${agent.name}`}>
-            <Pencil data-icon="inline-start" />
-            Edit
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onDuplicate} aria-label={`Duplicate ${agent.name}`}>
-            <Copy data-icon="inline-start" />
-            Duplicate
-          </Button>
+          <Tooltip>
+            {/* A span keeps the tooltip working while the button is disabled for the pending start. */}
+            <TooltipTrigger asChild>
+              <span tabIndex={newChat.isPending ? 0 : undefined}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={newChat.isPending}
+                  onClick={() =>
+                    newChat.mutate(agent.id, { onSuccess: (session) => router.push(`/sessions/${session.id}`) })
+                  }
+                  aria-label={`New chat with ${agent.name}`}
+                >
+                  {newChat.isPending ? (
+                    <Loader2 className="animate-spin" data-icon="inline-start" />
+                  ) : (
+                    <MessageSquarePlus data-icon="inline-start" />
+                  )}
+                  {newChat.isPending ? "Opening…" : "New chat"}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {newChat.isPending ? "Opening a new chat…" : `Start a chat that runs as ${agent.name}`}
+            </TooltipContent>
+          </Tooltip>
+          <Waits reason={waits}>
+            <Button variant="ghost" size="sm" onClick={onEdit} disabled={waits !== null} aria-label={`Edit ${agent.name}`}>
+              <Pencil data-icon="inline-start" />
+              Edit
+            </Button>
+          </Waits>
+          <Waits reason={waits}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onDuplicate}
+              disabled={waits !== null}
+              aria-label={`Duplicate ${agent.name}`}
+            >
+              <Copy data-icon="inline-start" />
+              Duplicate
+            </Button>
+          </Waits>
           {!confirming && (
             <Button
               variant="ghost"
@@ -227,6 +322,11 @@ function AgentCard({ agent, onEdit, onDuplicate }: { agent: Agent; onEdit: () =>
           )}
         </div>
       </div>
+      {newChat.isError && (
+        <p role="alert" className="border-t px-4 py-2 text-sm text-pretty text-destructive">
+          Couldn&apos;t start a chat with {agent.name}: {newChat.error.message}
+        </p>
+      )}
       {confirming && (
         <div className="flex items-center justify-end gap-2 border-t p-3">
           <span className="mr-auto text-xs text-pretty text-muted-foreground">
@@ -246,7 +346,7 @@ function AgentCard({ agent, onEdit, onDuplicate }: { agent: Agent; onEdit: () =>
       )}
       {remove.isError && (
         <p role="alert" className="border-t px-4 py-2 text-sm text-destructive">
-          Can&apos;t delete it: {remove.error.message}
+          Couldn&apos;t delete {agent.name}: {remove.error.message}
         </p>
       )}
     </li>

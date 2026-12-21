@@ -15,9 +15,37 @@ api.use({
   },
   onResponse: ({ response }) => {
     if (response.status === 401) onSessionEnded();
+    // An error without our JSON `detail` (a proxy's 502, a crash's plain-text 500) gets words a person can act on.
+    if (!response.ok && !response.headers.get("content-type")?.includes("json")) {
+      return new Response(JSON.stringify({ detail: statusMessage(response.status) }), {
+        status: response.status,
+        statusText: response.statusText,
+        headers: { "content-type": "application/json" },
+      });
+    }
     return response;
   },
+  onError: ({ error }) => {
+    // fetch itself failed (offline, the API down): say so, not "Failed to fetch". Aborts pass through untouched.
+    if (error instanceof TypeError) return new Error(UNREACHABLE);
+  },
 });
+
+// What a failed request says when the network, not the server, failed.
+export const UNREACHABLE = "agentspace isn't reachable. Check your connection, then try again.";
+
+/** What to tell the user about an error status the server didn't explain. */
+export function statusMessage(status: number): string {
+  if (status === 401) return "You were signed out. Sign in again.";
+  if (status === 403) return "You don't have access to this.";
+  if (status === 404) return "It's gone: it may have been deleted.";
+  if (status === 408 || status === 504) return "agentspace took too long to answer. Try again.";
+  if (status === 413) return "That's too big to send.";
+  if (status === 429) return "Too many requests. Wait a moment, then try again.";
+  if (status === 502 || status === 503) return "agentspace isn't reachable right now. Try again in a moment.";
+  if (status >= 500) return "agentspace hit a problem. Try again in a moment.";
+  return `Something went wrong (status ${status}). Try again.`;
+}
 
 type Schemas = components["schemas"];
 export type Session = Schemas["SessionPublic"];
@@ -113,7 +141,6 @@ export function errorMessage(error: unknown): string {
     if (detail && typeof detail === "object" && "message" in detail) return String(detail.message);
     // FastAPI's validation errors: a list of `{ loc, msg }`; the messages are enough for the user.
     if (Array.isArray(detail)) return detail.map((d) => String(d?.msg ?? d).replace(/^Value error, /, "")).join(" ");
-    return JSON.stringify(detail);
   }
-  return error instanceof Error ? error.message : "Request failed";
+  return error instanceof Error ? error.message : "Something went wrong. Try again.";
 }

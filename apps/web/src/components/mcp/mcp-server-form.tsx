@@ -154,10 +154,10 @@ function FormBody({
         <DialogTitle>{server ? `Edit ${server.name}` : "Add MCP server"}</DialogTitle>
         <DialogDescription className="text-pretty">
           {kind === "http"
-            ? "A server already running on the internet. Our server connects to its URL; nothing about it reaches a session's computer."
+            ? "A server already running on the internet. agentspace connects to its URL; nothing about it reaches a chat's computer."
             : sandboxed
-              ? "A program started inside each session's own computer, once per session, with the session's files as its working folder."
-              : "A local server the API starts as a process, once per session, in that session's workspace."}
+              ? "A program started inside each chat's own computer, once per chat, with the chat's files as its working folder."
+              : "A local server agentspace starts as a process, once per chat, in that chat's workspace."}
         </DialogDescription>
       </DialogHeader>
       {/* The kind is chosen once; an edit keeps it, since a command and a URL need different fields. */}
@@ -215,7 +215,7 @@ function FormBody({
               <p className="flex gap-1.5 text-xs text-pretty text-muted-foreground" id="mcp-env-note">
                 <TriangleAlert className="mt-px size-3.5 shrink-0" strokeWidth={1.75} />
                 <span>
-                  Encrypted in the database and visible only to you. The server reads them inside the session&apos;s
+                  Encrypted in the database and visible only to you. The server reads them inside the chat&apos;s
                   computer, where the agent&apos;s <code className="font-mono">bash</code> can read them too, so use keys
                   that allow only what you&apos;d let the agent do.
                 </span>
@@ -378,7 +378,7 @@ function RemoteFields({
         <p className="flex gap-1.5 text-xs text-pretty text-muted-foreground">
           <ShieldCheck className="mt-px size-3.5 shrink-0" strokeWidth={1.75} />
           <span>
-            Encrypted, and never shown again once saved. Only our server sends them, so the agent and its{" "}
+            Encrypted, and never shown again once saved. Only agentspace sends them, so the agent and its{" "}
             <code className="font-mono">bash</code> can&apos;t read them.
           </span>
         </p>

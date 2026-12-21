@@ -31,6 +31,7 @@ export function undoPlacement(snapshots: TurnSnapshot[], messages: Message[]): M
   return placed;
 }
 
+// "1 file", "3 files".
 function plural(count: number, word: string) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
@@ -91,7 +92,7 @@ export function TurnUndo({
               size="sm"
               disabled={blocked !== null}
               onClick={() => setOpen(true)}
-              className="-ml-2 text-muted-foreground transition-[color,background-color,scale] duration-150 hover:text-foreground active:scale-[0.96]"
+              className="-ml-2 text-muted-foreground hover:text-foreground"
             >
               <Undo2 strokeWidth={1.75} />
               Undo file changes
@@ -147,7 +148,7 @@ export function TurnUndo({
             }}
           >
             <Undo2 strokeWidth={1.75} />
-            Undo changes
+            Undo file changes
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -2,6 +2,7 @@
 
 // A chat side panel (<aside>) the user can widen or narrow by dragging its left edge; each panel remembers its width.
 import { type ComponentProps, type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
+import { PANEL_ENTER } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
@@ -38,11 +39,16 @@ function writeWidth(key: string, width: number | null) {
 // The aside plus its drag handle. Until the user resizes it, the panel keeps the responsive widths from className.
 export function ResizableAside({
   panel,
+  enter = true,
   className,
   style,
   children,
   ...props
-}: ComponentProps<"aside"> & { panel: string }) {
+}: ComponentProps<"aside"> & {
+  panel: string;
+  /** Plays the entrance as the panel shows; off where a placeholder already played it (the terminal's first show). */
+  enter?: boolean;
+}) {
   const storageKey = `agentspace.panel-width.${panel}`;
   // Panels mount only after a click, on the client, so reading storage here can't mismatch the server render.
   const [width, setWidth] = useState<number | null>(() =>
@@ -108,7 +114,7 @@ export function ResizableAside({
     <aside
       {...props}
       ref={asideRef}
-      className={cn("relative", className)}
+      className={cn("relative", enter && PANEL_ENTER, className)}
       // flex-shrink lets the panel give way when the window narrows below a saved width, down to its minimum.
       style={width === null ? style : { ...style, width, minWidth: MIN_WIDTH, flexShrink: 1 }}
     >

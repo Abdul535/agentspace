@@ -41,7 +41,7 @@ function Action({
             size="sm"
             disabled={blocked !== null}
             onClick={onClick}
-            className="h-7 px-2 text-xs text-muted-foreground transition-[color,background-color,scale] duration-150 hover:text-foreground active:scale-[0.96]"
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
           >
             {busy ? <LoaderCircle className="animate-spin" strokeWidth={1.5} /> : icon}
             {busy ? "Branching…" : label}
@@ -211,7 +211,7 @@ export function BranchLinks({ branches }: { branches: BranchPublic[] }) {
           href={`/sessions/${branch.id}`}
           className="max-w-64 truncate text-link underline-offset-2 hover:underline"
         >
-          {branch.title ?? "Untitled branch"}
+          {branch.title ?? "Untitled chat"}
         </Link>
       ))}
     </div>

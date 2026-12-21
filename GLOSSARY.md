@@ -2,6 +2,12 @@
 
 Terms the code and docs use for agentspace's domain.
 
+## Session
+
+One conversation with an agent, with its own computer (sandbox). Code, the database and the API say `session`; the UI
+says **chat** ("New chat", "Untitled chat", "this chat"), the word people use for it. Code:
+`apps/api/src/agentspace/api/sessions.py`.
+
 ## Run recipe
 
 What a run of a given kind does, built from a taken run; driven by the run manager.

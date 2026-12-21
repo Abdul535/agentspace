@@ -1,9 +1,10 @@
 "use client";
 
-import { CircleAlert, ListChecks, Loader2, Play, RotateCw } from "lucide-react";
+import { CircleAlert, ListChecks, Loader2, Play } from "lucide-react";
 import Link from "next/link";
 import { useId, useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -28,16 +29,20 @@ export function RunPlaybookDialog({
   open,
   onOpenChange,
   playbook: fixed,
+  inNewChat = false,
   onRun,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   playbook?: Playbook;
+  /** Whether the run opens a new chat (the playbooks page) rather than running in the open one. */
+  inNewChat?: boolean;
   onRun: (playbook: Playbook, inputs: Record<string, string>) => void | Promise<void>;
 }) {
   const playbooks = usePlaybooks(open && !fixed);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const picked = fixed ?? playbooks.data?.find((p) => p.id === pickedId) ?? null;
+  const where = inNewChat ? "in a new chat" : "in this chat";
 
   return (
     <Dialog
@@ -52,8 +57,8 @@ export function RunPlaybookDialog({
           <DialogTitle>{picked ? `Run ${picked.name}` : "Run a playbook"}</DialogTitle>
           <DialogDescription>
             {picked
-              ? `${picked.steps.length} step${picked.steps.length === 1 ? "" : "s"}, sent one at a time. Stop it any time; Resume picks it up again.`
-              : "Pick one of your saved playbooks. Its steps run one after another in this chat."}
+              ? `${picked.steps.length} step${picked.steps.length === 1 ? "" : "s"}, sent one at a time ${where}. Stop it any time; Resume picks it up again.`
+              : `Pick one of your saved playbooks. Its steps run one after another ${where}.`}
           </DialogDescription>
         </DialogHeader>
         {picked ? (
@@ -61,6 +66,7 @@ export function RunPlaybookDialog({
           <InputsForm
             key={picked.id}
             playbook={picked}
+            inNewChat={inNewChat}
             onBack={fixed ? undefined : () => setPickedId(null)}
             onRun={(inputs) => onRun(picked, inputs)}
           />
@@ -84,16 +90,12 @@ function Picker({ playbooks, onPick }: { playbooks: ReturnType<typeof usePlayboo
   }
   if (playbooks.isError) {
     return (
-      <div role="alert" className="flex items-center justify-between gap-3 border px-3 py-2 text-sm">
-        <span className="flex items-center gap-2 text-destructive">
-          <CircleAlert className="size-4 shrink-0" />
-          Can&apos;t load your playbooks: {playbooks.error.message}
-        </span>
-        <Button size="sm" variant="outline" onClick={() => void playbooks.refetch()}>
-          <RotateCw data-icon="inline-start" />
-          Retry
-        </Button>
-      </div>
+      <LoadError
+        what="your playbooks"
+        error={playbooks.error}
+        onRetry={() => void playbooks.refetch()}
+        retrying={playbooks.isFetching}
+      />
     );
   }
   if (playbooks.data.length === 0) {
@@ -135,10 +137,12 @@ function Picker({ playbooks, onPick }: { playbooks: ReturnType<typeof usePlayboo
 // One field per input, prefilled with its default; a required one must be filled before Run.
 function InputsForm({
   playbook,
+  inNewChat,
   onBack,
   onRun,
 }: {
   playbook: Playbook;
+  inNewChat: boolean;
   onBack?: () => void;
   onRun: (inputs: Record<string, string>) => void | Promise<void>;
 }) {
@@ -204,9 +208,11 @@ function InputsForm({
         ))
       )}
       {error && (
-        <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+        <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          {error}
+          <span>
+            Couldn&apos;t start {playbook.name}: {error}
+          </span>
         </p>
       )}
       <DialogFooter className={cn(onBack && "sm:justify-between")}>
@@ -225,7 +231,12 @@ function InputsForm({
               </Button>
             </span>
           </TooltipTrigger>
-          <TooltipContent side="top">{blocked ?? "Send step 1 now; the rest follow as each one finishes"}</TooltipContent>
+          <TooltipContent side="top">
+            {blocked ??
+              (inNewChat
+                ? "Open a new chat and send step 1; the rest follow as each one finishes"
+                : "Send step 1 now; the rest follow as each one finishes")}
+          </TooltipContent>
         </Tooltip>
       </DialogFooter>
     </form>

@@ -128,14 +128,11 @@ export function ToolCallView({
           ) : (
             pending && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Running" />
           )}
-          {failed &&
-            (refusedBy ? (
-              <span className="font-mono text-[10.5px] tracking-[0.06em] text-destructive uppercase">
-                Not allowed
-              </span>
-            ) : (
-              <span className="text-xs text-destructive">{skipped ? "not run" : "failed"}</span>
-            ))}
+          {failed && (
+            <span className="font-mono text-[10.5px] tracking-[0.06em] text-destructive uppercase">
+              {refusedBy ? "Not allowed" : skipped ? "Not run" : "Failed"}
+            </span>
+          )}
           {loaded !== null && (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
               {loaded === 0 ? "No match" : `${loaded} loaded`}

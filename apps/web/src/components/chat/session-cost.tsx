@@ -75,7 +75,7 @@ export function SessionCost({ messages, copied = 0 }: { messages: Message[]; cop
     ? `. Not counting the ${inherited} copied ${inherited === 1 ? "reply" : "replies"}, paid for in the original chat`
     : "";
   const source = estimated ? "some replies estimated from list prices" : "as billed by OpenRouter";
-  const tries = retried ? ` and ${retried} failed ${retried === 1 ? "try" : "tries"} that were retried` : "";
+  const tries = retried ? ` and ${retried} failed ${retried === 1 ? "try that was" : "tries that were"} retried` : "";
   const helpers = subagents ? ` and ${subagents} ${subagents === 1 ? "subagent" : "subagents"}` : "";
   const cache = cacheLine(cacheRead, cacheWrite, cacheSaved);
   return (
@@ -85,7 +85,7 @@ export function SessionCost({ messages, copied = 0 }: { messages: Message[]; cop
         <span
           tabIndex={0}
           className="flex shrink-0 items-center gap-1 rounded-sm text-xs text-muted-foreground tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`Session cost ${estimated ? "about " : ""}${dollars(total)}`}
+          aria-label={`This chat's cost: ${estimated ? "about " : ""}${dollars(total)}`}
         >
           <CircleDollarSign className="size-3.5" aria-hidden />
           {estimated && "≈"}

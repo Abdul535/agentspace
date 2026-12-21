@@ -8,6 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Task } from "@/lib/api/client";
 import { useStopTask, useTasks } from "@/lib/api/queries";
+import { DOCK_ENTER } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 // How long a finished task stays in the panel after it ended; its result is in the chat by then.
@@ -20,7 +21,7 @@ const statusLabel: Record<Task["status"], string> = {
   failed: "Failed",
   stopped: "Stopped",
   timed_out: "Out of time",
-  interrupted: "Cut off",
+  interrupted: "Interrupted",
 };
 
 /** The chat's background tasks (ADR-055), docked above the composer: live status, elapsed time, output and stop. */
@@ -43,13 +44,15 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="mb-3 border bg-card text-sm motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+      className={cn("mb-3 border bg-card text-sm", DOCK_ENTER)}
     >
       <CollapsibleTrigger
         className="group flex min-h-9 w-full items-center gap-2 bg-muted px-3 py-1.5 text-left"
         aria-label={open ? "Hide background tasks" : "Show background tasks"}
       >
-        <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">Background</span>
+        <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+          Background tasks
+        </span>
         <span className="text-xs text-muted-foreground tabular-nums">
           {running > 0 && <span className="text-foreground">{running} running</span>}
           {running > 0 && ended > 0 && " · "}
@@ -76,6 +79,7 @@ export function TaskPanel({ sessionId }: { sessionId: string }) {
   );
 }
 
+// One background task: its label, status, time so far, a link to a subagent's chat, Stop, and its output folded away.
 function TaskRow({ sessionId, task, now }: { sessionId: string; task: Task; now: number }) {
   const stop = useStopTask(sessionId);
   const running = task.status === "running";
@@ -129,7 +133,7 @@ function TaskRow({ sessionId, task, now }: { sessionId: string; task: Task; now:
                   onClick={() => stop.mutate(task.id)}
                   disabled={stop.isPending}
                   aria-label={stop.isPending ? "Stopping the task" : "Stop the task"}
-                  className="flex size-8 shrink-0 items-center justify-center text-muted-foreground transition-[color,scale] duration-150 hover:text-destructive active:scale-[0.96] disabled:hover:text-muted-foreground"
+                  className="pressable flex size-8 shrink-0 items-center justify-center text-muted-foreground hover:text-destructive disabled:hover:text-muted-foreground"
                 >
                   {stop.isPending ? (
                     <LoaderCircle className="size-4 animate-spin" strokeWidth={1.75} />

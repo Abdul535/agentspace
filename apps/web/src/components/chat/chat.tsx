@@ -2,6 +2,7 @@
 
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
   FolderTree,
   FoldVertical,
@@ -18,7 +19,7 @@ import {
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
 import { AgentDeletedFooter, AgentLabel, AgentPicker } from "@/components/chat/agent-picker";
@@ -35,6 +36,7 @@ import { Composer } from "@/components/chat/composer";
 import { ContextFilesNote } from "@/components/chat/context-files-note";
 import { ContextPanel, windowSummary } from "@/components/chat/context-panel";
 import type { MentionRules } from "@/components/chat/mention-menu";
+import { modelNameFor } from "@/components/chat/model-list";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
@@ -44,6 +46,7 @@ import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { FilesPanel } from "@/components/files/files-panel";
+import { LoadError } from "@/components/load-error";
 import { TerminalPanelLoading } from "@/components/terminal/terminal-loading";
 import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
 import { PreviewList } from "@/components/preview/preview-list";
@@ -60,6 +63,7 @@ import { useAgents, useCreateBranch, useModels, useProviderKeys, useSession, use
 import { useAgentRun } from "@/lib/api/use-agent-run";
 import { type MentionPick, toMention } from "@/lib/mentions";
 import { playbookProgress } from "@/lib/playbooks";
+import { useStickToBottom } from "@/lib/use-stick-to-bottom";
 import { cn } from "@/lib/utils";
 
 
@@ -70,11 +74,14 @@ const TerminalPanel = dynamic(() => import("@/components/terminal/terminal-panel
   loading: () => <TerminalPanelLoading />,
 });
 
+// One chat's page: its header and panel toggles, the transcript, the notes above the message box, and the box itself.
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
   const [input, setInput] = useState("");
-  // The `@` picks going with the next prompt (ADR-064); here, so a refused send can put them back with the text.
+  // The `@` picks and images going with the next prompt (ADR-064, ADR-015); here, so a refused send can put them back
+  // with the text.
   const [mentions, setMentions] = useState<MentionPick[]>([]);
+  const [images, setImages] = useState<string[]>([]);
   // Queued messages the run never reached go back into the input, ahead of anything typed since.
   const run = useAgentRun(sessionId, session.data?.running ?? false, (texts) =>
     setInput((current) => [...texts, current].filter(Boolean).join("\n\n")),
@@ -136,6 +143,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const missingKey = providerKey && providerKey.last4 === null ? providerKey.label : null;
   // Without a Daytona key the chat still answers, but has no computer (ADR-072): a note, not a block.
   const missingSandbox = keys.data?.find((k) => k.purpose === "sandbox" && k.last4 === null)?.label ?? null;
+  // "Add key" opens the keys page, which offers a link back to this chat once the key is saved.
+  const keysHref = `/keys?next=/sessions/${encodeURIComponent(sessionId)}`;
   // A subagent's chat (ADR-052): watched, answered and stopped here, but only its parent's call runs it.
   const parentId = session.data?.parent_session_id ?? null;
   // The chat's playbook (ADR-057), read from the transcript; its strip offers Resume when it stopped short.
@@ -247,35 +256,25 @@ export function Chat({ sessionId }: { sessionId: string }) {
     />
   );
 
-  // Keep the newest output in view while it streams, unless the reader scrolled up.
-  const scroller = useRef<HTMLDivElement>(null);
-  const liveOutputSize = [...run.toolOutput.values()].reduce((total, text) => total + text.length, 0);
-  const contentSize =
-    messages.length + (run.draft?.length ?? 0) + (run.draftThinking?.length ?? 0) + run.pendingTools.size + liveOutputSize;
-  // A question waiting in a background tab says so in the tab's title (ADR-039).
+  // Keep the newest output in view while it streams, unless the reader scrolled up; then offer a way back down.
+  const { scrollerRef, contentRef, atBottom, jumpToLatest } = useStickToBottom();
+  // The tab names the chat once it has loaded, and a question waiting in a background tab says so first (ADR-039).
+  // Rendered as a <title> (React 19 hoists it into the head), so a rename mid-question can't leave a stale title.
   const waiting = run.approval !== null;
-  useEffect(() => {
-    if (!waiting) return;
-    const title = document.title;
-    document.title = `Waiting for you · ${title}`;
-    return () => {
-      document.title = title;
-    };
-  }, [waiting]);
+  const tabTitle = session.data
+    ? `${waiting ? "Waiting for you · " : ""}${session.data.title ?? "Untitled chat"} · agentspace`
+    : null;
 
-  useEffect(() => {
-    const el = scroller.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
-  }, [contentSize]);
-
-  if (session.isError) {
+  // Only when there's nothing to show: a background refetch that fails keeps the chat on screen.
+  if (session.isError && !session.data) {
     return (
       <div className="p-6">
-        <Alert variant="destructive">
-          <AlertCircle />
-          <AlertTitle>Can&apos;t open this session</AlertTitle>
-          <AlertDescription>{session.error.message}</AlertDescription>
-        </Alert>
+        <LoadError
+          what="this chat"
+          error={session.error}
+          onRetry={() => void session.refetch()}
+          retrying={session.isFetching}
+        />
       </div>
     );
   }
@@ -287,6 +286,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="flex h-full">
+      {tabTitle && <title>{tabTitle}</title>}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
           {session.data ? (
@@ -304,14 +304,16 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   </span>
                 </>
               )}
-              <h1 className="min-w-0 truncate text-sm font-medium">{session.data.title ?? "Untitled session"}</h1>
+              <h1 className="min-w-0 truncate text-sm font-medium">{session.data.title ?? "Untitled chat"}</h1>
               {/* Beside a side panel below xl the header is short of room: the panel toggles must stay in reach. */}
               <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
                 <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
               </span>
               {/* A subagent never runs again, so its model only says what it ran with; a chat's is on the message box. */}
               {parentId && (
-                <span className="truncate font-mono text-xs text-muted-foreground">{session.data.model}</span>
+                <span className="truncate text-xs text-muted-foreground">
+                  {modelNameFor(session.data.model, catalog.data?.models)}
+                </span>
               )}
               {/* Pushes cost and the actions to the right, which the model picker used to do. */}
               <div className="flex-1" />
@@ -409,7 +411,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
-                {filesOpen ? "Hide this chat's files" : "See the files in this chat's workspace, and what each turn changed"}
+                {filesOpen ? "Hide this chat's files" : "See the files on this chat's computer, and what each turn changed"}
               </TooltipContent>
             </Tooltip>
             {session.data && (
@@ -435,51 +437,75 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 </TooltipContent>
               </Tooltip>
             )}
-            <Button
-              variant="ghost"
-              size="icon"
-              className="-mr-2 hidden lg:inline-flex"
-              aria-label={activityOpen ? "Hide activity" : "Show activity"}
-              aria-expanded={activityOpen}
-              aria-controls="activity-panel"
-              onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
-            >
-              {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="-mr-2 hidden lg:inline-flex"
+                  aria-label={activityOpen ? "Hide activity" : "Show activity"}
+                  aria-expanded={activityOpen}
+                  aria-controls="activity-panel"
+                  onClick={() => setSidePanel((open) => (open === "activity" ? null : "activity"))}
+                >
+                  {activityOpen ? <PanelRightClose /> : <PanelRightOpen />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {activityOpen ? "Hide this chat's activity" : "Show activity: every message and tool call, in order"}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </header>
 
         {session.data && branchedAt !== null && (
           <BranchOrigin sourceId={sourceId} sourceTitle={sourceTitle} at={branchedAt} />
         )}
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-3xl px-6 py-8">
-            {session.isPending ? (
-              <div className="flex flex-col gap-4">
-                <Skeleton className="h-10 w-1/2 self-end" />
-                <Skeleton className="h-20 w-full" />
-              </div>
-            ) : messages.length === 0 && !run.running ? (
-              <p className="pt-16 text-center text-balance text-muted-foreground">
-                The agent works in this session&apos;s own folder. Ask it to write a file, then read it back.
-              </p>
-            ) : (
-              <MessageList
-                messages={messages}
-                draft={run.draft}
-                draftThinking={run.draftThinking}
-                pendingTools={run.pendingTools}
-                toolOutput={run.toolOutput}
-                toolDetails={run.toolDetails}
-                running={run.running}
-                working={working}
-                approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
-                afterMessage={afterMessage}
-                actionsFor={parentId ? undefined : actionsFor}
-                replaced={replaced}
-              />
-            )}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto">
+            <div ref={contentRef} className="mx-auto w-full max-w-3xl px-6 py-8">
+              {session.isPending ? (
+                <div className="flex flex-col gap-4">
+                  <Skeleton className="h-10 w-1/2 self-end" />
+                  <Skeleton className="h-20 w-full" />
+                </div>
+              ) : messages.length === 0 && !run.running ? (
+                // Without a Daytona key the chat has no computer, and the note above the message box says so.
+                <p className="pt-16 text-center text-balance text-muted-foreground">
+                  {missingSandbox
+                    ? "Ask the agent anything."
+                    : "Ask the agent anything. In this chat it has its own computer: it can run commands, and the files it writes show in Files."}
+                </p>
+              ) : (
+                <MessageList
+                  messages={messages}
+                  draft={run.draft}
+                  draftThinking={run.draftThinking}
+                  pendingTools={run.pendingTools}
+                  toolOutput={run.toolOutput}
+                  toolDetails={run.toolDetails}
+                  running={run.running}
+                  working={working}
+                  approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
+                  afterMessage={afterMessage}
+                  actionsFor={parentId ? undefined : actionsFor}
+                  replaced={replaced}
+                />
+              )}
+            </div>
           </div>
+          {/* Once the reader scrolls up, new output stops pulling them down; this brings them back to it. */}
+          {!atBottom && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={jumpToLatest}
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 animate-in bg-card shadow-sm duration-150 ease-out fade-in slide-in-from-bottom-1"
+            >
+              <ArrowDown />
+              Jump to latest
+            </Button>
+          )}
         </div>
 
         <div className="mx-auto w-full max-w-3xl px-6 pb-6">
@@ -488,7 +514,18 @@ export function Chat({ sessionId }: { sessionId: string }) {
               <AlertCircle />
               {/* Neutral: a prompt, Continue, Compact or a compaction after a run can each land here. */}
               <AlertTitle>Something went wrong</AlertTitle>
-              <AlertDescription>{run.error}</AlertDescription>
+              <AlertDescription>
+                {run.error}
+                {/* The stream gave up, not the run: it may still be going on the server, so offer to watch it again. */}
+                {run.lostConnection && (
+                  <div className="mt-2">
+                    <Button size="sm" variant="outline" onClick={run.reattach}>
+                      <RotateCw />
+                      Reconnect
+                    </Button>
+                  </div>
+                )}
+              </AlertDescription>
             </Alert>
           )}
           {run.reconnecting && (
@@ -504,15 +541,13 @@ export function Chat({ sessionId }: { sessionId: string }) {
               className="mb-3 flex animate-in items-center gap-2 text-sm text-pretty text-muted-foreground fade-in fill-mode-backwards delay-3000"
             >
               <Loader2 className="size-4 shrink-0 animate-spin" />
-              Waiting for a free worker… Your message is saved, and the reply starts as soon as one is free. Stop
-              cancels it.
+              Waiting in line… Your message is saved; the reply starts when it&apos;s your turn. Stop cancels it.
             </p>
           )}
           {run.workspaceStarting && (
             <p role="status" className="mb-3 flex items-center gap-2 text-sm text-pretty text-muted-foreground">
               <Loader2 className="size-4 shrink-0 animate-spin" />
-              Starting this session&apos;s computer… Its tools wait for it, usually a few seconds. Files you made
-              before are kept.
+              Starting this chat&apos;s computer… usually a few seconds. Your files are kept.
             </p>
           )}
           {copyingFiles && (
@@ -546,7 +581,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 Add your {missingKey} API key to start. Runs are billed to your own {missingKey} account.
               </span>
               <Button size="sm" asChild>
-                <Link href="/keys">Add key</Link>
+                <Link href={keysHref}>Add key</Link>
               </Button>
             </div>
           )}
@@ -558,7 +593,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 You can chat now. To let the agent run commands and use files, add your {missingSandbox} API key.
               </span>
               <Button size="sm" variant="outline" asChild>
-                <Link href="/keys">Add key</Link>
+                <Link href={keysHref}>Add key</Link>
               </Button>
             </div>
           )}
@@ -597,15 +632,21 @@ export function Chat({ sessionId }: { sessionId: string }) {
               blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}
               onChange={setInput}
               running={run.running}
+              stopping={run.stopping}
               canAttach={canAttach}
               queued={run.queued}
-              onSend={(content, images, picks) =>
-                run.send(content, images, picks.map(toMention), () => {
+              onSend={(content, sentImages, picks) => {
+                // The reader's own message is the newest thing; show it even if they had scrolled up.
+                jumpToLatest();
+                run.send(content, sentImages, picks.map(toMention), () => {
                   // Refused before any run started (a deleted file, a skill the agent can't use): give it all back.
                   setInput((current) => current || content);
+                  setImages((current) => (current.length > 0 ? current : sentImages));
                   setMentions((current) => (current.length > 0 ? current : picks));
-                })
-              }
+                });
+              }}
+              images={images}
+              onImagesChange={setImages}
               mentions={mentions}
               onMentionsChange={setMentions}
               mentionRules={parentId ? null : mentionRules}

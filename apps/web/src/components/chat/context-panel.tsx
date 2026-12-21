@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Message } from "@/lib/api/client";
 import { useModels } from "@/lib/api/queries";
+import { PANEL_ENTER, revealCard } from "@/lib/motion";
 import { type SessionContext, type WindowUse, sessionContext } from "@/lib/session-context";
 import { cn } from "@/lib/utils";
 
@@ -65,7 +66,7 @@ export function ContextPanel({
     <aside
       id="context-panel"
       aria-label="Context"
-      className="hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem]"
+      className={cn("hidden w-80 shrink-0 flex-col border-l bg-sidebar lg:flex xl:w-[22rem]", PANEL_ENTER)}
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="text-sm font-medium">Context</h2>
@@ -100,9 +101,10 @@ export function ContextPanel({
               <Row
                 key={file.id}
                 label={`Show ${file.name} in the chat`}
-                onClick={() =>
-                  document.getElementById(`output-${file.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })
-                }
+                onClick={() => {
+                  const card = document.getElementById(`output-${file.id}`);
+                  if (card) revealCard(card);
+                }}
                 icon={<FileOutput className="size-3.5 text-muted-foreground" strokeWidth={1.75} />}
                 name={file.name}
                 meta={sizeLabel(file.size)}
@@ -231,8 +233,11 @@ function WindowMeter({ use, model }: { use: WindowUse; model: string | null }) {
           className="h-2 w-full border border-input bg-card"
         >
           <div
-            className={cn("h-full transition-[width] duration-300 ease-out motion-reduce:transition-none", full ? "bg-destructive" : "bg-primary")}
-            style={{ width: `${Math.max(percent, use.tokens > 0 ? 1 : 0)}%` }}
+            className={cn(
+              "h-full origin-left transition-transform duration-move ease-out motion-reduce:transition-none",
+              full ? "bg-destructive" : "bg-primary",
+            )}
+            style={{ transform: `scaleX(${Math.max(percent, use.tokens > 0 ? 1 : 0) / 100})` }}
           />
         </div>
         <p className="flex items-baseline justify-between gap-2 text-xs tabular-nums">

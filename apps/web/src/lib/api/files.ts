@@ -1,6 +1,6 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, errorMessage } from "@/lib/api/client";
+import { api, errorMessage, statusMessage } from "@/lib/api/client";
 import type { components } from "@/lib/api/schema";
 
 type Schemas = components["schemas"];
@@ -131,7 +131,7 @@ async function loadFile(sessionId: string, path: string, download: boolean): Pro
   if (response.status === 404) throw new FileGoneError(errorMessage(error));
   // A proxy or crash answers without our JSON `detail`; then the status code is all there is to say.
   const hasDetail = error !== null && typeof error === "object" && "detail" in error;
-  if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : `The server answered ${response.status}.`);
+  if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : statusMessage(response.status));
   const preview = (response.headers.get("X-File-Preview") ?? "none") as FilePreview;
   const mimeType = response.headers.get("Content-Type")?.split(";")[0] ?? "application/octet-stream";
   // The blob's type is ours, from the sniffed preview: only images and PDFs get a renderable type (ADR-056 §5).

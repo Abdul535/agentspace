@@ -1,8 +1,9 @@
 "use client";
 
 import { Check, CheckCheck, LoaderCircle, ShieldAlert, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { focusComposer } from "@/components/chat/composer";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { ApprovalDecision, ApprovalEnd, ApprovalRequest } from "@/lib/api/client";
@@ -24,6 +25,13 @@ function describe(request: ApprovalRequest): { label: string; body: string } {
   return { label: `The agent wants to call ${request.tool_name} with`, body: JSON.stringify(request.arguments, null, 2) };
 }
 
+// Whether the user is typing in a field right now, so a card that appears mid-sentence leaves their focus alone.
+function typingSomewhere(): boolean {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  return active instanceof HTMLElement && (active.isContentEditable || active.matches("input, textarea, select"));
+}
+
 // "9:05" until `expiresAt`, ticking every second; "0:00" once it has passed.
 function useTimeLeft(expiresAt: string): string {
   const [now, setNow] = useState(() => Date.now());
@@ -40,28 +48,62 @@ function useTimeLeft(expiresAt: string): string {
 export function ApprovalCard({
   request,
   onAnswer,
+  alwaysScope = "in this chat",
 }: {
   request: ApprovalRequest;
   onAnswer: (decision: ApprovalDecision, note?: string) => Promise<void>;
+  /** Where "Always allow" applies, as it reads after the tool's name: this chat, or a subagent's own chat. */
+  alwaysScope?: string;
 }) {
   const { label, body } = describe(request);
   const timeLeft = useTimeLeft(request.expires_at);
   // Which answer is on its way, so its button spins and the others wait; null when none is.
   const [sending, setSending] = useState<ApprovalDecision | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The answer that failed to send and why, so its button gets focus back for another try.
+  const [failure, setFailure] = useState<{ decision: ApprovalDecision; message: string } | null>(null);
   // Deny opens a note field first; the note is optional.
   const [denying, setDenying] = useState(false);
   const [note, setNote] = useState("");
+  // "Allow once" takes focus as the card appears, so Enter allows, but never while the user is typing a message:
+  // their next Enter would approve a call they haven't read.
+  const [focusAllow] = useState(() => !typingSomewhere());
+  // Back from the note returns focus to "Deny…", where the user left it.
+  const [backFromNote, setBackFromNote] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  // Set once the user answers here: sending disables the buttons, which drops their focus on the page.
+  const answered = useRef(false);
+
+  // The card closes once the answer lands; focus dropped by the disabled buttons moves on to the message box.
+  useEffect(
+    () => () => {
+      if (answered.current && document.activeElement === document.body) focusComposer();
+    },
+    [],
+  );
+
+  // A failed answer re-enables the buttons: focus goes back to the one the user pressed, so Enter tries again.
+  useEffect(() => {
+    if (failure && document.activeElement === document.body) {
+      section.current?.querySelector<HTMLElement>(`[data-decision="${failure.decision}"]`)?.focus();
+    }
+  }, [failure]);
+
+  // Close the note field and put focus back on "Deny…".
+  function back() {
+    setDenying(false);
+    setBackFromNote(true);
+  }
 
   async function send(decision: ApprovalDecision) {
+    answered.current = true;
     setSending(decision);
-    setError(null);
+    setFailure(null);
     try {
       await onAnswer(decision, decision === "deny" ? note : undefined);
       // Left as "sending" on success: the card closes when the run's stream says the answer landed.
     } catch (e) {
       setSending(null);
-      setError(e instanceof Error ? e.message : String(e));
+      setFailure({ decision, message: e instanceof Error ? e.message : String(e) });
     }
   }
 
@@ -70,9 +112,14 @@ export function ApprovalCard({
 
   return (
     <section
+      ref={section}
       aria-label={`Approve ${request.tool_name}`}
-      className="flex flex-col gap-2.5 border-t border-primary/60 bg-primary/5 px-3 py-2.5"
+      className="flex animate-in flex-col gap-2.5 border-t border-primary/60 bg-primary/5 px-3 py-2.5 duration-200 ease-out fade-in slide-in-from-top-1"
     >
+      {/* Said aloud as the card appears, since focus may stay where the user was typing. */}
+      <p role="alert" className="sr-only">
+        The agent is waiting for your answer: allow or deny {request.tool_name}.
+      </p>
       <p className="flex items-center gap-1.5 text-xs text-pretty">
         <ShieldAlert className="size-3.5 shrink-0 text-link" />
         <span>{label}:</span>
@@ -94,7 +141,7 @@ export function ApprovalCard({
             maxLength={NOTE_MAX}
             onChange={(e) => setNote(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Escape") setDenying(false);
+              if (e.key === "Escape") back();
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void send("deny");
@@ -106,27 +153,46 @@ export function ApprovalCard({
             disabled={busy}
           />
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" variant="outline" className="text-destructive" disabled={busy}>
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              className="text-destructive"
+              disabled={busy}
+              data-decision="deny"
+            >
               {spinner("deny") || <X />}
               Deny
             </Button>
-            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setDenying(false)}>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={back}>
               Back
             </Button>
           </div>
         </form>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          {/* Focused when the card appears, so Enter allows once and Tab reaches the rest. */}
-          <Button size="sm" autoFocus disabled={busy} onClick={() => void send("once")}>
+          <Button
+            size="sm"
+            autoFocus={focusAllow && !backFromNote}
+            disabled={busy}
+            data-decision="once"
+            onClick={() => void send("once")}
+          >
             {spinner("once") || <Check />}
             Allow once
           </Button>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void send("always")}>
+          <Button size="sm" variant="outline" disabled={busy} data-decision="always" onClick={() => void send("always")}>
             {spinner("always") || <CheckCheck />}
-            Always allow {request.tool_name} here
+            Always allow {request.tool_name} {alwaysScope}
           </Button>
-          <Button size="sm" variant="outline" className="text-destructive" disabled={busy} onClick={() => setDenying(true)}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="text-destructive"
+            autoFocus={backFromNote}
+            disabled={busy}
+            onClick={() => setDenying(true)}
+          >
             <X />
             Deny…
           </Button>
@@ -135,9 +201,9 @@ export function ApprovalCard({
           </span>
         </div>
       )}
-      {error && (
+      {failure && (
         <p role="alert" className="text-xs text-destructive">
-          Couldn&apos;t send your answer: {error}
+          Couldn&apos;t send your answer: {failure.message}
         </p>
       )}
     </section>
@@ -157,7 +223,7 @@ export function settledFrom(details: Record<string, unknown> | null | undefined)
 export function ApprovalOutcome({ outcome }: { outcome: Settled }) {
   const text = {
     once: "Allowed once by you",
-    always: "Allowed by you, always in this session",
+    always: "Allowed by you, always in this chat",
     deny: outcome.note ? `Denied by you: “${outcome.note}”` : "Denied by you",
     timeout: "Denied: no answer in time",
   }[outcome.outcome];

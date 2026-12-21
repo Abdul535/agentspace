@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -46,7 +47,14 @@ export function SkillDetail({ name }: { name: string }) {
             <Skeleton className="h-80 w-full" />
           </div>
         )}
-        {skill.isError && <p className="text-sm text-destructive">{skill.error.message}</p>}
+        {skill.isError && (
+          <LoadError
+            what="this skill"
+            error={skill.error}
+            onRetry={() => void skill.refetch()}
+            retrying={skill.isFetching}
+          />
+        )}
 
         {skill.data && (
           <>
@@ -253,9 +261,11 @@ function DeleteSkillDialog({
           </DialogDescription>
         </DialogHeader>
         {remove.isError && (
-          <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+          <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            Can&apos;t delete it: {remove.error.message}
+            <span>
+              Couldn&apos;t delete {name}: {remove.error.message}
+            </span>
           </p>
         )}
         <DialogFooter>

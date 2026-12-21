@@ -1,14 +1,16 @@
 "use client";
 
-import { CircleAlert, FileText, Loader2, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
+import { CircleAlert, FileText, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiscardChanges, FINISH_OPEN_EDIT, useUnsavedChanges, Waits } from "@/components/unsaved-changes";
 import type { PromptTemplate } from "@/lib/api/client";
 import {
   useCreatePromptTemplate,
@@ -27,6 +29,17 @@ export function PromptTemplates() {
   const templates = usePromptTemplates();
   // Which form is open: a new template, one being edited (by id), or none.
   const [editing, setEditing] = useState<"new" | string | null>(null);
+  // Whether that form has changes it hasn't saved; opening another one waits until it's saved or cancelled.
+  const [dirty, setDirty] = useState(false);
+  // A form still on the page: an edited template deleted in another tab takes its form (and its block) with it.
+  const formOpen = editing === "new" || (templates.data ?? []).some((t) => t.id === editing);
+  const waits = formOpen && dirty ? FINISH_OPEN_EDIT : null;
+
+  // Opens a form (or closes it, with null); the new one starts with nothing unsaved.
+  function open(next: "new" | string | null) {
+    setEditing(next);
+    setDirty(false);
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6">
@@ -35,20 +48,22 @@ export function PromptTemplates() {
           <h1 className="text-xl font-semibold tracking-tight text-balance">Prompt templates</h1>
           <p className="text-sm text-pretty text-muted-foreground">
             Save prompts you send often, then type <span className="font-mono text-foreground">/name</span> in any
-            session to use one. Skills show up in the same menu as{" "}
+            chat to use one. Skills show up in the same menu as{" "}
             <span className="font-mono text-foreground">/skill:name</span>.
           </p>
         </div>
         {/* With no templates the empty state has its own button; one yellow button per view (DESIGN.md). */}
         {editing !== "new" && templates.isSuccess && templates.data.length > 0 && (
-          <Button onClick={() => setEditing("new")}>
-            <Plus data-icon="inline-start" />
-            New template
-          </Button>
+          <Waits reason={waits}>
+            <Button onClick={() => open("new")} disabled={waits !== null}>
+              <Plus data-icon="inline-start" />
+              New template
+            </Button>
+          </Waits>
         )}
       </header>
 
-      {editing === "new" && <TemplateForm onDone={() => setEditing(null)} />}
+      {editing === "new" && <TemplateForm onDirtyChange={setDirty} onDone={() => open(null)} />}
 
       {templates.isPending && (
         <div className="flex flex-col gap-3" aria-label="Loading templates">
@@ -57,16 +72,12 @@ export function PromptTemplates() {
         </div>
       )}
       {templates.isError && (
-        <div role="alert" className="flex items-center justify-between gap-3 border px-3 py-2 text-sm">
-          <span className="flex items-center gap-2 text-destructive">
-            <CircleAlert className="size-4 shrink-0" />
-            Can&apos;t load your templates: {templates.error.message}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => void templates.refetch()}>
-            <RotateCw data-icon="inline-start" />
-            Retry
-          </Button>
-        </div>
+        <LoadError
+          what="your templates"
+          error={templates.error}
+          onRetry={() => void templates.refetch()}
+          retrying={templates.isFetching}
+        />
       )}
       {templates.isSuccess && templates.data.length === 0 && editing !== "new" && (
         <div className="flex flex-col items-center gap-3 border border-dashed px-6 py-10 text-center">
@@ -78,7 +89,7 @@ export function PromptTemplates() {
               <span className="font-mono text-foreground">/review app.py</span> into your full review prompt.
             </p>
           </div>
-          <Button onClick={() => setEditing("new")}>
+          <Button onClick={() => open("new")}>
             <Plus data-icon="inline-start" />
             Make your first template
           </Button>
@@ -89,10 +100,10 @@ export function PromptTemplates() {
           {templates.data.map((template) =>
             editing === template.id ? (
               <li key={template.id}>
-                <TemplateForm template={template} onDone={() => setEditing(null)} />
+                <TemplateForm template={template} onDirtyChange={setDirty} onDone={() => open(null)} />
               </li>
             ) : (
-              <TemplateCard key={template.id} template={template} onEdit={() => setEditing(template.id)} />
+              <TemplateCard key={template.id} template={template} waits={waits} onEdit={() => open(template.id)} />
             ),
           )}
         </ul>
@@ -102,7 +113,16 @@ export function PromptTemplates() {
 }
 
 // One saved template: its command, usage, description and body, with edit and delete.
-function TemplateCard({ template, onEdit }: { template: PromptTemplate; onEdit: () => void }) {
+function TemplateCard({
+  template,
+  waits,
+  onEdit,
+}: {
+  template: PromptTemplate;
+  /** Why Edit can't open now (another form has unsaved changes), or null. */
+  waits: string | null;
+  onEdit: () => void;
+}) {
   const remove = useDeletePromptTemplate();
   const [confirming, setConfirming] = useState(false);
 
@@ -121,10 +141,18 @@ function TemplateCard({ template, onEdit }: { template: PromptTemplate; onEdit: 
           )}
         </div>
         <div className="flex shrink-0 gap-1">
-          <Button variant="ghost" size="sm" onClick={onEdit} aria-label={`Edit /${template.name}`}>
-            <Pencil data-icon="inline-start" />
-            Edit
-          </Button>
+          <Waits reason={waits}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onEdit}
+              disabled={waits !== null}
+              aria-label={`Edit /${template.name}`}
+            >
+              <Pencil data-icon="inline-start" />
+              Edit
+            </Button>
+          </Waits>
           {!confirming && (
             <Button
               variant="ghost"
@@ -163,7 +191,7 @@ function TemplateCard({ template, onEdit }: { template: PromptTemplate; onEdit: 
       )}
       {remove.isError && (
         <p role="alert" className="text-sm text-destructive">
-          Can&apos;t delete it: {remove.error.message}
+          Couldn&apos;t delete /{template.name}: {remove.error.message}
         </p>
       )}
     </li>
@@ -178,17 +206,48 @@ function nameProblem(name: string): string | null {
   return null;
 }
 
+// A template's editable fields.
+type TemplateFields = { name: string; description: string; body: string };
+
 // The create and edit form, with checks as the user types and a cheat sheet for placeholders.
-function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone: () => void }) {
+function TemplateForm({
+  template,
+  onDirtyChange,
+  onDone,
+}: {
+  template?: PromptTemplate;
+  /** Told on every edit whether the form now differs from where it started, so the page can hold other forms. */
+  onDirtyChange: (dirty: boolean) => void;
+  onDone: () => void;
+}) {
   const create = useCreatePromptTemplate();
   const update = useUpdatePromptTemplate();
   const save = template ? update : create;
-  const [name, setName] = useState(template?.name ?? "");
-  const [description, setDescription] = useState(template?.description ?? "");
-  const [body, setBody] = useState(template?.body ?? "");
+  // Where the form started, kept from its first render: what "unsaved changes" are measured against.
+  const [initial] = useState<TemplateFields>(() => ({
+    name: template?.name ?? "",
+    description: template?.description ?? "",
+    body: template?.body ?? "",
+  }));
+  const [fields, setFields] = useState(initial);
+  const { name, description, body } = fields;
   // Problems show once a field was left or a save was tried, not on the first keystroke.
   const [touched, setTouched] = useState({ name: false, body: false });
   const id = template?.id ?? "new";
+  const dirty = differs(fields, initial);
+  const { asking, keep, discard, cancel, onKeyDown, cancelButton } = useUnsavedChanges({
+    dirty,
+    saving: save.isPending,
+    onClose: onDone,
+  });
+
+  // One field changed: keep it, clear a stale save error, and tell the page whether anything is unsaved now.
+  function edit(change: Partial<TemplateFields>) {
+    const next = { ...fields, ...change };
+    setFields(next);
+    save.reset();
+    onDirtyChange(differs(next, initial));
+  }
 
   const problems = {
     name: nameProblem(name),
@@ -215,6 +274,7 @@ function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone:
         event.preventDefault();
         submit();
       }}
+      onKeyDown={onKeyDown}
       aria-label={template ? `Edit /${template.name}` : "New template"}
     >
       <div className="flex flex-col gap-1.5">
@@ -226,10 +286,7 @@ function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone:
           <Input
             id={`${id}-name`}
             value={name}
-            onChange={(event) => {
-              setName(event.target.value.toLowerCase().replace(/\s/g, "-"));
-              save.reset();
-            }}
+            onChange={(event) => edit({ name: event.target.value.toLowerCase().replace(/\s/g, "-") })}
             onBlur={() => setTouched((t) => ({ ...t, name: true }))}
             placeholder="review"
             autoComplete="off"
@@ -253,7 +310,7 @@ function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone:
         <Input
           id={`${id}-description`}
           value={description}
-          onChange={(event) => setDescription(event.target.value)}
+          onChange={(event) => edit({ description: event.target.value })}
           placeholder="Review a file for bugs"
           aria-invalid={problems.description ? true : undefined}
           aria-describedby={`${id}-description-hint`}
@@ -280,10 +337,7 @@ function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone:
         <Textarea
           id={`${id}-body`}
           value={body}
-          onChange={(event) => {
-            setBody(event.target.value);
-            save.reset();
-          }}
+          onChange={(event) => edit({ body: event.target.value })}
           onBlur={() => setTouched((t) => ({ ...t, body: true }))}
           placeholder={"Review $1 for bugs, unclear names and missing tests.\nFocus on ${2:-anything that looks off}."}
           rows={6}
@@ -318,25 +372,38 @@ function TemplateForm({ template, onDone }: { template?: PromptTemplate; onDone:
         </p>
       )}
 
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onDone} disabled={save.isPending}>
-          Cancel
-        </Button>
-        <Tooltip>
-          {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-          <TooltipTrigger asChild>
-            <span tabIndex={save.isPending ? 0 : undefined}>
-              <Button type="submit" disabled={save.isPending}>
-                {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-                {save.isPending ? "Saving…" : template ? "Save changes" : "Save template"}
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            {save.isPending ? "Saving your template…" : valid ? "Save it and use it as /" + name : "Fix the fields marked in red first"}
-          </TooltipContent>
-        </Tooltip>
-      </div>
+      {asking ? (
+        <DiscardChanges onKeep={keep} onDiscard={discard} />
+      ) : (
+        <div className="flex justify-end gap-2">
+          <Button ref={cancelButton} type="button" variant="ghost" onClick={cancel} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Tooltip>
+            {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+            <TooltipTrigger asChild>
+              <span tabIndex={save.isPending ? 0 : undefined}>
+                <Button type="submit" disabled={save.isPending}>
+                  {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+                  {save.isPending ? "Saving…" : template ? "Save changes" : "Save template"}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {save.isPending
+                ? "Saving your template…"
+                : valid
+                  ? "Save it and use it as /" + name
+                  : "Fix the fields marked in red first"}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </form>
   );
+}
+
+// Whether a template form's fields differ from where they started.
+function differs(a: TemplateFields, b: TemplateFields): boolean {
+  return a.name !== b.name || a.description !== b.description || a.body !== b.body;
 }

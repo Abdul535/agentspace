@@ -46,6 +46,13 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
   const [phase, setPhase] = useState<TerminalPhase>({ kind: "preparing" });
   // Whether a shell has ever been on screen; until then the states fill the panel instead of sitting over output.
   const [shown, setShown] = useState(false);
+  // The live phase in which "End shell" was pressed, and the one in which the end was sent. Any new phase (the shell
+  // ended, the connection dropped) is a new object, so both lapse on their own and never outlive that shell.
+  const [confirmIn, setConfirmIn] = useState<TerminalPhase | null>(null);
+  const [endingIn, setEndingIn] = useState<TerminalPhase | null>(null);
+  // The first show replaces the loading placeholder, which already slid in; once hidden, each show slides in again.
+  const [wasHidden, setWasHidden] = useState(hidden);
+  if (hidden && !wasHidden) setWasHidden(true);
 
   // One terminal and one connection for the panel's life; the panel stays mounted while hidden, so the shell lives.
   useEffect(() => {
@@ -142,6 +149,8 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
   }, [phase.kind, hidden]);
 
   const live = phase.kind === "open";
+  const ending = live && endingIn === phase;
+  const confirming = live && !ending && confirmIn === phase;
   // Over a shell that was on screen, these show as a bar so its output stays readable; the rest fill the panel.
   const asBanner =
     shown && (phase.kind === "reconnecting" || phase.kind === "ended" || phase.kind === "connecting" || phase.kind === "error");
@@ -151,6 +160,7 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
       panel="terminal"
       id="terminal-panel"
       aria-label="Terminal"
+      enter={wasHidden}
       className={cn(
         "hidden w-[28rem] shrink-0 flex-col border-l bg-sidebar xl:w-[34rem] min-[1700px]:w-[44rem]",
         !hidden && "lg:flex",
@@ -159,10 +169,10 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
         <h2 className="text-sm font-medium">Terminal</h2>
         <StatusMark phase={phase} />
-        {live && (
+        {live && !confirming && !ending && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="sm" className="-mr-2 ml-auto" onClick={() => connection.current?.end()}>
+              <Button variant="ghost" size="sm" className="-mr-2 ml-auto" onClick={() => setConfirmIn(phase)}>
                 <Power />
                 End shell
               </Button>
@@ -183,7 +193,24 @@ export function TerminalPanel({ sessionId, hidden }: { sessionId: string; hidden
         >
           <div ref={host} className="size-full" />
         </div>
-        {asBanner ? <Banner phase={phase} connection={connection} /> : <FullState phase={phase} connection={connection} />}
+        {asBanner ? (
+          <Banner phase={phase} connection={connection} />
+        ) : (
+          <FullState phase={phase} connection={connection} sessionId={sessionId} />
+        )}
+        {(confirming || ending) && (
+          <EndShellConfirm
+            ending={ending}
+            onCancel={() => {
+              setConfirmIn(null);
+              terminal.current?.focus();
+            }}
+            onEnd={() => {
+              setEndingIn(phase);
+              connection.current?.end();
+            }}
+          />
+        )}
       </div>
 
       <footer className="flex h-8 shrink-0 items-center gap-3 border-t px-4 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
@@ -233,7 +260,16 @@ function StatusMark({ phase }: { phase: TerminalPhase }) {
 }
 
 // Before any shell was on screen: the whole panel says where things are.
-function FullState({ phase, connection }: { phase: TerminalPhase; connection: ConnRef }) {
+function FullState({
+  phase,
+  connection,
+  sessionId,
+}: {
+  phase: TerminalPhase;
+  connection: ConnRef;
+  /** The chat it belongs to, so the "Add key" link can bring the user back to it. */
+  sessionId: string;
+}) {
   switch (phase.kind) {
     case "preparing":
     case "connecting":
@@ -270,15 +306,15 @@ function FullState({ phase, connection }: { phase: TerminalPhase; connection: Co
               <Power />
               Start it
             </Button>
-            <Hint>A computer costs a little while it runs, and sleeps after a while without use.</Hint>
+            <Hint>It runs on your Daytona account, which bills a little while it&apos;s on. It sleeps after a while without use.</Hint>
           </Centered>
         );
       }
       if (phase.status === "no_key") {
         return (
-          <Centered icon={<KeyRound />} title="Add your Daytona key" text={phase.message}>
+          <Centered icon={<KeyRound />} title="Add your Daytona API key" text={phase.message}>
             <Button size="sm" asChild>
-              <Link href="/keys">Add key</Link>
+              <Link href={`/keys?next=/sessions/${encodeURIComponent(sessionId)}`}>Add key</Link>
             </Button>
           </Centered>
         );
@@ -303,7 +339,7 @@ function FullState({ phase, connection }: { phase: TerminalPhase; connection: Co
         <Centered icon={<TriangleAlert className="text-destructive" />} title="The terminal couldn't open" text={phase.message} role="alert">
           <Button size="sm" variant="outline" onClick={() => connection.current?.retryNow()}>
             <RotateCw />
-            Try again
+            Retry
           </Button>
         </Centered>
       );
@@ -351,7 +387,7 @@ function Banner({ phase, connection }: { phase: TerminalPhase; connection: ConnR
         <span className="min-w-0 flex-1 text-pretty text-destructive">{phase.message}</span>
         <Button size="xs" variant="outline" onClick={() => connection.current?.retryNow()}>
           <RotateCw />
-          Try again
+          Retry
         </Button>
       </>
     );
@@ -362,6 +398,42 @@ function Banner({ phase, connection }: { phase: TerminalPhase; connection: ConnR
       className="absolute inset-x-0 top-0 flex items-center gap-2.5 border-b bg-card px-3 py-2 text-xs animate-in duration-150 fade-in motion-reduce:animate-none"
     >
       {body}
+    </div>
+  );
+}
+
+// "End shell", second step: a bar over the shell's top that names what stops, with the verb on the button. Esc cancels.
+function EndShellConfirm({ ending, onCancel, onEnd }: { ending: boolean; onCancel: () => void; onEnd: () => void }) {
+  return (
+    <div
+      role="group"
+      aria-label="End the shell?"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !ending) onCancel();
+      }}
+      className="absolute inset-x-0 top-0 flex items-center gap-2.5 border-b bg-card px-3 py-2 text-xs animate-in duration-150 fade-in motion-reduce:animate-none"
+    >
+      {ending ? (
+        <span role="status" className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
+          <LoaderCircle className="size-4 shrink-0 animate-spin" />
+          Ending the shell…
+        </span>
+      ) : (
+        <>
+          <Power className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 text-pretty">
+            End this shell? Everything running in it stops. Its files stay.
+          </span>
+          {/* Focus lands on the safe choice, since the button that opened this is gone. */}
+          <Button size="xs" variant="ghost" onClick={onCancel} autoFocus>
+            Cancel
+          </Button>
+          <Button size="xs" variant="destructive" onClick={onEnd}>
+            <Power />
+            End shell
+          </Button>
+        </>
+      )}
     </div>
   );
 }

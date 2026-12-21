@@ -4,6 +4,7 @@ import { ArrowUpRight, FolderOpen, Plus, Search, Sparkles, TriangleAlert } from 
 import Link from "next/link";
 import { useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -76,7 +77,14 @@ export function SkillList() {
             ))}
           </div>
         )}
-        {skills.isError && <p className="text-sm text-destructive">Can&apos;t load skills: {skills.error.message}</p>}
+        {skills.isError && (
+          <LoadError
+            what="your skills"
+            error={skills.error}
+            onRetry={() => void skills.refetch()}
+            retrying={skills.isFetching}
+          />
+        )}
 
         {skills.data && skills.data.diagnostics.length > 0 && (
           <Alert>

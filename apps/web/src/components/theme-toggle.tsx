@@ -7,7 +7,13 @@ import { Button } from "@/components/ui/button";
 // Flips between dark and light and remembers the choice; CSS picks the icon, so no state or hydration mismatch.
 export function ThemeToggle() {
   function toggle() {
-    const dark = document.documentElement.classList.toggle("dark");
+    const root = document.documentElement;
+    // Transitions pause for the flip (globals.css), so every color switches in the same frame.
+    root.setAttribute("data-theme-switching", "");
+    const dark = root.classList.toggle("dark");
+    // Reading layout makes the browser apply the new colors now, while transitions are still off.
+    void document.body.offsetHeight;
+    requestAnimationFrame(() => root.removeAttribute("data-theme-switching"));
     try {
       localStorage.setItem("theme", dark ? "dark" : "light");
     } catch {

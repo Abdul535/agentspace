@@ -4,12 +4,14 @@ import { CalendarClock, ChevronRight, CircleAlert, Clock, Loader2, Pause, Play, 
 import Link from "next/link";
 import { useState } from "react";
 
+import { LoadError } from "@/components/load-error";
+import { NewSessionButton } from "@/components/new-session-button";
 import { ScheduleForm } from "@/components/schedules/schedule-form";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Waits } from "@/components/unsaved-changes";
 import type { Schedule, ScheduleCreate, ScheduleFire } from "@/lib/api/client";
 import {
   useCreateSchedule,
@@ -30,12 +32,16 @@ export function Schedules() {
   const [adding, setAdding] = useState(false);
 
   const usable = sessions.data ?? [];
+  // No chat to run a schedule on yet: the empty state offers to start one.
+  const needsChat = sessions.isSuccess && usable.length === 0;
   // Why "New schedule" can't be pressed yet; undefined when it can.
   const addBlocked = sessions.isPending
-    ? "Loading your sessions…"
-    : usable.length === 0
-      ? "Start a session first: a schedule sends its prompt to one."
-      : undefined;
+    ? "Loading your chats…"
+    : sessions.isError
+      ? `Couldn't load your chats, so there's none to pick: ${sessions.error.message}`
+      : needsChat
+        ? "Start a chat first: a schedule sends its prompt to one."
+        : undefined;
 
   function openForm() {
     create.reset();
@@ -52,8 +58,8 @@ export function Schedules() {
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold tracking-tight text-balance">Schedules</h1>
           <p className="text-sm text-pretty text-muted-foreground">
-            Prompts that run on a session by themselves, on a timer. If the session is still busy when one is due,
-            that time is skipped. A schedule pauses itself after 3 failed runs in a row.
+            Prompts that run in a chat by themselves, on a timer. If the chat is still busy when one is due, that
+            time is skipped. A schedule pauses itself after 3 failed runs in a row.
           </p>
         </div>
         <Tooltip>
@@ -77,19 +83,14 @@ export function Schedules() {
         </div>
       )}
       {schedules.isError && (
-        <Alert variant="destructive">
-          <CircleAlert />
-          <AlertTitle>Can&apos;t load your schedules</AlertTitle>
-          <AlertDescription className="flex flex-col items-start gap-2">
-            <span className="text-pretty">{schedules.error.message}</span>
-            <Button variant="outline" size="sm" onClick={() => schedules.refetch()} disabled={schedules.isFetching}>
-              {schedules.isFetching && <Loader2 className="animate-spin" data-icon="inline-start" />}
-              Try again
-            </Button>
-          </AlertDescription>
-        </Alert>
+        <LoadError
+          what="your schedules"
+          error={schedules.error}
+          onRetry={() => void schedules.refetch()}
+          retrying={schedules.isFetching}
+        />
       )}
-      {schedules.data?.length === 0 && <EmptyState blocked={addBlocked} onAdd={openForm} />}
+      {schedules.data?.length === 0 && <EmptyState blocked={addBlocked} needsChat={needsChat} onAdd={openForm} />}
       {schedules.data && schedules.data.length > 0 && (
         <ul className="flex flex-col gap-3">
           {schedules.data.map((schedule) => (
@@ -110,16 +111,17 @@ export function Schedules() {
   );
 }
 
-// No schedules yet: what one is and how to make it.
-function EmptyState({ blocked, onAdd }: { blocked?: string; onAdd: () => void }) {
+// No schedules yet: what one is and how to make it, or how to start the chat it needs first.
+function EmptyState({ blocked, needsChat, onAdd }: { blocked?: string; needsChat: boolean; onAdd: () => void }) {
   return (
     <div className="flex flex-col items-center gap-2 border border-dashed border-input p-10 text-center">
       <CalendarClock className="text-muted-foreground" strokeWidth={1.75} />
       <p className="text-sm font-medium">No schedules yet</p>
       <p className="max-w-sm text-xs text-pretty text-muted-foreground">
         {blocked ??
-          "Make one to have a session check something every morning, or every few hours, without you sending it."}
+          "Make one to have a chat check something every morning, or every few hours, without you sending it."}
       </p>
+      {needsChat && <NewSessionButton className="mt-2" />}
       {!blocked && (
         <Button variant="outline" size="sm" onClick={onAdd} className="mt-2">
           <Plus data-icon="inline-start" />
@@ -166,13 +168,21 @@ function ResultLabel({ fire }: { fire: ScheduleFire }) {
   );
 }
 
-// One schedule: name, session, prompt, timing, last result, and its actions.
+// One schedule: name, chat, prompt, timing, last result, and its actions.
 function ScheduleCard({ schedule }: { schedule: Schedule }) {
   const setStatus = useSetScheduleStatus();
   const remove = useDeleteSchedule();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const paused = schedule.status === "paused";
-  const busy = setStatus.isPending || remove.isPending;
+  // Why Pause or Resume waits: another change to this schedule is on its way.
+  const statusWaits = setStatus.isPending
+    ? paused
+      ? "Resuming it…"
+      : "Pausing it…"
+    : remove.isPending
+      ? "Deleting it…"
+      : null;
 
   return (
     <li className={cn("flex flex-col border bg-card", paused && "bg-card/60")}>
@@ -190,43 +200,61 @@ function ScheduleCard({ schedule }: { schedule: Schedule }) {
             href={`/sessions/${schedule.session_id}`}
             className="w-fit truncate text-xs text-link underline-offset-2 hover:underline"
           >
-            {schedule.session_title ?? "Untitled session"}
+            {schedule.session_title ?? "Untitled chat"}
           </Link>
           <p className="line-clamp-2 text-sm text-pretty text-muted-foreground">{schedule.prompt}</p>
         </div>
         <div className="flex shrink-0 gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => setStatus.mutate({ id: schedule.id, status: paused ? "active" : "paused" })}
-            aria-label={paused ? `Resume ${schedule.name}` : `Pause ${schedule.name}`}
-          >
-            {setStatus.isPending ? (
-              <Loader2 className="animate-spin" data-icon="inline-start" />
-            ) : paused ? (
-              <Play data-icon="inline-start" />
-            ) : (
-              <Pause data-icon="inline-start" />
-            )}
-            {paused ? "Resume" : "Pause"}
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-muted-foreground hover:text-destructive"
-            disabled={busy}
-            onClick={() =>
-              window.confirm(`Delete “${schedule.name}” and its history? Runs it already started keep going.`) &&
-              remove.mutate(schedule.id)
-            }
-            aria-label={`Delete ${schedule.name}`}
-          >
-            {remove.isPending ? <Loader2 className="animate-spin" data-icon="inline-start" /> : <Trash2 data-icon="inline-start" />}
-            Delete
-          </Button>
+          <Waits reason={statusWaits}>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={statusWaits !== null}
+              onClick={() => setStatus.mutate({ id: schedule.id, status: paused ? "active" : "paused" })}
+              aria-label={paused ? `Resume ${schedule.name}` : `Pause ${schedule.name}`}
+            >
+              {setStatus.isPending ? (
+                <Loader2 className="animate-spin" data-icon="inline-start" />
+              ) : paused ? (
+                <Play data-icon="inline-start" />
+              ) : (
+                <Pause data-icon="inline-start" />
+              )}
+              {paused ? "Resume" : "Pause"}
+            </Button>
+          </Waits>
+          {!confirming && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-muted-foreground hover:text-destructive"
+              onClick={() => {
+                remove.reset();
+                setConfirming(true);
+              }}
+              aria-label={`Delete ${schedule.name}`}
+            >
+              <Trash2 data-icon="inline-start" />
+              Delete
+            </Button>
+          )}
         </div>
       </div>
+      {confirming && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t px-3.5 py-2.5">
+          <span className="mr-auto text-xs text-pretty text-muted-foreground">
+            Delete {schedule.name} and its history? Runs it already started keep going.
+          </span>
+          {/* Focus starts on the safe choice, so the Delete button it replaced doesn't drop it to the page. */}
+          <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending} autoFocus>
+            Cancel
+          </Button>
+          <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(schedule.id)}>
+            {remove.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+            {remove.isPending ? "Deleting…" : "Delete schedule"}
+          </Button>
+        </div>
+      )}
 
       {schedule.pause_reason && (
         <p role="status" className="flex items-start gap-1.5 border-t px-3.5 py-2 text-xs text-pretty text-destructive">
@@ -236,9 +264,15 @@ function ScheduleCard({ schedule }: { schedule: Schedule }) {
           </span>
         </p>
       )}
-      {(setStatus.error || remove.error) && (
-        <p role="alert" className="border-t px-3.5 py-2 text-xs text-destructive">
-          {(setStatus.error ?? remove.error)?.message}
+      {setStatus.isError && (
+        <p role="alert" className="border-t px-3.5 py-2 text-xs text-pretty text-destructive">
+          Couldn&apos;t {setStatus.variables.status === "paused" ? "pause" : "resume"} {schedule.name}:{" "}
+          {setStatus.error.message}
+        </p>
+      )}
+      {remove.isError && (
+        <p role="alert" className="border-t px-3.5 py-2 text-xs text-pretty text-destructive">
+          Couldn&apos;t delete {schedule.name}: {remove.error.message}
         </p>
       )}
 
@@ -284,6 +318,7 @@ function ScheduleCard({ schedule }: { schedule: Schedule }) {
   );
 }
 
+// One labelled cell of the card's facts row: how often it runs, its next run, or its last result.
 function Fact({ label, last, children }: { label: string; last?: boolean; children: React.ReactNode }) {
   return (
     <div className={cn("flex min-w-0 flex-col gap-0.5 px-3.5 py-2", !last && "border-r")}>
@@ -293,7 +328,7 @@ function Fact({ label, last, children }: { label: string; last?: boolean; childr
   );
 }
 
-// The schedule's past runs, newest first, each linking to the session its reply is in.
+// The schedule's past runs, newest first, each linking to the chat its reply is in.
 function History({ scheduleId, sessionId, open }: { scheduleId: string; sessionId: string; open: boolean }) {
   const fires = useScheduleFires(scheduleId, open);
   const rows = fires.data?.pages.flatMap((page) => page.fires) ?? [];
@@ -308,12 +343,14 @@ function History({ scheduleId, sessionId, open }: { scheduleId: string; sessionI
   }
   if (fires.isError) {
     return (
-      <p className="flex items-center gap-2 px-3.5 pb-3 text-xs text-destructive">
-        Can&apos;t load past runs: {fires.error.message}
-        <Button variant="outline" size="sm" onClick={() => fires.refetch()}>
-          Try again
-        </Button>
-      </p>
+      <div className="px-3.5 pb-3">
+        <LoadError
+          what="past runs"
+          error={fires.error}
+          onRetry={() => void fires.refetch()}
+          retrying={fires.isFetching}
+        />
+      </div>
     );
   }
   return (
@@ -339,7 +376,7 @@ function History({ scheduleId, sessionId, open }: { scheduleId: string; sessionI
               <td className="w-px border px-2 py-1 whitespace-nowrap">
                 {fire.run_id ? (
                   <Link href={`/sessions/${sessionId}`} className="text-link underline-offset-2 hover:underline">
-                    Open session
+                    Open chat
                   </Link>
                 ) : (
                   <span className="text-muted-foreground">No run</span>
