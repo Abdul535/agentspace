@@ -12,6 +12,12 @@ export function modelName(model: ModelInfo): string {
   return model.name.replace(/^[^:]+:\s*/, "");
 }
 
+// A model id's name from the catalog (`useModels().data?.models`); the id itself until it loads or once it's gone.
+export function modelNameFor(id: string, models: ModelInfo[] | undefined): string {
+  const model = models?.find((m) => m.id === id);
+  return model ? modelName(model) : id;
+}
+
 /** The models on offer, as a searchable list of names with a check on the current one (ADR-071). */
 export function ModelList({
   value,
@@ -40,7 +46,7 @@ export function ModelList({
         )}
         {catalog.isError && (
           <div role="alert" className="flex flex-col items-center gap-2 px-3 py-6 text-center text-sm">
-            <p className="text-pretty text-destructive">{catalog.error.message}</p>
+            <p className="text-pretty text-destructive">Couldn&apos;t load the models: {catalog.error.message}</p>
             <Button type="button" size="sm" variant="outline" onClick={() => void catalog.refetch()}>
               <RotateCw data-icon="inline-start" />
               Retry

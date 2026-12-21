@@ -2,9 +2,11 @@
 
 import { CircleCheck, CircleX, Info, KeyRound, Loader2, LogIn, LogOut, X } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Waits } from "@/components/unsaved-changes";
 import type { McpServer, McpSignIn } from "@/lib/api/client";
 import { useDisconnectMcpServer, useStartMcpSignIn } from "@/lib/api/queries";
 
@@ -13,12 +15,12 @@ const STATES: Record<McpSignIn["status"], { title: string; detail: string; actio
   needs_sign_in: {
     title: "Sign-in needed",
     detail:
-      "This server asks you to sign in with your account there. Until you do, sessions don't get its tools. You'll go to its sign-in page and come back here.",
+      "This server asks you to sign in with your account there. Until you do, chats don't get its tools. You'll go to its sign-in page and come back here.",
     action: "Sign in",
   },
   connected: {
     title: "Signed in",
-    detail: "Sessions use your sign-in on their next message. Your tokens stay on our server and are refreshed for you.",
+    detail: "Chats use your sign-in from their next message. Your tokens stay with agentspace and are refreshed for you.",
     action: "Sign in again",
   },
   expired: {
@@ -28,19 +30,19 @@ const STATES: Record<McpSignIn["status"], { title: string; detail: string; actio
   },
   error: {
     title: "Sign-in failed",
-    detail: "The last sign-in didn't finish. Try again; if it keeps failing, the reason is below.",
-    action: "Try again",
+    detail: "The last sign-in didn't finish. Sign in again; if it keeps failing, the reason is below.",
+    action: "Sign in again",
   },
 };
 
-// A remote server's sign-in: its state, what to do next, and the Sign in or Disconnect button.
+// A remote server's sign-in: its state, what to do next, and Sign in, or Sign out after asking first.
 export function SignInPanel({ server, signIn }: { server: McpServer; signIn: McpSignIn }) {
   const start = useStartMcpSignIn();
   const disconnect = useDisconnectMcpServer();
+  const [confirming, setConfirming] = useState(false);
   const state = STATES[signIn.status];
   const connected = signIn.status === "connected";
   const failed = signIn.status === "expired" || signIn.status === "error";
-  const busy = start.isPending || disconnect.isPending;
   const blockedId = `sign-in-blocked-${server.id}`;
   // Why the buttons can't be pressed right now, on hover and focus; undefined when they can.
   const blocked = start.isPending
@@ -48,7 +50,7 @@ export function SignInPanel({ server, signIn }: { server: McpServer; signIn: Mcp
     : disconnect.isPending
       ? "Signing out…"
       : !server.enabled
-        ? "Turn the server on first: a disabled server isn't used by sessions."
+        ? "Turn the server on first: chats don't use a server that's off."
         : undefined;
 
   return (
@@ -98,27 +100,49 @@ export function SignInPanel({ server, signIn }: { server: McpServer; signIn: Mcp
               {blocked ?? `Go to ${server.name}'s sign-in page; you come back here when it's done`}
             </TooltipContent>
           </Tooltip>
-          {connected && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground hover:text-destructive"
-              disabled={busy}
-              onClick={() =>
-                window.confirm(`Sign out of ${server.name}? Sessions lose its tools until you sign in again.`) &&
-                disconnect.mutate(server.id)
-              }
-            >
-              {disconnect.isPending ? (
-                <Loader2 className="animate-spin" data-icon="inline-start" />
-              ) : (
+          {connected && !confirming && (
+            <Waits reason={start.isPending ? "Opening the sign-in page…" : null}>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground hover:text-destructive"
+                disabled={start.isPending}
+                onClick={() => {
+                  disconnect.reset();
+                  setConfirming(true);
+                }}
+              >
                 <LogOut data-icon="inline-start" />
-              )}
-              Disconnect
-            </Button>
+                Sign out
+              </Button>
+            </Waits>
           )}
         </div>
       </div>
+      {connected && confirming && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-2">
+          <span className="mr-auto text-xs text-pretty text-muted-foreground">
+            Sign out of {server.name}? Chats lose its tools until you sign in again.
+          </span>
+          {/* Focus starts on the safe choice, so the Sign out button it replaced doesn't drop it to the page. */}
+          <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={disconnect.isPending} autoFocus>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={disconnect.isPending}
+            onClick={() => disconnect.mutate(server.id, { onSuccess: () => setConfirming(false) })}
+          >
+            {disconnect.isPending ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <LogOut data-icon="inline-start" />
+            )}
+            {disconnect.isPending ? "Signing out…" : "Sign out"}
+          </Button>
+        </div>
+      )}
       {start.error && (
         <p role="alert" className="text-sm text-pretty text-destructive">
           Couldn&apos;t start the sign-in: {start.error.message}
@@ -135,7 +159,7 @@ export function SignInPanel({ server, signIn }: { server: McpServer; signIn: Mcp
 
 // What the provider's redirect back to /mcp says happened, as `?server=<id>&sign_in=<result>`.
 const RESULTS: Record<string, { ok: boolean; text: (name: string) => string }> = {
-  signed_in: { ok: true, text: (name) => `Signed in to ${name}. Its tools join your sessions on their next message.` },
+  signed_in: { ok: true, text: (name) => `Signed in to ${name}. Its tools join your chats from their next message.` },
   cancelled: { ok: true, text: (name) => `Sign-in to ${name} was cancelled. Nothing changed.` },
   expired_link: {
     ok: false,

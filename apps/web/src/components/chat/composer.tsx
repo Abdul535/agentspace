@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowUp, BookOpen, Bot, CircleAlert, FileText, ImagePlus, Loader2, Square, X } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type Dispatch, type ReactNode, type SetStateAction, useRef, useState } from "react";
 
 import { COMMAND_MENU_ID, CommandMenu, commandOptionId } from "@/components/chat/command-menu";
 import { imageOutline } from "@/components/chat/image-thumbnails";
@@ -41,6 +41,11 @@ const EMPTY_RULES: MentionRules = { sessionId: "", agent: null, handOffBlocked: 
 const MAX_IMAGES = 5;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
+// Puts focus in the page's message box: for a card that closes while the user's focus is in it, so focus isn't dropped.
+export function focusComposer() {
+  document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus({ preventScroll: true });
+}
+
 // A file as a `data:` URL, the form the API takes and an <img> can show.
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -67,6 +72,7 @@ function attachHint(canAttach: boolean, running: boolean): string {
  * `controls` (the model and approval pickers) sit in a row under the input, next to what they affect.
  * An `@` opens the mention menu (ADR-064): a pick leaves its `@token` in the text and a chip above the input, and
  * goes with the next prompt; deleting the token or the chip drops it. Mentions are off while a run goes.
+ * Escape stops a run, like the Stop button.
  */
 export function Composer({
   value,
@@ -77,8 +83,11 @@ export function Composer({
   onSend,
   onQueue,
   onStop,
+  stopping = false,
   blockedReason = null,
   controls,
+  images,
+  onImagesChange: setImages,
   mentions = [],
   onMentionsChange,
   mentionRules = null,
@@ -92,17 +101,21 @@ export function Composer({
   onSend: (content: string, images: string[], mentions: MentionPick[]) => void;
   onQueue: (kind: QueueKind, content: string) => void;
   onStop: () => void;
+  /** Stop was pressed and the server hasn't confirmed it yet: the button spins and can't be pressed again. */
+  stopping?: boolean;
   /** Why nothing can be sent right now (e.g. no API key saved), shown on the send button; null when it can. */
   blockedReason?: string | null;
   /** Settings for the next message, shown under the input; nothing when left out. */
   controls?: ReactNode;
+  /** The images going with the next prompt, as `data:` URLs; kept by the parent so a refused send can put them back. */
+  images: string[];
+  onImagesChange: Dispatch<SetStateAction<string[]>>;
   /** The `@` picks going with the next prompt; kept by the parent so a refused send can put them back. */
   mentions?: MentionPick[];
   onMentionsChange?: (mentions: MentionPick[]) => void;
   /** What this chat may mention; null turns `@` mentions off. */
   mentionRules?: MentionRules | null;
 }) {
-  const [images, setImages] = useState<string[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -162,15 +175,29 @@ export function Composer({
     textarea.current?.focus();
   }
 
-  // Adds the image files among `files`, within the server's count and size limits.
+  // Adds the image files among `files`, within the server's count and size limits, and says what was left out.
   async function addFiles(files: File[]) {
+    if (files.length === 0) return;
     const picked = files.filter((file) => file.type.startsWith("image/"));
-    if (picked.length === 0) return;
+    if (picked.length === 0) {
+      setAttachError("Only images can be attached.");
+      return;
+    }
     const fitting = picked.filter((file) => file.size <= MAX_IMAGE_BYTES).slice(0, MAX_IMAGES - images.length);
-    const urls = await Promise.all(fitting.map(readAsDataUrl));
+    let urls: string[];
+    try {
+      urls = await Promise.all(fitting.map(readAsDataUrl));
+    } catch {
+      setAttachError("Couldn't read that image. Try attaching it again.");
+      return;
+    }
     setImages((current) => [...current, ...urls].slice(0, MAX_IMAGES));
     setAttachError(
-      fitting.length < picked.length ? `Up to ${MAX_IMAGES} images, ${MAX_IMAGE_BYTES / 1024 / 1024} MB each.` : null,
+      fitting.length < picked.length
+        ? `Some images weren't added: up to ${MAX_IMAGES} images, ${MAX_IMAGE_BYTES / 1024 / 1024} MB each.`
+        : picked.length < files.length
+          ? "Only images can be attached; the other files were left out."
+          : null,
     );
   }
 
@@ -218,13 +245,13 @@ export function Composer({
           {images.map((src, index) => (
             <li key={index} className="relative">
               {/* eslint-disable-next-line @next/next/no-img-element -- a local data: URL; next/image can't optimize it. */}
-              <img src={src} alt={`Attachment ${index + 1}`} className={cn("size-16 rounded-lg object-cover", imageOutline)} />
+              <img src={src} alt={`Attached image ${index + 1}`} className={cn("size-16 rounded-lg object-cover", imageOutline)} />
               <Button
                 type="button"
                 size="icon-xs"
                 variant="secondary"
                 className="absolute -top-1.5 -right-1.5 rounded-full shadow-sm after:absolute after:-inset-2"
-                aria-label={`Remove attachment ${index + 1}`}
+                aria-label={`Remove attached image ${index + 1}`}
                 onClick={() => setImages((current) => current.filter((_, i) => i !== index))}
               >
                 <X />
@@ -265,7 +292,11 @@ export function Composer({
           })}
         </ul>
       )}
-      {attachError && <p className="text-sm text-destructive">{attachError}</p>}
+      {attachError && (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          {attachError}
+        </p>
+      )}
       {commandError && (
         <p id="command-error" role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
@@ -278,12 +309,17 @@ export function Composer({
           event.preventDefault();
           void submit("steer");
         }}
+        // Dropped files are always caught here, so a drop never opens the file in place of the app; text drops as usual.
         onDragOver={(event) => {
-          if (attachable) event.preventDefault();
+          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
         }}
         onDrop={(event) => {
-          if (!attachable) return;
+          if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
+          if (!attachable) {
+            setAttachError(attachHint(canAttach, running));
+            return;
+          }
           void addFiles([...event.dataTransfer.files]);
         }}
       >
@@ -398,6 +434,11 @@ export function Composer({
                 }
               }
             }
+            if (event.key === "Escape" && running) {
+              event.preventDefault();
+              if (!stopping) onStop();
+              return;
+            }
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               void submit(event.altKey ? "follow_up" : "steer");
@@ -405,12 +446,13 @@ export function Composer({
           }}
           placeholder={
             running
-              ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done…"
+              ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done. Esc stops it."
               : mentionRules
                 ? "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
                 : "Ask the agent to read or write files… Type / for your saved prompts."
           }
           aria-label="Message"
+          data-composer
           rows={3}
           className="max-h-60 resize-none pr-24"
           autoFocus
@@ -436,44 +478,72 @@ export function Composer({
             {attachHint(canAttach, running)}
           </TooltipContent>
         </Tooltip>
-        {running ? (
-          <Button
-            type="button"
-            size="icon"
-            variant="secondary"
-            className="absolute right-2 bottom-2"
-            onClick={onStop}
-            aria-label="Stop"
-          >
-            <Square className="fill-current" />
-          </Button>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="absolute right-2 bottom-2" tabIndex={blockedReason ? 0 : undefined}>
-                <Button
-                  type="submit"
-                  size="icon"
-                  disabled={!canSend}
-                  aria-label={expand.isPending ? "Expanding command" : "Send"}
-                  aria-describedby={blockedReason ? "send-blocked-reason" : undefined}
-                >
-                  {expand.isPending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent side="top" id={blockedReason ? "send-blocked-reason" : undefined}>
-              {blockedReason ??
+        {/* One button for Send and Stop, so a run starting or ending swaps its icon in place instead of popping a new
+            button in. A span keeps the tooltip working: a disabled button gets no hover events. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="absolute right-2 bottom-2" tabIndex={!running && blockedReason ? 0 : undefined}>
+              <Button
+                type={running ? "button" : "submit"}
+                size="icon"
+                variant={running ? "secondary" : "default"}
+                className="relative"
+                disabled={running ? stopping : !canSend}
+                onClick={running ? onStop : undefined}
+                aria-label={
+                  running
+                    ? stopping
+                      ? "Stopping the agent"
+                      : "Stop the agent"
+                    : expand.isPending
+                      ? "Filling in your command"
+                      : "Send"
+                }
+                aria-describedby={!running && blockedReason ? "send-blocked-reason" : undefined}
+              >
+                <SwapIcon shown={!running && !expand.isPending}>
+                  <ArrowUp />
+                </SwapIcon>
+                <SwapIcon shown={running && !stopping}>
+                  <Square className="fill-current" />
+                </SwapIcon>
+                <SwapIcon shown={stopping || (!running && expand.isPending)}>
+                  <Loader2 className="animate-spin" />
+                </SwapIcon>
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="top" id={!running && blockedReason ? "send-blocked-reason" : undefined}>
+            {running
+              ? stopping
+                ? "Stopping the agent…"
+                : "Stop the agent (Esc)"
+              : (blockedReason ??
                 (expand.isPending
                   ? "Filling in your command…"
                   : canSend
                     ? "Send (Enter)"
-                    : "Type a message, mention something or attach an image to send")}
-            </TooltipContent>
-          </Tooltip>
-        )}
+                    : "Type a message, mention something or attach an image to send"))}
+          </TooltipContent>
+        </Tooltip>
       </form>
       {controls && <div className="-mt-1 -ml-2 flex min-w-0 flex-wrap items-center gap-1">{controls}</div>}
     </div>
+  );
+}
+
+// One of the stacked icons in the Send/Stop button: the shown one sits in place, the others shrink, blur and fade
+// out, so the swap reads as one icon turning into the next. Reduced motion keeps only the fade.
+function SwapIcon({ shown, children }: { shown: boolean; children: ReactNode }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "absolute inset-0 flex items-center justify-center transition-[opacity,scale,filter] duration-150 ease-out motion-reduce:transition-opacity",
+        !shown && "scale-25 opacity-0 blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none",
+      )}
+    >
+      {children}
+    </span>
   );
 }

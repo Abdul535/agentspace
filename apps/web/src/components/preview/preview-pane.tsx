@@ -18,6 +18,20 @@ import {
 import { cn } from "@/lib/utils";
 import { ResizableAside } from "@/components/resizable-aside";
 
+// What the pane is showing, named once so the header's label and the body's state always agree.
+type PaneState = "asleep" | "refused" | "failed" | "stopped" | "opening" | "loading" | "live";
+
+// The header's label for each state, and whether its dot pulses (working), stays grey (not running) or is red (failed).
+const HEADER: Record<PaneState, { label: string; dot: "busy" | "idle" | "failed" }> = {
+  asleep: { label: "Asleep", dot: "idle" },
+  refused: { label: "Not answering", dot: "idle" },
+  failed: { label: "Couldn't open", dot: "failed" },
+  stopped: { label: "Stopped", dot: "idle" },
+  opening: { label: "Opening", dot: "busy" },
+  loading: { label: "Loading", dot: "busy" },
+  live: { label: "Live", dot: "busy" },
+};
+
 // A link this close to expiring is replaced on the next reload, so a long session never hits a dead link.
 const RENEW_BEFORE_MS = 10 * 60 * 1000;
 // After this long without the page's load event, say that a dev server's first load can be slow.
@@ -50,6 +64,21 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
   const asleep = previews.data?.status === "asleep" ? previews.data.message : null;
   // It listened when the link was made and isn't listed now: it stopped (crashed, timed out, or was stopped).
   const stopped = link.isSuccess && listed === false;
+  // The same order as the body's states below: the first that applies wins.
+  const paneState: PaneState = asleep
+    ? "asleep"
+    : link.error instanceof PreviewRefusedError
+      ? "refused"
+      : link.isError
+        ? "failed"
+        : stopped
+          ? "stopped"
+          : link.isPending
+            ? "opening"
+            : loaded
+              ? "live"
+              : "loading";
+  const header = HEADER[paneState];
 
   async function reload() {
     setLoaded(false);
@@ -76,7 +105,7 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
       <StateView
         icon={PlugZap}
         title={`Port ${port} isn't answering`}
-        detail="Start the app, or try again. If you asked the agent to start it, it may still be starting up."
+        detail="Start the app, then Retry. If you asked the agent to start it, it may still be starting up."
         action={<RetryButton busy={link.isFetching} onClick={reload} />}
       />
     );
@@ -121,11 +150,13 @@ export function PreviewPane({ sessionId, app, onClose }: { sessionId: string; ap
           <span
             className={cn(
               "size-1.5 rounded-full",
-              state === null ? "animate-pulse bg-primary motion-reduce:animate-none" : "bg-muted-foreground",
+              header.dot === "busy" && "animate-pulse bg-primary motion-reduce:animate-none",
+              header.dot === "idle" && "bg-muted-foreground",
+              header.dot === "failed" && "bg-destructive",
             )}
             aria-hidden
           />
-          {state === null ? "Live" : "Not running"}
+          {header.label}
         </span>
         <PaneButton label="Close the preview" onClick={onClose} className="-mr-2 ml-auto">
           <X />
@@ -218,7 +249,11 @@ function AsleepState({ sessionId, message, onWoken }: { sessionId: string; messa
             {wake.isPending ? <LoaderCircle className="animate-spin" /> : <Moon />}
             {wake.isPending ? "Waking… usually a few seconds" : "Wake it"}
           </Button>
-          {wake.isError && <p className="text-xs text-pretty text-destructive">{wake.error.message}</p>}
+          {wake.isError && (
+            <p role="alert" className="text-xs text-pretty text-destructive">
+              Couldn&apos;t wake it: {wake.error.message}
+            </p>
+          )}
         </div>
       }
     />
@@ -253,11 +288,12 @@ function StateView({
   );
 }
 
+// Retry for a state that may clear on its own (an app still starting, a link that failed): checks again.
 function RetryButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
     <Button size="sm" variant="outline" disabled={busy} onClick={onClick}>
       {busy ? <LoaderCircle className="animate-spin" /> : <RotateCw />}
-      {busy ? "Checking…" : "Try again"}
+      {busy ? "Checking…" : "Retry"}
     </Button>
   );
 }

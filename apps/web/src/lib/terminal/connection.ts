@@ -37,15 +37,25 @@ const CLOSE = {
 // What the panel says when a socket closes without the server's own `end` message (it was cut off first).
 const FALLBACK: Record<number, { reason: string; message: string }> = {
   [CLOSE.closed]: { reason: "closed", message: "You closed the shell." },
-  [CLOSE.restart]: { reason: "shutdown", message: "The server restarted, so the shell ended." },
+  [CLOSE.restart]: { reason: "shutdown", message: "agentspace restarted, so the shell ended." },
   [CLOSE.exited]: { reason: "exited", message: "The shell exited." },
   [CLOSE.gone]: { reason: "gone", message: "That shell has ended. Start a new one." },
   [CLOSE.idle]: { reason: "idle", message: "Closed after a while without typing, so the computer can sleep." },
-  [CLOSE.atCap]: { reason: "too_many_terminals", message: "You have the most terminals open. Close one to open another." },
+  [CLOSE.atCap]: {
+    reason: "too_many_terminals",
+    message: "You've hit the limit of open terminals. Close one in another chat or tab, then try again.",
+  },
   [CLOSE.failed]: { reason: "failed", message: "The shell couldn't start. Try again." },
   [CLOSE.lost]: { reason: "lost", message: "The connection to this chat's computer dropped. It may have gone to sleep." },
   [CLOSE.origin]: { reason: "origin", message: "This page isn't allowed to open terminals." },
 };
+
+// Why a ticket was refused, in words, when the answer carries no message of its own (a proxy's page, an empty body).
+function refusedFor(status: number): string {
+  if (status === 401 || status === 403) return "You were signed out. Reload the page and sign in again.";
+  if (status >= 500) return "agentspace couldn't open the terminal just now. Try again in a moment.";
+  return "The terminal couldn't open. Try again; if it keeps failing, reload the page.";
+}
 
 /** Where the panel is: each phase is one designed state. */
 export type TerminalPhase =
@@ -83,6 +93,7 @@ export function terminalSocketUrl(): string {
   return `${scheme}//${window.location.host}/api/terminal/connect`;
 }
 
+// The sessionStorage key for one chat's open terminal.
 function storageKey(sessionId: string): string {
   return STORAGE_PREFIX + sessionId;
 }
@@ -96,6 +107,7 @@ function remembered(sessionId: string): string | null {
   }
 }
 
+// Keeps (or forgets, with null) the chat's open terminal for this tab.
 function remember(sessionId: string, terminalId: string | null): void {
   try {
     if (terminalId) sessionStorage.setItem(storageKey(sessionId), terminalId);
@@ -238,7 +250,7 @@ export class TerminalConnection {
           ? detail
           : detail && typeof detail === "object" && "message" in detail
             ? String(detail.message)
-            : `The terminal couldn't open (${response.status}).`;
+            : refusedFor(response.status);
       // A 5xx while reconnecting is likely the server restarting: keep trying.
       if (resume && response.status >= 500) return this.dropped();
       return this.setPhase({ kind: "error", message });
@@ -309,7 +321,10 @@ export class TerminalConnection {
           this.retriedTicket = true;
           return this.retryNow();
         }
-        return this.setPhase({ kind: "error", message: "The terminal's ticket was refused twice. Try again." });
+        return this.setPhase({
+          kind: "error",
+          message: "The terminal couldn't confirm it's you. Reload the page, then try again.",
+        });
       case CLOSE.away:
         // The computer fell asleep between the ticket and the socket: ask again, which shows Wake it.
         this.forget();
@@ -344,7 +359,7 @@ export class TerminalConnection {
         return this.setPhase({
           kind: "error",
           message:
-            "Couldn't reach the terminal server. If this keeps happening, the proxy in front of the API may not pass WebSockets.",
+            "Couldn't reach the terminal. Check your connection and try again; if it keeps failing, tell whoever runs agentspace (their proxy may block WebSockets).",
         });
     }
   }

@@ -67,7 +67,39 @@ Use `tabular-nums` wherever numbers line up (counts, tables, timings).
 
 ## Motion
 
-Short and quiet: color and background changes 150ms ease, button press `scale(0.97)`, collapsibles as they are now. Respect `prefers-reduced-motion`.
+Short and quiet. Motion answers the user (a press, a panel opening, a choice moving) and never decorates. The tokens live in `globals.css` (`@theme static`); ADR-073 has the reasoning.
+
+| Token | Value | Class | Used for |
+|---|---|---|---|
+| `--ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)` | `ease-out` | Anything entering, leaving or answering a press |
+| `--ease-in-out` | `cubic-bezier(0.77, 0, 0.175, 1)` | `ease-in-out` | Something on screen moving to a new place |
+| default curve | `ease` | none needed | Color and background changes |
+| default duration | 150ms | none needed | Colors, popovers, panels opening |
+| `--transition-duration-press` | 160ms | `duration-press` | The press |
+| `--transition-duration-move` | 200ms | `duration-move` | Sliding indicators, dialogs, progress bars |
+| `--transition-duration-exit` | 100ms | `duration-exit` | Anything leaving |
+| tooltip | 125ms | `duration-125` | Tooltips |
+
+- **Press:** anything pressable shrinks to 97% (the `pressable` utility; `Button` has it). Popover triggers don't, since their popover is placed from the trigger's box.
+- **Instant on purpose:** keyboard-driven and high-frequency changes don't animate: the `/` and `@` menu highlight, list navigation, sending a message, switching chats, switching the theme (its color fades are held off for that one frame). A selection picked with the keyboard snaps; picked with the pointer, it slides.
+- **What moves:** only `transform`, `opacity` and `clip-path` (height for collapsibles, which stay as they are).
+- **Where from:** popovers and tooltips grow out of their trigger (Radix's transform origin); dialogs stay centered.
+- **How:** enter on `ease-out`, leave faster with `duration-exit`. Never `ease-in`, never from `scale(0)`, no bounce.
+- **Entrances** (a docked panel, a side panel, an approval card) fade in and travel 4–8px. A selection that changes place (the thinking level, the Files tabs) slides on `ease-in-out`.
+- **Reduced motion keeps fades and drops movement:** a rule in `globals.css` zeroes every tw-animate-css slide and zoom; other motion uses `motion-reduce:` to fall back to a fade or nothing.
+- **No motion library:** CSS transitions, tw-animate-css and, rarely, the Web Animations API cover it.
+
+Patterns already built; reuse them rather than starting over:
+
+| Need | Pattern | Where |
+|---|---|---|
+| A panel opens beside the chat or docks above the message box | `PANEL_ENTER` / `DOCK_ENTER` | `lib/motion.ts` |
+| A selection slides between segments | A copy of the row drawn as selected, clipped to the current one with `clip-path: inset()`, so each label turns dark as the yellow reaches it | Thinking level, `model-picker.tsx` |
+| A bar moves between two tabs | Each tab's bar scales from the side nearest the other tab | Files tabs, `files-panel.tsx` |
+| One button changes job | Stack the icons; hidden ones sit at `scale-25 opacity-0 blur-[4px]` | Send ↔ Stop, `composer.tsx` |
+| Point at something in the chat | `revealCard()`: scroll it into view unless it's all there already, then ring it in `--ring`, held a beat and faded | Context panel → output card |
+| Keep streaming output in view | `useStickToBottom`: follows only while the reader is at the bottom; only a move up lets go (new output growing under it doesn't), then "Jump to latest". Code that scrolls the chat up dispatches `RELEASE_EVENT` first | `chat.tsx` |
+| A progress bar fills | `scaleX` from `origin-left`, never `width` | To-dos, context window |
 
 ## Components
 

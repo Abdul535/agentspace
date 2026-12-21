@@ -13,6 +13,7 @@ import {
   errorMessage,
   type Mention,
   type Message,
+  UNREACHABLE,
   type UserMessage,
 } from "./client";
 import { textOf, typedPrompt } from "./content";
@@ -76,6 +77,10 @@ type RunState = {
   reconnecting: boolean;
   /** The reply failed for a passing reason and is being tried again (ADR-049); null when it isn't. */
   retry: AutoRetry | null;
+  /** Stop was pressed and the run hasn't ended yet; its `agent_end` clears it. */
+  stopping: boolean;
+  /** Reopening a dropped stream gave up while the run may still be going: `reattach` tries again. */
+  lostConnection: boolean;
   error: string | null;
 };
 
@@ -98,6 +103,8 @@ const idle: RunState = {
   reconnecting: false,
   retry: null,
   undoing: false,
+  stopping: false,
+  lostConnection: false,
   error: null,
 };
 
@@ -242,6 +249,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     setState({ ...idle, running: true, undoing, sent });
 
     let error: string | null = null;
+    let lost = false;
     let started = false;
     let lastId: string | null = null;
     let ended = false;
@@ -296,7 +304,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           // Stopped on purpose, refused by the server, or failed before the run sent anything: don't retry.
           if (abort.signal.aborted) break;
           if (e instanceof HttpError || lastId === null) {
-            const reason = e instanceof Error ? e.message : String(e);
+            // fetch's own failure is a TypeError ("Failed to fetch"): name the cause instead.
+            const reason = e instanceof TypeError ? UNREACHABLE : e instanceof Error ? e.message : String(e);
             error = reason;
             // Never saved as far as we know: gone with its reason shown, not left looking sent.
             setState((s) => ({ ...s, sent: null, error: reason }));
@@ -305,7 +314,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         }
         if (ended || abort.signal.aborted || lastId === null) break;
         if (attempt >= RECONNECT_DELAYS_MS.length) {
-          error = "Lost the connection to the agent. It may still be running: reload the page to reattach.";
+          error = "Lost the connection to the agent. It may still be running: reconnect to see it.";
+          lost = true;
           break;
         }
         setState((s) => ({ ...s, reconnecting: true }));
@@ -328,7 +338,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           // An undo or a branch's copy changes files without a tool call; any run may have (ADR-058).
           refreshFiles(queryClient, sessionId),
         ]);
-        setState({ ...idle, error });
+        setState({ ...idle, error, lostConnection: lost });
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.
         if (queuedRef.current.length > 0) onUnsent(queuedRef.current.map((q) => q.content));
         updateQueued([]);
@@ -354,9 +364,9 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   // Leaving the page stops listening, never the run.
   useEffect(() => () => controller.current?.abort(), []);
 
-  // `images` are data URLs from the composer (ADR-015), `mentions` its `@` picks (ADR-064). When the server refuses
-  // the prompt before any run starts (a deleted file, a skill the agent can't use), `onRefused` gets it back, so
-  // the composer can restore what was typed instead of losing it.
+  // `images` are data URLs from the composer (ADR-015), `mentions` its `@` picks (ADR-064). When the prompt fails
+  // before any run starts (refused: a deleted file, a skill the agent can't use; or never reached the server),
+  // `onRefused` gets it back, so the composer can restore what was typed instead of losing it.
   function send(content: string, images: string[] = [], mentions: Mention[] = [], onRefused?: () => void) {
     void listen(async function* (signal) {
       let started = false;
@@ -366,10 +376,15 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           yield item;
         }
       } catch (e) {
-        if (!started && e instanceof HttpError) onRefused?.();
+        if (!started && !signal.aborted) onRefused?.();
         throw e;
       }
     }, { sent: typedPrompt(content, images) });
+  }
+
+  // Attach again after reopening the stream gave up (`lostConnection`), e.g. once the network is back.
+  function reattach() {
+    void listen((signal) => watchRun(sessionId, signal));
   }
 
   // Have the agent answer the transcript as it stands, e.g. after an error, a stop or a server restart.
@@ -417,11 +432,22 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     }
   }
 
-  // Stop the run on the server; the stream then ends on its own with `agent_end` (reason "aborted").
+  // Stop the run on the server; the stream then ends on its own with `agent_end` (reason "aborted"), and the run's end
+  // clears `stopping`. A request that fails says why and makes Stop pressable again.
   async function stop() {
-    // A 409 means the run already ended, and its stream is closing anyway. A 202 means another server
-    // drives it and hasn't confirmed yet (ADR-029): the stream still ends once it has.
-    await api.POST("/sessions/{session_id}/abort", { params: { path: { session_id: sessionId } } });
+    setState((s) => ({ ...s, stopping: true }));
+    let reason: string | null = null;
+    try {
+      const { error, response } = await api.POST("/sessions/{session_id}/abort", {
+        params: { path: { session_id: sessionId } },
+      });
+      // A 409 means the run already ended, and its stream is closing anyway. A 202 means another server
+      // drives it and hasn't confirmed yet (ADR-029): the stream still ends once it has.
+      if (error && response.status !== 409) reason = errorMessage(error);
+    } catch (e) {
+      reason = e instanceof Error ? e.message : String(e);
+    }
+    if (reason !== null) setState((s) => ({ ...s, stopping: false, error: `Couldn't stop the agent: ${reason}` }));
   }
 
   // Allow or deny the tool call the run waits on (ADR-039). The stream's `tool_approval_end` closes the
@@ -436,5 +462,5 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     throw new Error(errorMessage(error));
   }
 
-  return { ...state, queued, send, queue, stop, resume, compact, undo, answer, runPlaybook, resumePlaybook };
+  return { ...state, queued, send, queue, stop, reattach, resume, compact, undo, answer, runPlaybook, resumePlaybook };
 }

@@ -18,14 +18,26 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Logo } from "@/components/logo";
 import { NewSessionButton } from "@/components/new-session-button";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { UserMenu } from "@/components/user-menu";
+import type { Session } from "@/lib/api/client";
 import { useArchiveSession, useSessions } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 
@@ -33,19 +45,12 @@ import { cn } from "@/lib/utils";
 export function SessionSidebar() {
   const { id: activeId } = useParams<{ id?: string }>();
   const pathname = usePathname();
-  const router = useRouter();
   const onSkills = pathname.startsWith("/skills");
   const sessions = useSessions();
-  const archive = useArchiveSession();
   const [query, setQuery] = useState("");
 
   const needle = query.trim().toLowerCase();
-  const shown = sessions.data?.filter((s) => (s.title ?? "Untitled session").toLowerCase().includes(needle));
-
-  // Archiving the open session leaves its page, which no longer has a place in the list.
-  function onArchive(id: string) {
-    archive.mutate(id, { onSuccess: () => id === activeId && router.push("/") });
-  }
+  const shown = sessions.data?.filter((s) => (s.title ?? "Untitled chat").toLowerCase().includes(needle));
 
   return (
     <aside className="flex w-64 shrink-0 flex-col gap-3 border-r bg-sidebar p-3">
@@ -66,18 +71,25 @@ export function SessionSidebar() {
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search sessions"
-          aria-label="Search sessions"
+          placeholder="Search chats"
+          aria-label="Search chats"
           className="pl-8"
         />
       </div>
       <nav className="-mx-1 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1">
         {sessions.isPending &&
           Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-8 w-full" />)}
-        {sessions.isError && <p className="px-2 text-sm text-destructive">Can&apos;t load sessions.</p>}
-        {sessions.data?.length === 0 && <p className="px-2 text-sm text-muted-foreground">No sessions yet.</p>}
+        {sessions.isError && (
+          <LoadError
+            what="your chats"
+            error={sessions.error}
+            onRetry={() => void sessions.refetch()}
+            retrying={sessions.isFetching}
+          />
+        )}
+        {sessions.data?.length === 0 && <p className="px-2 text-sm text-muted-foreground">No chats yet.</p>}
         {sessions.data?.length !== 0 && shown?.length === 0 && (
-          <p className="px-2 text-sm text-muted-foreground">No matching sessions.</p>
+          <p className="px-2 text-sm text-muted-foreground">No chat matches.</p>
         )}
         {shown?.map((session) => (
           <div key={session.id} className="group relative">
@@ -93,7 +105,7 @@ export function SessionSidebar() {
               {session.branched_at != null && (
                 <GitBranch aria-label="Branch" className="size-3.5 shrink-0" strokeWidth={1.5} />
               )}
-              <span className="min-w-0 flex-1 truncate">{session.title ?? "Untitled session"}</span>
+              <span className="min-w-0 flex-1 truncate">{session.title ?? "Untitled chat"}</span>
               {session.awaiting_approval ? (
                 // The run waits on the user (ADR-039): a hand, not a spinner, since nothing moves until they answer.
                 <Hand
@@ -109,22 +121,8 @@ export function SessionSidebar() {
                 />
               )}
             </Link>
-            {/* A sibling of the link, not inside it: a button can't sit in an <a>. Shown on hover or focus. */}
-            <button
-              type="button"
-              onClick={() => onArchive(session.id)}
-              disabled={session.running || archive.isPending}
-              aria-label={session.running ? "Can't archive while running" : "Archive session"}
-              title={session.running ? "Can't archive while running" : "Archive"}
-              className={cn(
-                "absolute top-1/2 right-1 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-[opacity,color,background-color]",
-                "group-hover:opacity-100 focus-visible:opacity-100 hover:bg-background hover:text-foreground",
-                "disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
-                "group-hover:disabled:opacity-40",
-              )}
-            >
-              <Archive className="size-3.5" strokeWidth={1.5} />
-            </button>
+            {/* A sibling of the link, not inside it: a button can't sit in an <a>. */}
+            <ArchiveButton session={session} current={session.id === activeId} />
           </div>
         ))}
       </nav>
@@ -232,5 +230,96 @@ export function SessionSidebar() {
       </div>
       <UserMenu />
     </aside>
+  );
+}
+
+// A row's archive control, shown on hover or focus. It asks first: an archived chat can't be opened from the app again.
+function ArchiveButton({ session, current }: { session: Session; current: boolean }) {
+  const router = useRouter();
+  // One mutation per row, so archiving one chat leaves the other rows' buttons alone.
+  const archive = useArchiveSession();
+  const [confirming, setConfirming] = useState(false);
+  const reasonId = useId();
+  const title = session.title ?? "Untitled chat";
+  const blocked = session.running ? "Stop the agent first, then archive this chat" : null;
+
+  return (
+    <Popover
+      open={confirming}
+      onOpenChange={(next) => {
+        setConfirming(next);
+        // Reopening asks afresh, without the last attempt's error.
+        if (!next) archive.reset();
+      }}
+    >
+      <Tooltip>
+        {/* A span keeps the tooltip working: a disabled button gets no hover or focus events. */}
+        <TooltipTrigger asChild>
+          <span
+            tabIndex={blocked ? 0 : undefined}
+            aria-describedby={blocked ? reasonId : undefined}
+            className={cn(
+              "absolute top-1/2 right-1 -translate-y-1/2 opacity-0 transition-opacity duration-150",
+              "group-hover:opacity-100 group-focus-within:opacity-100",
+              confirming && "opacity-100",
+            )}
+          >
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                disabled={blocked !== null}
+                aria-label={`Archive ${title}`}
+                className={cn(
+                  "flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-150",
+                  "hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                  "aria-expanded:bg-background aria-expanded:text-foreground disabled:cursor-not-allowed disabled:opacity-40",
+                  "disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
+                )}
+              >
+                <Archive className="size-3.5" strokeWidth={1.5} />
+              </button>
+            </PopoverTrigger>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="right" id={blocked ? reasonId : undefined}>
+          {blocked ?? "Archive"}
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent side="right" align="start" className="w-64">
+        <PopoverHeader>
+          <PopoverTitle>Archive this chat?</PopoverTitle>
+          <PopoverDescription className="text-xs text-pretty break-words">
+            &ldquo;{title}&rdquo; leaves the list. Archived chats can&apos;t be opened from the app yet.
+          </PopoverDescription>
+        </PopoverHeader>
+        {archive.isError && (
+          <p role="alert" className="text-xs text-pretty text-destructive">
+            Couldn&apos;t archive it: {archive.error.message}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={archive.isPending}
+            onClick={() =>
+              archive.mutate(session.id, {
+                // Archiving the open chat leaves its page, which no longer has a place in the list.
+                onSuccess: () => {
+                  setConfirming(false);
+                  if (current) router.push("/");
+                },
+              })
+            }
+          >
+            {archive.isPending ? <LoaderCircle className="animate-spin" /> : <Archive />}
+            {archive.isPending ? "Archiving…" : "Archive"}
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

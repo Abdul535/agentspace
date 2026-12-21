@@ -1,14 +1,16 @@
 "use client";
 
-import { Brain, CircleAlert, Loader2, Pencil, Plus, RotateCw, Trash2 } from "lucide-react";
+import { Brain, CircleAlert, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiscardChanges, useUnsavedChanges } from "@/components/unsaved-changes";
 import type { Memory, MemoryList } from "@/lib/api/client";
 import { useAgents, useCreateMemory, useDeleteMemory, useMemories, useUpdateMemory } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
@@ -59,8 +61,8 @@ export function MemoryPage() {
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold tracking-tight text-balance">Memory</h1>
           <p className="text-sm text-pretty text-muted-foreground">
-            What the agent remembers between chats. It reads the ones that fit at the start of each chat, and asks
-            before saving a new one. Edit or delete anything here; changes apply from the next chat.
+            What the agent remembers between chats. It reads the ones that fit at the start of each chat and saves
+            lasting facts you tell it. Edit or delete anything here; changes apply from the next chat.
           </p>
         </div>
         {/* With no memories the empty state has its own button; one yellow button per view (DESIGN.md). */}
@@ -77,7 +79,7 @@ export function MemoryPage() {
             <TooltipContent side="bottom">
               {full
                 ? `Memory is full (${memories.data.limit}). Delete some to add more.`
-                : "Write a fact the agent should know in every chat"}
+                : "Write a fact for the agent to remember"}
             </TooltipContent>
           </Tooltip>
         )}
@@ -97,16 +99,12 @@ export function MemoryPage() {
         </div>
       )}
       {memories.isError && (
-        <div role="alert" className="flex items-center justify-between gap-3 border px-3 py-2 text-sm">
-          <span className="flex items-center gap-2 text-destructive">
-            <CircleAlert className="size-4 shrink-0" />
-            Can&apos;t load your memories: {memories.error.message}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => void memories.refetch()}>
-            <RotateCw data-icon="inline-start" />
-            Retry
-          </Button>
-        </div>
+        <LoadError
+          what="your memories"
+          error={memories.error}
+          onRetry={() => void memories.refetch()}
+          retrying={memories.isFetching}
+        />
       )}
       {memories.isSuccess && list.length === 0 && !adding && (
         <div className="flex flex-col items-center gap-3 border border-dashed px-6 py-10 text-center">
@@ -127,7 +125,7 @@ export function MemoryPage() {
       {memories.isSuccess && list.length > 0 && (
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="tablist" aria-label="Filter by layer" className="flex border">
+            <div role="tablist" aria-label="Filter memories" className="flex border">
               {FILTERS.map(({ value, label }) => {
                 const count = value === "all" ? list.length : list.filter((m) => m.scope === value).length;
                 return (
@@ -154,7 +152,7 @@ export function MemoryPage() {
           </div>
           {shown.length === 0 ? (
             <p className="border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
-              No memories in this layer yet.
+              No memories here yet.
             </p>
           ) : (
             <ul className="flex flex-col">
@@ -183,7 +181,7 @@ function ReflectorStatus({ reflector }: { reflector: MemoryList["reflector"] }) 
         <>
           <CircleAlert className="mt-px size-3.5 shrink-0" />
           <span>
-            The last review of your chats changed nothing: {reflector.last_error}{" "}
+            Couldn&apos;t review your recent chats: {reflector.last_error}{" "}
             {reflector.last_error.includes("API keys") && (
               <Link href="/keys" className="text-link underline underline-offset-2">
                 Open API keys
@@ -193,8 +191,8 @@ function ReflectorStatus({ reflector }: { reflector: MemoryList["reflector"] }) 
         </>
       ) : reflector.last_run_at ? (
         <span>
-          Reviewed your recent chats {ago(reflector.last_run_at)}. New facts, merged duplicates and dropped stale ones
-          show up here.
+          Reviewed your recent chats {ago(reflector.last_run_at)}. New facts show up below; duplicates are merged and
+          stale ones removed.
         </span>
       ) : (
         <span>Your chats are reviewed for lasting facts once they have been quiet for a while.</span>
@@ -203,17 +201,31 @@ function ReflectorStatus({ reflector }: { reflector: MemoryList["reflector"] }) 
   );
 }
 
-// Where a memory applies, as a mono label: you, one agent's work, or one chat (linked).
+// Where a memory applies: a short mono label, then (for an agent's work or a chat) its name in plain text.
 function Layer({ memory }: { memory: Memory }) {
   const label = "font-mono text-[10.5px] tracking-wider uppercase";
   if (memory.scope === "user") return <span className={label}>About you</span>;
-  if (memory.scope === "project")
-    return <span className={label}>Work of {memory.agent_name ?? "the default agent"}</span>;
+  if (memory.scope === "project") {
+    return (
+      <span className="flex items-baseline gap-1.5">
+        <span className={label}>Agent</span>
+        <span className="text-xs">{workOf(memory.agent_name)}</span>
+      </span>
+    );
+  }
   return (
-    <Link href={`/sessions/${memory.session_id}`} className={cn(label, "text-link hover:underline")}>
-      Chat · {memory.session_title ?? "Untitled"}
-    </Link>
+    <span className="flex min-w-0 items-baseline gap-1.5">
+      <span className={label}>Chat</span>
+      <Link href={`/sessions/${memory.session_id}`} className="truncate text-xs text-link hover:underline">
+        {memory.session_title ?? "Untitled chat"}
+      </Link>
+    </span>
   );
+}
+
+// One agent's memories, named the same in the list and in the form: "Researcher's work".
+function workOf(agentName: string | null | undefined): string {
+  return `${agentName ?? "The default agent"}'s work`;
 }
 
 // One memory: its text, where it applies, who wrote it and when it was last used; edit and delete in place.
@@ -234,18 +246,31 @@ function MemoryRow({ memory, maxContent }: { memory: Memory; maxContent: number 
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm text-pretty">{memory.content}</p>
         <div className="flex shrink-0 gap-0.5 opacity-60 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-          <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label="Edit memory">
-            <Pencil />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-destructive"
-            onClick={() => setConfirming(true)}
-            aria-label="Delete memory"
-          >
-            <Trash2 />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="sm" onClick={() => setEditing(true)} aria-label="Edit memory">
+                <Pencil />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Edit memory</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-destructive"
+                onClick={() => {
+                  remove.reset();
+                  setConfirming(true);
+                }}
+                aria-label="Delete memory"
+              >
+                <Trash2 />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Delete memory</TooltipContent>
+          </Tooltip>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground">
@@ -258,20 +283,21 @@ function MemoryRow({ memory, maxContent }: { memory: Memory; maxContent: number 
       {confirming && (
         <div className="flex items-center justify-end gap-2 border-t pt-2">
           <span className="mr-auto text-xs text-pretty text-muted-foreground">
-            Forget this? New chats won&apos;t see it.
+            Delete this memory? New chats won&apos;t see it.
           </span>
-          <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending}>
+          {/* Focus starts on the safe choice, so keyboard users land in the question they just opened. */}
+          <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending} autoFocus>
             Cancel
           </Button>
           <Button variant="destructive" size="sm" disabled={remove.isPending} onClick={() => remove.mutate(memory.id)}>
             {remove.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-            Forget it
+            {remove.isPending ? "Deleting…" : "Delete memory"}
           </Button>
         </div>
       )}
       {remove.isError && (
-        <p role="alert" className="text-sm text-destructive">
-          Can&apos;t delete it: {remove.error.message}
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          Couldn&apos;t delete the memory: {remove.error.message}
         </p>
       )}
     </li>
@@ -288,6 +314,11 @@ function MemoryForm({ memory, maxContent, onDone }: { memory?: Memory; maxConten
   // "user", or "project:" plus an agent id ("project:" alone is the default agent).
   const [layer, setLayer] = useState("user");
   const id = memory?.id ?? "new";
+  const { asking, keep, discard, cancel, onKeyDown, cancelButton } = useUnsavedChanges({
+    dirty: content !== (memory?.content ?? ""),
+    saving: save.isPending,
+    onClose: onDone,
+  });
   const length = content.trim().length;
   const problem = !length ? "Write the fact to remember." : length > maxContent ? `At most ${maxContent} characters.` : null;
 
@@ -311,6 +342,7 @@ function MemoryForm({ memory, maxContent, onDone }: { memory?: Memory; maxConten
         event.preventDefault();
         submit();
       }}
+      onKeyDown={onKeyDown}
       aria-label={memory ? "Edit memory" : "New memory"}
     >
       <div className="flex flex-col gap-1.5">
@@ -343,41 +375,47 @@ function MemoryForm({ memory, maxContent, onDone }: { memory?: Memory; maxConten
             onChange={(event) => setLayer(event.target.value)}
             className="h-8 border border-input bg-card px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           >
-            <option value="user">Every chat (about you)</option>
-            <option value="project:">Chats with the default agent</option>
+            <option value="user">About you: every chat</option>
+            <option value="project:">{workOf(null)}: its chats only</option>
             {agents.data?.map((agent) => (
               <option key={agent.id} value={`project:${agent.id}`}>
-                Chats with {agent.name}
+                {workOf(agent.name)}: its chats only
               </option>
             ))}
           </select>
         </div>
       )}
       {save.isError && (
-        <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+        <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          {save.error.message}
+          <span>
+            Couldn&apos;t save {memory ? "your changes" : "the memory"}: {save.error.message}
+          </span>
         </p>
       )}
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onDone} disabled={save.isPending}>
-          Cancel
-        </Button>
-        <Tooltip>
-          {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-          <TooltipTrigger asChild>
-            <span tabIndex={problem || save.isPending ? 0 : undefined}>
-              <Button type="submit" disabled={Boolean(problem) || save.isPending}>
-                {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-                {save.isPending ? "Saving…" : memory ? "Save changes" : "Remember this"}
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            {save.isPending ? "Saving…" : (problem ?? "Saved for your next chats")}
-          </TooltipContent>
-        </Tooltip>
-      </div>
+      {asking ? (
+        <DiscardChanges onKeep={keep} onDiscard={discard} />
+      ) : (
+        <div className="flex justify-end gap-2">
+          <Button ref={cancelButton} type="button" variant="ghost" onClick={cancel} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Tooltip>
+            {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+            <TooltipTrigger asChild>
+              <span tabIndex={problem || save.isPending ? 0 : undefined}>
+                <Button type="submit" disabled={Boolean(problem) || save.isPending}>
+                  {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+                  {save.isPending ? "Saving…" : memory ? "Save changes" : "Remember this"}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {save.isPending ? "Saving…" : (problem ?? "Saved for your next chats")}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </form>
   );
 }

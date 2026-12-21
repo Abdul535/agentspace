@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useTasks } from "@/lib/api/queries";
 import { type PreviewApp, fetchPreviewLink, usePreviews } from "@/lib/api/previews";
+import { DOCK_ENTER } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 // The pane is a side panel, shown from the `lg` breakpoint up; below it, an app opens in a new tab instead.
@@ -34,7 +35,7 @@ export function PreviewList({
   return (
     <section
       aria-label="Preview"
-      className="mb-3 border bg-card text-sm motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+      className={cn("mb-3 border bg-card text-sm", DOCK_ENTER)}
     >
       <div className="flex min-h-9 items-center gap-2 bg-muted px-3 py-1.5">
         <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">Preview</span>
@@ -116,7 +117,7 @@ function PreviewRow({
               onClick={() => newTab.open(app.port)}
               disabled={newTab.pending}
               aria-label={`Open ${app.label} on port ${app.port} in a new tab`}
-              className="flex size-10 shrink-0 items-center justify-center text-muted-foreground transition-[color,scale] duration-150 hover:text-foreground active:scale-[0.96] disabled:opacity-60"
+              className="pressable flex size-10 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground disabled:opacity-60"
             >
               {newTab.pending ? (
                 <LoaderCircle className="size-4 animate-spin" strokeWidth={1.75} />

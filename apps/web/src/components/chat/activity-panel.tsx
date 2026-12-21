@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertCircle, Bot, Check, ChevronRight, LoaderCircle, User, X } from "lucide-react";
+import { AlertCircle, Bot, Check, ChevronRight, CircleSlash, LoaderCircle, User, X } from "lucide-react";
 
 import { ToolIcon } from "@/components/chat/tool-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -12,13 +12,13 @@ import { ResizableAside } from "@/components/resizable-aside";
 // null: no result and not running, e.g. the run was stopped before the tool ran.
 type ToolStatus = "running" | "done" | "failed" | null;
 
-// One row in the timeline: a message exchanged or a tool call made.
+// One row in the timeline: a message exchanged, a tool call made, a reply the user stopped or one that failed.
 type Entry =
   | { kind: "user" | "assistant"; text: string }
   | { kind: "tool"; call: ToolCall; status: ToolStatus }
-  | { kind: "error"; text: string };
+  | { kind: "stopped" | "error"; text: string };
 
-/** Right-hand timeline of every message exchanged and tool call made in the session. */
+/** Right-hand timeline of every message exchanged and tool call made in the chat. */
 export function ActivityPanel({
   messages,
   draft,
@@ -54,6 +54,7 @@ export function ActivityPanel({
   );
 }
 
+// One timeline row: a tool call folds open to its arguments; anything else is a label and two lines of its text.
 function EntryRow({ entry }: { entry: Entry }) {
   if (entry.kind === "tool") {
     const summary = toolSummary(entry.call);
@@ -92,10 +93,11 @@ function EntryRow({ entry }: { entry: Entry }) {
     );
   }
 
-  const Icon = entry.kind === "user" ? User : entry.kind === "assistant" ? Bot : AlertCircle;
-  const label = entry.kind === "user" ? "You" : entry.kind === "assistant" ? "Assistant" : "Error";
+  const Icon = { user: User, assistant: Bot, stopped: CircleSlash, error: AlertCircle }[entry.kind];
+  const label = { user: "You", assistant: "Agent", stopped: "Stopped", error: "Error" }[entry.kind];
   return (
     <li className="flex items-start gap-2 rounded-md px-2 py-1.5 text-sm">
+      {/* A Stop the user pressed stays muted; only a failure is red. */}
       <Icon
         className={cn("mt-0.5 size-4 shrink-0", entry.kind === "error" ? "text-destructive" : "text-muted-foreground")}
       />
@@ -107,6 +109,7 @@ function EntryRow({ entry }: { entry: Entry }) {
   );
 }
 
+// A tool call's status mark: spinning, failed or done; nothing for a call that never ran.
 function StatusIcon({ status }: { status: ToolStatus }) {
   if (status === null) return null;
   if (status === "running") {
@@ -133,11 +136,12 @@ function buildEntries(messages: Message[], draft: string | null, pendingTools: S
     } else if (message.role === "assistant") {
       // A try that was retried (ADR-049) isn't what the agent did; the try that replaced it is.
       if (message.retried) continue;
-      if (message.stop_reason === "error" || message.stop_reason === "aborted") {
-        entries.push({
-          kind: "error",
-          text: message.error_message ?? (message.stop_reason === "aborted" ? "Stopped" : "The model request failed"),
-        });
+      if (message.stop_reason === "aborted") {
+        entries.push({ kind: "stopped", text: message.error_message ?? "Before the agent finished replying" });
+        continue;
+      }
+      if (message.stop_reason === "error") {
+        entries.push({ kind: "error", text: message.error_message ?? "The model request failed" });
         continue;
       }
       for (const block of message.content) {

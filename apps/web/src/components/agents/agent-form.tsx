@@ -1,16 +1,18 @@
 "use client";
 
-import { ChevronsUpDown, CircleAlert, Loader2, RotateCw, Sparkles } from "lucide-react";
+import { Check, ChevronsUpDown, CircleAlert, Copy, Loader2, RotateCw, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { type FormEvent, useId, useState } from "react";
 
 import { ModelList, modelName } from "@/components/chat/model-list";
+import { LoadError } from "@/components/load-error";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DiscardChanges, useUnsavedChanges, Waits } from "@/components/unsaved-changes";
 import type { Agent, AgentOptions } from "@/lib/api/client";
 import { useAgentOptions, useCreateAgent, useModels, useUpdateAgent } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
@@ -43,16 +45,26 @@ export function AgentForm({
   agent,
   initial,
   origin,
+  onDirtyChange,
   onDone,
 }: {
-  /** The saved agent being edited; none for a new one. */
+  /** The saved agent being edited; none for a new one. After a refetch it is the newest saved version. */
   agent?: Agent;
+  /** The values to start from; for a saved agent, its newest saved values. */
   initial: AgentValues;
   origin?: AgentOrigin;
+  /** Told on every edit whether the form now has unsaved changes, so the page can hold other forms. */
+  onDirtyChange: (dirty: boolean) => void;
   onDone: () => void;
 }) {
   const id = useId();
   const [values, setValues] = useState<AgentValues>(initial);
+  // What "unsaved" is measured against, and the version the edit is based on: both move only on "Load the newer
+  // version", so a save never quietly writes over a version saved elsewhere.
+  const [baseline, setBaseline] = useState<AgentValues>(initial);
+  const [baseVersion, setBaseVersion] = useState(agent?.version);
+  // The user's own instructions from before "Load the newer version", kept to copy from until dismissed or saved.
+  const [kept, setKept] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
   const options = useAgentOptions();
   const create = useCreateAgent();
@@ -65,21 +77,61 @@ export function AgentForm({
     model: values.model.trim() ? null : "Pick a model.",
   };
   const valid = !problems.name && !problems.instructions && !problems.model;
-  const set = (change: Partial<AgentValues>) => setValues((current) => ({ ...current, ...change }));
-  // A 409 from a stale version: the page has the newer one after a refetch.
+  // A drafted agent is unsaved from the start: losing it would waste the model call that wrote it.
+  const unsaved = (next: AgentValues, keptNow: string | null) =>
+    origin === "describe" || keptNow !== null || differs(next, baseline);
+  const { asking, keep, discard, cancel, onKeyDown, cancelButton } = useUnsavedChanges({
+    dirty: unsaved(values, kept),
+    saving: save.isPending,
+    onClose: onDone,
+  });
+  // A 409 from a stale version: another tab saved first. The page refetches, so `agent` becomes the newer one.
   const conflict = update.isError && update.error.message.includes("changed somewhere else");
+  const newerLoaded = agent !== undefined && baseVersion !== undefined && agent.version > baseVersion;
+
+  // One change from any field: keep it and tell the page whether anything is unsaved now.
+  function set(change: Partial<AgentValues>) {
+    const next = { ...values, ...change };
+    setValues(next);
+    onDirtyChange(unsaved(next, kept));
+  }
+
+  // After a conflict: start again from the newest saved version, keeping the user's own instructions beside the form.
+  function loadNewer() {
+    if (!agent) return;
+    const mine = values.instructions.trim() && values.instructions !== initial.instructions ? values.instructions : null;
+    setValues(initial);
+    setBaseline(initial);
+    setBaseVersion(agent.version);
+    setKept(mine);
+    setTried(false);
+    update.reset();
+    onDirtyChange(mine !== null);
+  }
+
+  // The kept instructions are done with: the form is unsaved only if its fields still differ.
+  function dismissKept() {
+    setKept(null);
+    onDirtyChange(unsaved(values, null));
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
     setTried(true);
-    if (!valid || save.isPending) return;
+    if (!valid || save.isPending || conflict) return;
     const body = { ...values, name: values.name.trim(), description: values.description.trim() };
-    if (agent) update.mutate({ id: agent.id, change: { ...body, version: agent.version } }, { onSuccess: onDone });
-    else create.mutate(body, { onSuccess: onDone });
+    if (agent) {
+      update.mutate({ id: agent.id, change: { ...body, version: baseVersion ?? agent.version } }, { onSuccess: onDone });
+    } else create.mutate(body, { onSuccess: onDone });
   }
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-5 border bg-card p-4" aria-label={agent ? `Edit ${agent.name}` : "New agent"}>
+    <form
+      onSubmit={submit}
+      onKeyDown={onKeyDown}
+      className="flex flex-col gap-5 border bg-card p-4"
+      aria-label={agent ? `Edit ${agent.name}` : "New agent"}
+    >
       {origin && (
         <p className="flex items-start gap-2 border-l-2 border-primary bg-muted px-3 py-2 text-sm text-pretty">
           {origin === "describe" && <Sparkles className="mt-0.5 size-4 shrink-0 text-link" strokeWidth={1.75} />}
@@ -135,50 +187,118 @@ export function AgentForm({
           problem={tried ? problems.instructions : null}
           hint="Its system prompt. The list of its tools, the rules and the workspace are added on every run."
         />
+        {kept !== null && <KeptInstructions text={kept} onDismiss={dismissKept} />}
       </div>
 
       <AccessFields values={values} options={options} onChange={set} />
 
-      {save.isError && (
-        <div role="alert" className="flex items-start justify-between gap-3 text-sm text-destructive">
-          <span className="flex items-start gap-1.5">
+      {conflict ? (
+        <div role="alert" className="flex flex-col gap-2 border border-destructive/40 bg-destructive/5 p-3 text-sm">
+          <p className="flex items-start gap-1.5 text-pretty text-destructive">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            {save.error.message}
-          </span>
-          {conflict && (
-            <Button type="button" size="sm" variant="outline" onClick={onDone}>
-              <RotateCw data-icon="inline-start" />
-              Reload
+            Couldn&apos;t save: this agent was changed somewhere else while you were editing.
+          </p>
+          <p className="text-xs text-pretty text-muted-foreground">
+            Load the newer version, then make your edit again. Your instructions stay below their field to copy from.
+          </p>
+          <Waits reason={newerLoaded ? null : "Getting the newer version…"}>
+            <Button type="button" size="sm" variant="outline" className="self-start" disabled={!newerLoaded} onClick={loadNewer}>
+              {newerLoaded ? <RotateCw data-icon="inline-start" /> : <Loader2 className="animate-spin" data-icon="inline-start" />}
+              Load the newer version
             </Button>
-          )}
+          </Waits>
         </div>
+      ) : (
+        save.isError && (
+          <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
+            <CircleAlert className="mt-0.5 size-4 shrink-0" />
+            Couldn&apos;t save {agent ? "your changes" : "the agent"}: {save.error.message}
+          </p>
+        )
       )}
 
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onDone} disabled={save.isPending}>
-          Cancel
-        </Button>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span tabIndex={save.isPending ? 0 : undefined}>
-              <Button type="submit" disabled={save.isPending}>
-                {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-                {save.isPending ? "Saving…" : agent ? "Save changes" : "Save agent"}
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            {save.isPending
-              ? "Saving your agent…"
-              : tried && !valid
-                ? "Fix the fields marked in red first"
-                : agent
-                  ? `Save as version ${agent.version + 1}; its chats use it from their next message`
-                  : "Save it, then pick it in a new chat"}
-          </TooltipContent>
-        </Tooltip>
-      </div>
+      {asking ? (
+        <DiscardChanges onKeep={keep} onDiscard={discard} />
+      ) : (
+        <div className="flex justify-end gap-2">
+          <Button ref={cancelButton} type="button" variant="ghost" onClick={cancel} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span tabIndex={save.isPending || conflict ? 0 : undefined}>
+                <Button type="submit" disabled={save.isPending || conflict}>
+                  {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+                  {save.isPending ? "Saving…" : agent ? "Save changes" : "Save agent"}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="top">
+              {save.isPending
+                ? "Saving your agent…"
+                : conflict
+                  ? "Load the newer version first, then make your edit again"
+                  : tried && !valid
+                    ? "Fix the fields marked in red first"
+                    : agent
+                      ? `Save as version ${agent.version + 1}; its chats use it from their next message`
+                      : "Save it, then pick it in a new chat"}
+            </TooltipContent>
+          </Tooltip>
+        </div>
+      )}
     </form>
+  );
+}
+
+// Whether two sets of agent values differ; the allow-lists compare as sets, so ticking and unticking is no change.
+function differs(a: AgentValues, b: AgentValues): boolean {
+  const sameSet = (x: string[], y: string[]) => x.length === y.length && x.every((item) => y.includes(item));
+  return (
+    a.name !== b.name ||
+    a.description !== b.description ||
+    a.instructions !== b.instructions ||
+    a.model !== b.model ||
+    !sameSet(a.tools, b.tools) ||
+    !sameSet(a.skills, b.skills) ||
+    !sameSet(a.mcp_servers, b.mcp_servers)
+  );
+}
+
+// The user's own instructions after a newer version replaced them: shown whole, with Copy, until dismissed.
+function KeptInstructions({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  return (
+    <section aria-label="Your instructions before the reload" className="flex flex-col gap-1.5 border border-dashed p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold">Your instructions, before the newer version was loaded</span>
+        <span className="flex gap-1">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() =>
+              navigator.clipboard.writeText(text).then(
+                () => setCopy("copied"),
+                () => setCopy("failed"),
+              )
+            }
+          >
+            {copy === "copied" ? <Check data-icon="inline-start" /> : <Copy data-icon="inline-start" />}
+            {copy === "copied" ? "Copied" : "Copy"}
+          </Button>
+          <Button type="button" size="xs" variant="ghost" onClick={onDismiss}>
+            Dismiss
+          </Button>
+        </span>
+      </div>
+      <pre className="max-h-48 overflow-auto bg-muted px-2.5 py-2 font-mono text-xs whitespace-pre-wrap">{text}</pre>
+      {copy === "failed" && (
+        <p role="alert" className="text-xs text-pretty text-destructive">
+          Couldn&apos;t copy: your browser blocked it. Select the text above and copy it yourself.
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -207,13 +327,12 @@ function AccessFields({
       </div>
       {options.isPending && <p className="text-sm text-muted-foreground">Loading what it can use…</p>}
       {options.isError && (
-        <p role="alert" className="flex items-center gap-2 text-sm text-destructive">
-          <CircleAlert className="size-4 shrink-0" />
-          Can&apos;t load the tools, skills and servers: {options.error.message}
-          <Button type="button" size="sm" variant="outline" onClick={() => void options.refetch()}>
-            Retry
-          </Button>
-        </p>
+        <LoadError
+          what="the tools, skills and servers"
+          error={options.error}
+          onRetry={() => void options.refetch()}
+          retrying={options.isFetching}
+        />
       )}
       {options.data && (
         <div className="grid gap-4 md:grid-cols-3">
@@ -224,7 +343,7 @@ function AccessFields({
               id: t.name,
               label: t.name,
               hint: t.description,
-              off: t.available ? null : (t.unavailable_reason ?? "Off on this server."),
+              off: t.available ? null : (t.unavailable_reason ?? "Turned off in this agentspace."),
             }))}
             checked={values.tools}
             onToggle={(item, on) => onChange({ tools: toggle(values.tools, item, on) })}
@@ -267,7 +386,7 @@ function AccessFields({
 
 // Why a granted server would join no run right now, or null when it would.
 function serverOff(options: AgentOptions, enabled: boolean): string | null {
-  if (!options.mcp_enabled) return "MCP is off on this server, so no server joins a run.";
+  if (!options.mcp_enabled) return "MCP is turned off in this agentspace, so these servers aren't used.";
   return enabled ? null : "Turned off on the MCP page: it joins no run until it's turned on.";
 }
 

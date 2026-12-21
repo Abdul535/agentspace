@@ -38,10 +38,10 @@ export function AwayState({ sessionId, away }: { sessionId: string; away: Pick<W
     return (
       <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
         <KeyRound className="size-6 text-muted-foreground" strokeWidth={1.75} aria-hidden />
-        <p className="font-medium">Add your Daytona key</p>
+        <p className="font-medium">Add your Daytona API key</p>
         <p className="text-xs text-pretty text-muted-foreground">{away.message}</p>
         <Button className="mt-2" size="sm" asChild>
-          <Link href="/keys">Add key</Link>
+          <Link href={`/keys?next=/sessions/${encodeURIComponent(sessionId)}`}>Add key</Link>
         </Button>
       </div>
     );
@@ -58,7 +58,11 @@ export function AwayState({ sessionId, away }: { sessionId: string; away: Pick<W
         {wake.isPending ? <LoaderCircle className="animate-spin" /> : <Moon />}
         {wake.isPending ? "Waking… usually a few seconds" : "Wake it"}
       </Button>
-      {wake.isError && <p className="text-xs text-pretty text-destructive">{wake.error.message}</p>}
+      {wake.isError && (
+        <p role="alert" className="text-xs text-pretty text-destructive">
+          Couldn&apos;t wake it: {wake.error.message}
+        </p>
+      )}
     </div>
   );
 }

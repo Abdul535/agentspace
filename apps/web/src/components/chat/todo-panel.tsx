@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Message } from "@/lib/api/client";
 import { currentTodo, type Todo, type TodoStatus, todoList } from "@/lib/todos";
+import { DOCK_ENTER } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
 const statusLabel: Record<TodoStatus, string> = {
@@ -32,14 +33,14 @@ export function TodoPanel({ messages, running }: { messages: Message[]; running:
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className="mb-3 border bg-card text-sm motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-200"
+      className={cn("mb-3 border bg-card text-sm", DOCK_ENTER)}
     >
       <div className="flex items-center bg-muted">
         <CollapsibleTrigger
           className="group flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left"
-          aria-label={open ? "Hide tasks" : "Show tasks"}
+          aria-label={open ? "Hide to-dos" : "Show to-dos"}
         >
-          <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">Tasks</span>
+          <span className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">To-dos</span>
           <span className="font-mono text-xs tabular-nums">
             {done}/{todos.length}
           </span>
@@ -62,12 +63,12 @@ export function TodoPanel({ messages, running }: { messages: Message[]; running:
       {/* The progress bar: the only yellow here, since it shows the active job. */}
       <div className="h-0.5 bg-border" aria-hidden>
         <div
-          className="h-full bg-primary transition-[width] duration-300 ease-out"
-          style={{ width: `${(done / todos.length) * 100}%` }}
+          className="h-full origin-left bg-primary transition-transform duration-move ease-out motion-reduce:transition-none"
+          style={{ transform: `scaleX(${done / todos.length})` }}
         />
       </div>
       <p className="sr-only" aria-live="polite">
-        {done} of {todos.length} tasks done{current ? `. Now: ${current.content}` : ""}
+        {done} of {todos.length} to-dos done{current ? `. Now: ${current.content}` : ""}
       </p>
       <CollapsibleContent>
         <ol className="flex max-h-40 flex-col overflow-y-auto py-1 sm:max-h-64">
@@ -80,6 +81,7 @@ export function TodoPanel({ messages, running }: { messages: Message[]; running:
   );
 }
 
+// One to-do: its status icon, a status word for screen readers, and the text, struck through when cancelled.
 function TodoRow({ todo, running }: { todo: Todo; running: boolean }) {
   return (
     <li className="flex items-start gap-2 px-3 py-1">

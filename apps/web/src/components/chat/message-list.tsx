@@ -1,7 +1,18 @@
 "use client";
 
 import { code } from "@streamdown/code";
-import { AlertCircle, BookOpen, Bot, Brain, ChevronRight, CornerDownRight, FileText, RotateCw, Undo2 } from "lucide-react";
+import {
+  AlertCircle,
+  BookOpen,
+  Bot,
+  Brain,
+  ChevronRight,
+  CircleSlash,
+  CornerDownRight,
+  FileText,
+  RotateCw,
+  Undo2,
+} from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
@@ -29,8 +40,16 @@ import type { ToolDetails } from "@/lib/api/use-agent-run";
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
 const plugins = { code };
 
-// Blur-fade each streamed word in instead of letting chunks pop; staggered so a big chunk ripples in rather than flashing at once.
-const streamAnimation: AnimateOptions = { animation: "blurIn", sep: "word", duration: 300, stagger: 20, easing: "ease-out" };
+// Blur-fade each streamed word in instead of letting chunks pop; staggered so a big chunk ripples in rather than flashing
+// at once. Short and capped (maxBacklogMs) because it plays on every reply: a fast stream never lags behind the model.
+const streamAnimation: AnimateOptions = {
+  animation: "blurIn",
+  sep: "word",
+  duration: 200,
+  stagger: 15,
+  maxBacklogMs: 160,
+  easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+};
 
 /** The run's approval questions (ADR-039): the open one, how earlier ones ended, and how to answer. */
 export type Approvals = {
@@ -276,7 +295,7 @@ function UndoDivider({ message }: { message: FileUndoMessage }) {
           {count > 0 && <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />}
           <Undo2 className="size-3.5" strokeWidth={1.75} aria-hidden />
           Undid the file changes of {turns} ·{" "}
-          <span className="tabular-nums">{count === 0 ? "no file differed" : `${count} file${count === 1 ? "" : "s"} put back`}</span>
+          <span className="tabular-nums">{count === 0 ? "no files had changed" : `${count} file${count === 1 ? "" : "s"} put back`}</span>
         </span>
         <div className="h-px flex-1 bg-border" />
       </CollapsibleTrigger>
@@ -304,7 +323,7 @@ const TASK_ENDED: Record<TaskResultMessage["status"], string> = {
   failed: "failed",
   stopped: "was stopped",
   timed_out: "ran out of time",
-  interrupted: "was cut off",
+  interrupted: "was interrupted",
 };
 
 // Where a background task's result came back to the agent (ADR-055): not something the user typed, so it is a
@@ -432,6 +451,7 @@ function DiscardedTry({ message, try: number, stopped }: { message: AssistantMes
   );
 }
 
+// One saved reply: its thinking, text and tool calls in order; a stopped or failed request is one note instead.
 function AssistantReply({
   message,
   afterRetries,
@@ -452,16 +472,27 @@ function AssistantReply({
   approvals: Approvals;
   running: boolean;
 }) {
-  if (message.stop_reason === "error" || message.stop_reason === "aborted") {
+  // Stop is something the user did, not a failure: a muted note, never the red alert (DESIGN.md: red is for danger).
+  if (message.stop_reason === "aborted") {
+    return (
+      <p role="note" className="flex items-start gap-2 border px-3 py-2 text-sm text-pretty text-muted-foreground">
+        <CircleSlash className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden />
+        <span>
+          Stopped before it finished{message.error_message ? `: ${message.error_message.replace(/\.$/, "")}` : ""}.
+        </span>
+      </p>
+    );
+  }
+  if (message.stop_reason === "error") {
     return (
       <Alert variant="destructive">
         <AlertCircle />
-        <AlertTitle>{message.stop_reason === "aborted" ? "Stopped" : "The model request failed"}</AlertTitle>
+        <AlertTitle>The model request failed</AlertTitle>
         {/* One description: the Alert's grid places only its title and one description beside the icon. */}
         {(message.error_message || afterRetries) && (
           <AlertDescription>
             {message.error_message && <p>{message.error_message}</p>}
-            {message.stop_reason === "error" && afterRetries && (
+            {afterRetries && (
               <p>
                 The provider kept failing for a passing reason (busy, rate limited or a dropped connection). Wait a
                 minute, then press Continue below to try again, or switch to another model.

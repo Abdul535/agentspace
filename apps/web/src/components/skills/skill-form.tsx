@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DialogCloseButton, DiscardChanges, useUnsavedChanges } from "@/components/unsaved-changes";
 import { useCreateSkill, useUpdateSkill } from "@/lib/api/queries";
 
 import { skillHref } from "./skill-detail";
@@ -94,6 +95,11 @@ function SkillForm({ skill, onDone }: { skill?: SkillDraft; onDone: () => void }
     ? description !== skill.description || body !== skill.body
     : Boolean(name || description || body);
   const show = (field: keyof typeof problems) => (touched[field] ? problems[field] : null);
+  const { asking, keep, discard, cancel, cancelButton, dialog } = useUnsavedChanges({
+    dirty,
+    saving: save.isPending,
+    onClose: onDone,
+  });
 
   function submit() {
     setTouched({ name: true, description: true, body: true });
@@ -117,9 +123,10 @@ function SkillForm({ skill, onDone }: { skill?: SkillDraft; onDone: () => void }
   return (
     <DialogContent
       className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-2xl"
-      // A click outside or Escape would throw away what was typed; only Cancel or the X discard a draft.
-      onInteractOutside={(event) => dirty && event.preventDefault()}
-      onEscapeKeyDown={(event) => dirty && event.preventDefault()}
+      // Its own X (below) instead of the built-in one, which would close without asking.
+      showCloseButton={false}
+      // With changes, Escape and a click outside ask first instead of throwing away what was typed.
+      {...dialog}
     >
       <DialogHeader>
         <DialogTitle>{skill ? `Edit ${skill.name}` : "New skill"}</DialogTitle>
@@ -242,38 +249,48 @@ function SkillForm({ skill, onDone }: { skill?: SkillDraft; onDone: () => void }
         </div>
 
         {save.isError && (
-          <p role="alert" className="flex items-start gap-1.5 text-sm text-destructive">
+          <p role="alert" className="flex items-start gap-1.5 text-sm text-pretty text-destructive">
             <CircleAlert className="mt-0.5 size-4 shrink-0" />
-            {save.error.message}
+            <span>
+              Couldn&apos;t save {skill ? "your changes" : "the skill"}: {save.error.message}
+            </span>
           </p>
         )}
       </form>
 
       <DialogFooter>
-        <Button type="button" variant="ghost" onClick={onDone} disabled={save.isPending}>
-          Cancel
-        </Button>
-        <Tooltip>
-          {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
-          <TooltipTrigger asChild>
-            <span tabIndex={save.isPending || (skill && !dirty) ? 0 : undefined}>
-              <Button type="submit" form={`${id}-form`} disabled={save.isPending || (skill && !dirty)}>
-                {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
-                {save.isPending ? "Saving…" : skill ? "Save changes" : "Create skill"}
-              </Button>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            {save.isPending
-              ? "Saving your skill…"
-              : skill && !dirty
-                ? "Nothing changed yet"
-                : valid
-                  ? "Your next message's agent will see it"
-                  : "Fix the fields marked in red first"}
-          </TooltipContent>
-        </Tooltip>
+        {asking ? (
+          <DiscardChanges onKeep={keep} onDiscard={discard} className="w-full" />
+        ) : (
+          <>
+            <Button ref={cancelButton} type="button" variant="ghost" onClick={cancel} disabled={save.isPending}>
+              Cancel
+            </Button>
+            <Tooltip>
+              {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
+              <TooltipTrigger asChild>
+                <span tabIndex={save.isPending || (skill && !dirty) ? 0 : undefined}>
+                  <Button type="submit" form={`${id}-form`} disabled={save.isPending || (skill && !dirty)}>
+                    {save.isPending && <Loader2 className="animate-spin" data-icon="inline-start" />}
+                    {save.isPending ? "Saving…" : skill ? "Save changes" : "Create skill"}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {save.isPending
+                  ? "Saving your skill…"
+                  : skill && !dirty
+                    ? "Nothing changed yet"
+                    : valid
+                      ? "Agents see it from your next message"
+                      : "Fix the fields marked in red first"}
+              </TooltipContent>
+            </Tooltip>
+          </>
+        )}
       </DialogFooter>
+
+      <DialogCloseButton waits={save.isPending ? "Saving your skill…" : null} onClick={cancel} />
     </DialogContent>
   );
 }

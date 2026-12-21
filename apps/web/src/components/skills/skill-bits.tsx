@@ -43,7 +43,9 @@ export function CopyButton({ text, label, className }: { text: string; label: st
   }, [copied]);
 
   // Both icons stay mounted and cross-fade, so the swap animates both ways without a motion library.
-  const icon = "absolute inset-0 m-auto size-3.5 transition-[opacity,scale,filter] duration-200 ease-[cubic-bezier(0.2,0,0,1)]";
+  const icon = "absolute inset-0 m-auto size-3.5 transition-[opacity,scale,filter] duration-150 ease-out motion-reduce:transition-opacity";
+  // Reduced motion keeps the cross-fade and drops the shrink and blur.
+  const out = "scale-25 opacity-0 blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none";
   return (
     <button
       type="button"
@@ -51,13 +53,13 @@ export function CopyButton({ text, label, className }: { text: string; label: st
       title={label}
       onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true))}
       className={cn(
-        "relative grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-[color,background-color,scale] hover:bg-muted hover:text-foreground active:scale-[0.96]",
+        "relative grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground pressable hover:bg-muted hover:text-foreground",
         "after:absolute after:-inset-1.5",
         className,
       )}
     >
-      <Copy className={cn(icon, copied && "scale-25 opacity-0 blur-[4px]")} strokeWidth={1.5} />
-      <Check className={cn(icon, !copied && "scale-25 opacity-0 blur-[4px]")} strokeWidth={2} />
+      <Copy className={cn(icon, copied && out)} strokeWidth={1.5} />
+      <Check className={cn(icon, !copied && out)} strokeWidth={2} />
     </button>
   );
 }

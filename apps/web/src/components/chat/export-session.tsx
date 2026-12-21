@@ -18,7 +18,7 @@ const FORMATS: { format: ExportFormat; label: string; hint: string; Icon: typeof
 // The filename the API chose, from `Content-Disposition`, or a plain fallback.
 function filenameOf(response: Response, format: ExportFormat): string {
   const match = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "");
-  return match?.[1] ?? `session.${format === "markdown" ? "md" : "html"}`;
+  return match?.[1] ?? `chat.${format === "markdown" ? "md" : "html"}`;
 }
 
 // Hands the browser a file to save, through a temporary object URL.
@@ -83,7 +83,7 @@ export function ExportSession({
           </span>
         </TooltipTrigger>
         <TooltipContent side="bottom" id={blocked ? "export-blocked" : undefined}>
-          {blocked ?? "Download this session as a file"}
+          {blocked ?? "Download this chat as a file"}
         </TooltipContent>
       </Tooltip>
       <PopoverContent align="end" className="w-72 gap-0 p-0">
@@ -120,7 +120,7 @@ export function ExportSession({
         </ul>
         {download.isError && (
           <p role="alert" className="border-t px-3 py-2 text-xs text-pretty text-destructive">
-            Couldn&apos;t export ({download.error.message.replace(/\.$/, "")}). Try again.
+            Couldn&apos;t export: {download.error.message.replace(/\.$/, "")}. Try again.
           </p>
         )}
       </PopoverContent>

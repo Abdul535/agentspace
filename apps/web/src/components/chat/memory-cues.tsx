@@ -23,7 +23,7 @@ export function MemoryRecallDivider({ message }: { message: MemoryRecallMessage 
         <span className="flex items-center gap-1.5 text-balance">
           <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
           <Brain className="size-3.5" strokeWidth={1.75} aria-hidden />
-          Remembered <span className="tabular-nums">{count}</span> {count === 1 ? "thing" : "things"} from earlier chats
+          Remembered <span className="tabular-nums">{count}</span> {count === 1 ? "thing" : "things"}
         </span>
         <div className="h-px flex-1 bg-border" />
       </CollapsibleTrigger>

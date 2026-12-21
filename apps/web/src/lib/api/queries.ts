@@ -122,11 +122,12 @@ export function useStopTask(sessionId: string) {
   });
 }
 
+// Makes a chat; given an agent's id, the chat runs as that agent from its first message (ADR-059).
 export function useCreateSession() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async () => {
-      const { data, error } = await api.POST("/sessions", { body: {} });
+    mutationFn: async (agentId?: string) => {
+      const { data, error } = await api.POST("/sessions", { body: agentId ? { agent_id: agentId } : {} });
       if (error) throw new Error(errorMessage(error));
       return data;
     },

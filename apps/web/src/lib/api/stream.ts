@@ -1,6 +1,6 @@
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
-import { type AgentEvent, errorMessage, type Mention, type RunSnapshot } from "./client";
+import { type AgentEvent, errorMessage, type Mention, type RunSnapshot, statusMessage } from "./client";
 import type { components } from "./schema";
 
 type MessageCreate = components["schemas"]["MessageCreate"];
@@ -135,7 +135,7 @@ export async function* readSse<T>(response: Response): AsyncGenerator<{ id: stri
   if (!response.ok || !response.body) {
     if (response.status === 401) onSessionEnded();
     const body = await response.json().catch(() => null);
-    throw new HttpError(body ? errorMessage(body) : `HTTP ${response.status}`);
+    throw new HttpError(body ? errorMessage(body) : statusMessage(response.status));
   }
 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

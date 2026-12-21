@@ -92,7 +92,8 @@ export function ModelPicker({
       </Tooltip>
       <PopoverContent align="start" side="top" className="w-72 gap-0 p-0">
         {update.isError && (
-          <p role="alert" className="border-b px-3 py-2 text-xs text-destructive">
+          <p role="alert" className="border-b px-3 py-2 text-xs text-pretty text-destructive">
+            Couldn&apos;t {update.variables.model ? "switch the model" : "change the thinking level"}:{" "}
             {update.error.message}
           </p>
         )}
@@ -109,6 +110,9 @@ export function ModelPicker({
   );
 }
 
+// Shared borders: each segment draws its right edge, the first also its left (DESIGN.md grids).
+const SEGMENT = "h-7 border-y border-r border-input text-xs first:border-l";
+
 // The thinking row under the model list: five square segments, the current one in yellow, each explained on hover and focus.
 function ThinkingLevels({
   level,
@@ -119,27 +123,35 @@ function ThinkingLevels({
   pending: boolean;
   onSelect: (level: ThinkingLevel) => void;
 }) {
+  // A pick made with the keyboard snaps the yellow over at once; a click slides it (DESIGN.md "Motion").
+  const [instant, setInstant] = useState(false);
+  const index = LEVELS.findIndex((l) => l.level === level);
+  // Shows only the current segment of the yellow copy; 20% per segment.
+  const clip = index < 0 ? "inset(0 100% 0 0)" : `inset(0 ${(LEVELS.length - 1 - index) * 20}% 0 ${index * 20}%)`;
+
   return (
     <div className="flex flex-col gap-1.5 border-t px-3 py-2.5">
       <p id="thinking-label" className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
         Thinking
       </p>
-      <div role="radiogroup" aria-labelledby="thinking-label" className="grid grid-cols-5">
-        {LEVELS.map((l) => {
-          const checked = l.level === level;
-          return (
+      <div className="relative">
+        <div role="radiogroup" aria-labelledby="thinking-label" className="grid grid-cols-5">
+          {LEVELS.map((l) => (
             <Tooltip key={l.level}>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={checked}
+                  aria-checked={l.level === level}
                   disabled={pending}
-                  onClick={() => onSelect(l.level)}
+                  onClick={(event) => {
+                    // A click from Enter or Space has no pointer, so its detail is 0.
+                    setInstant(event.detail === 0);
+                    onSelect(l.level);
+                  }}
                   className={cn(
-                    // Shared borders: each segment draws its right edge, the first also its left (DESIGN.md grids).
-                    "h-7 border-y border-r border-input text-xs transition-colors first:border-l focus-visible:relative focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60",
-                    checked ? "bg-primary font-semibold text-primary-foreground" : "bg-card hover:bg-accent",
+                    SEGMENT,
+                    "bg-card transition-colors hover:bg-accent focus-visible:relative focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60",
                   )}
                 >
                   {l.label}
@@ -147,8 +159,26 @@ function ThinkingLevels({
               </TooltipTrigger>
               <TooltipContent side="bottom">{l.hint}</TooltipContent>
             </Tooltip>
-          );
-        })}
+          ))}
+        </div>
+        {/* The yellow: a copy of the row drawn as selected and clipped to the current level. A change slides the clip,
+            so the highlight travels and each label turns dark exactly as the yellow reaches it. */}
+        <div
+          aria-hidden
+          className={cn(
+            "pointer-events-none absolute inset-0 grid grid-cols-5 bg-primary font-semibold text-primary-foreground",
+            "transition-[clip-path] duration-move ease-in-out motion-reduce:transition-none",
+            instant && "transition-none",
+            pending && "opacity-60",
+          )}
+          style={{ clipPath: clip }}
+        >
+          {LEVELS.map((l) => (
+            <span key={l.level} className={cn(SEGMENT, "flex items-center justify-center")}>
+              {l.label}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );

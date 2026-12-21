@@ -1,6 +1,6 @@
 import { type QueryClient, useQuery } from "@tanstack/react-query";
 
-import { api, errorMessage } from "@/lib/api/client";
+import { api, errorMessage, statusMessage } from "@/lib/api/client";
 import type { FileContent } from "@/lib/api/content";
 
 /** An output's bytes, plus an object URL typed for its preview; the URL is revoked when the cache drops it. */
@@ -30,7 +30,7 @@ async function loadOutput(file: FileContent): Promise<LoadedOutput> {
   if (response.status === 404) throw new OutputGoneError("This file no longer exists.");
   // A proxy or crash answers without our JSON `detail`; then the status code is all there is to say.
   const hasDetail = error !== null && typeof error === "object" && "detail" in error;
-  if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : `The server answered ${response.status}.`);
+  if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : statusMessage(response.status));
   const blob = new Blob([data], { type: blobType(file) });
   const readsText = (file.preview === "text" || file.preview === "html") && file.size <= MAX_TEXT_PREVIEW_BYTES;
   return { blob, url: URL.createObjectURL(blob), text: readsText ? await data.text() : null };

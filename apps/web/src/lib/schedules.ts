@@ -61,6 +61,7 @@ export function formatWhen(iso: string, now = new Date()): string {
 /** How a fire went: a short label, a tone for its colour, and the reason when there is one. */
 export type FireResult = { label: string; tone: "ok" | "busy" | "warn" | "error"; detail?: string };
 
+// A fire's outcome, then its run's status, as one label, tone and reason.
 export function fireResult(fire: ScheduleFire): FireResult {
   const detail = fire.detail ?? undefined;
   switch (fire.outcome) {
@@ -75,17 +76,17 @@ export function fireResult(fire: ScheduleFire): FireResult {
   }
   switch (fire.run_status) {
     case "queued":
-      return { label: "Waiting for a worker", tone: "busy" };
+      return { label: "Queued", tone: "busy" };
     case "running":
       return { label: "Running", tone: "busy" };
     case "done":
       return { label: "Done", tone: "ok" };
     case "aborted":
-      return { label: "Stopped", tone: "warn", detail: "Someone stopped this run." };
+      return { label: "Stopped", tone: "warn", detail: "This run was stopped." };
     case "interrupted":
-      return { label: "Interrupted", tone: "warn", detail: "The server stopped mid-run; open the session to continue it." };
+      return { label: "Interrupted", tone: "warn", detail: "It was cut off when agentspace restarted; open the chat to continue it." };
     case "error":
-      return { label: "Error", tone: "error", detail: "The run ended with an error; open the session to see it." };
+      return { label: "Error", tone: "error", detail: "The run ended with an error; open the chat to see it." };
     default:
       return { label: "Started", tone: "ok" };
   }

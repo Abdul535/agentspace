@@ -4,6 +4,7 @@ import { Bot, ChevronsUpDown, LoaderCircle, Plus, Settings2 } from "lucide-react
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { modelNameFor } from "@/components/chat/model-list";
 import { NewSessionButton } from "@/components/new-session-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,7 +18,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useAgents, useDefaultAgent, useUpdateSession } from "@/lib/api/queries";
+import { useAgents, useDefaultAgent, useModels, useUpdateSession } from "@/lib/api/queries";
 
 // cmdk needs a value per item; no agent id is this, so it stands for the default agent.
 const DEFAULT_VALUE = "__default__";
@@ -41,6 +42,7 @@ export function AgentPicker({
   const [open, setOpen] = useState(false);
   const router = useRouter();
   const agents = useAgents();
+  const models = useModels().data?.models;
   const defaultAgent = useDefaultAgent();
   const switchTo = useUpdateSession(sessionId);
   const current = agents.data?.find((a) => a.id === agentId);
@@ -83,11 +85,17 @@ export function AgentPicker({
         <PopoverContent align="start" className="w-80 p-0">
           <Command defaultValue={agentId ?? DEFAULT_VALUE}>
             <CommandInput placeholder="Search agents…" />
-            {switchTo.isError && <p className="px-3 pt-2 text-xs text-destructive">{switchTo.error.message}</p>}
+            {switchTo.isError && (
+              <p role="alert" className="px-3 pt-2 text-xs text-pretty text-destructive">
+                Couldn&apos;t switch the agent: {switchTo.error.message}
+              </p>
+            )}
             <CommandList>
               {agents.isPending && <p className="py-4 text-center text-sm text-muted-foreground">Loading agents…</p>}
               {agents.isError && (
-                <p className="px-3 py-4 text-center text-sm text-pretty text-destructive">{agents.error.message}</p>
+                <p role="alert" className="px-3 py-4 text-center text-sm text-pretty text-destructive">
+                  Couldn&apos;t load your agents: {agents.error.message}
+                </p>
               )}
               <CommandEmpty>No agent matches.</CommandEmpty>
               <CommandGroup>
@@ -97,7 +105,7 @@ export function AgentPicker({
                   data-checked={agentId === null}
                   onSelect={select}
                 >
-                  <AgentRow name="Default agent" description="Built in: every tool, skill and server" />
+                  <AgentRow name="Default agent" description="Built-in: every tool, skill and server" />
                 </CommandItem>
                 {agents.data?.map((agent) => (
                   <CommandItem
@@ -109,7 +117,7 @@ export function AgentPicker({
                   >
                     <AgentRow
                       name={agent.name}
-                      description={`${agent.tools.length} tool${agent.tools.length === 1 ? "" : "s"} · ${agent.description || agent.model}`}
+                      description={`${agent.tools.length} tool${agent.tools.length === 1 ? "" : "s"} · ${agent.description || modelNameFor(agent.model, models)}`}
                     />
                   </CommandItem>
                 ))}
@@ -182,7 +190,10 @@ export function AgentDeletedFooter({ name }: { name: string | null }) {
         This chat&apos;s agent{name ? ` (${name})` : ""} was deleted, so it can&apos;t run any more. You can still read
         it.
       </span>
-      <NewSessionButton className="shrink-0" />
+      {/* A column, so a failed New chat says why under the button rather than beside it. */}
+      <div className="flex shrink-0 flex-col items-end gap-1 text-right">
+        <NewSessionButton />
+      </div>
     </div>
   );
 }

@@ -59,6 +59,7 @@ function previewable(file: FileContent): boolean {
   return !((file.preview === "text" || file.preview === "html") && file.size > MAX_TEXT_PREVIEW_BYTES);
 }
 
+// The icon for an output's kind: image, spreadsheet, web page, plain file or text.
 function FileIcon({ file, className }: { file: FileContent; className?: string }) {
   const Icon =
     file.preview === "image" || file.preview === "svg"
@@ -123,6 +124,7 @@ export function Preview({ file, output, full }: { file: FileContent; output: Loa
   }
 }
 
+// A text output as a CSV table, rendered Markdown, or plain monospace text.
 function TextPreview({ file, text, full }: { file: FileContent; text: string; full: boolean }) {
   const box = full ? "max-h-[85vh] w-[min(90vw,64rem)]" : "max-h-72";
   if (file.mime_type === "text/csv") {
@@ -253,7 +255,9 @@ export function OutputCard({ file }: { file: FileContent }) {
       </div>
       <Body file={file} query={query} />
       {downloadError && (
-        <p className="border-t px-3 py-1.5 text-xs text-destructive">Download failed: {downloadError.message}</p>
+        <p role="alert" className="border-t px-3 py-1.5 text-xs text-pretty text-destructive">
+          Couldn&apos;t download it: {downloadError.message}
+        </p>
       )}
       {!canPreview && download.error instanceof OutputGoneError && (
         <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">This file no longer exists.</p>

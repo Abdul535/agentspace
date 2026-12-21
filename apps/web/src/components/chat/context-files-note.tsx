@@ -17,7 +17,7 @@ export function ContextFilesNote({ files }: { files: ContextFileNote[] }) {
       {followed.length > 0 && (
         <p className="flex items-center gap-2">
           <FileText className="size-4 shrink-0" />
-          Following {listed(followed)} from this workspace.
+          Following {listed(followed)} on this chat&apos;s computer.
         </p>
       )}
       {/* A cut or skipped file changes what the agent does, so it says why instead of failing quietly. */}

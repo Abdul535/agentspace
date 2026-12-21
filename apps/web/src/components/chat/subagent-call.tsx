@@ -154,6 +154,8 @@ export function SubagentCallView({
       {live && facts.approval && facts.sessionId && (
         <ApprovalCard
           request={facts.approval}
+          // "Always" lands on the subagent's own chat, not this one: this chat keeps asking.
+          alwaysScope="for this subagent"
           onAnswer={(decision, note) =>
             answerChild(facts.sessionId as string, facts.approval!.tool_call_id, decision, note)
           }

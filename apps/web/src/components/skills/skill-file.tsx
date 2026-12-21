@@ -1,5 +1,6 @@
 "use client";
 
+import { LoadError } from "@/components/load-error";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSkill, useSkillFile } from "@/lib/api/queries";
 
@@ -29,7 +30,14 @@ export function SkillFile({ name, path }: { name: string; path: string }) {
         <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <article className="min-w-0">
             {file.isPending && <Skeleton className="h-80 w-full" />}
-            {file.isError && <p className="text-sm text-destructive">{file.error.message}</p>}
+            {file.isError && (
+              <LoadError
+                what="this file"
+                error={file.error}
+                onRetry={() => void file.refetch()}
+                retrying={file.isFetching}
+              />
+            )}
             {file.data && (
               <SkillMarkdown baseUrl={`${skillHref(name)}/${folder}`}>{asMarkdown(path, file.data.content)}</SkillMarkdown>
             )}
