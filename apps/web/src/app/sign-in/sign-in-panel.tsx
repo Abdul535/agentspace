@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 
+import { Logo } from "@/components/logo";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/lib/auth/browser";
@@ -45,7 +46,10 @@ export function SignInPanel() {
   return (
     <section className="flex w-full max-w-sm flex-col gap-4 border bg-card p-6">
       <div className="flex flex-col gap-1.5">
-        <p className="font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">agentspace</p>
+        <p className="flex items-center gap-1.5 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
+          <Logo className="size-3.5 text-foreground" />
+          agentspace
+        </p>
         <h1 className="text-lg font-bold tracking-tight">Sign in</h1>
         <p className="text-sm text-muted-foreground">
           {authEnabled ? MESSAGES[reason ?? "default"] ?? MESSAGES.default : "Sign-in is off: this app runs in local mode."}

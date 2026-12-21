@@ -20,6 +20,7 @@ import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { Logo } from "@/components/logo";
 import { NewSessionButton } from "@/components/new-session-button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Input } from "@/components/ui/input";
@@ -49,7 +50,8 @@ export function SessionSidebar() {
   return (
     <aside className="flex w-64 shrink-0 flex-col gap-3 border-r bg-sidebar p-3">
       <div className="flex items-center justify-between">
-        <Link href="/" className="px-2 text-sm font-semibold tracking-tight">
+        <Link href="/" className="flex items-center gap-2 px-2 text-sm font-semibold tracking-tight">
+          <Logo />
           agentspace
         </Link>
         <ThemeToggle />
