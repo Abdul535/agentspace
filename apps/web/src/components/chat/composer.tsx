@@ -489,7 +489,9 @@ export function Composer({
                 variant={running ? "secondary" : "default"}
                 className="relative"
                 disabled={running ? stopping : !canSend}
-                onClick={running ? onStop : undefined}
+                // A double-click on Send would land its second click on Stop once the run starts: only a click of
+                // its own stops (a key press counts 0 clicks).
+                onClick={running ? (event) => event.detail <= 1 && onStop() : undefined}
                 aria-label={
                   running
                     ? stopping
