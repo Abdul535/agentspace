@@ -419,33 +419,40 @@ class RunManager:
         refuse: Refuse | None = None,
         claim: Claim | None = None,
     ) -> QueuedRun:
-        """Queue a run of the session for a worker, saving `prompt` first; one transaction (ADR-037 §3).
+        """Queue a run of the session for a worker, saving `prompt` with it: one transaction (ADR-037 §3, ADR-074).
+
+        Runs on `store.db`, the caller's own DB session, so a request that queues a run holds one connection,
+        never two. It commits what the caller left open there, then queues in a transaction of its own.
 
         Raises `SessionBusyError` if the session has a run, `TooManyRunsError` if the user is at their cap,
         and `RunRefusedError` if `refuse` finds nothing for the run to do, the session is a subagent's, or
-        `claim` refuses. Nothing is queued or saved then. `claim` writes what the run will need (an undo's
-        target, ADR-050) in the same transaction, while the session's slot is held.
+        `claim` refuses. Nothing is queued or saved then: the transaction is rolled back, which also leaves the
+        rows loaded on `store.db` unreadable until they are loaded again. `claim` writes what the run will need
+        (an undo's target, ADR-050) in the same transaction, while the session's slot is held.
         """
         # A subagent's session exists to answer its parent's call; it only runs inside that call (ADR-052).
         if session.parent_session_id is not None:
             raise RunRefusedError(CHILD_REFUSAL)
         run_id = uuid.uuid4().hex
+        session_id = session.id
         user_id = session.user_id
-        # TS: `async with` opens the DB session and closes it when the block ends, like `await using`.
-        async with self.db_factory() as db:
-            # A dead worker's run must not block this prompt, or count against the cap, any longer than it has to.
-            await self.sweep(db, or_(col(RunRow.session_id) == session.id, col(RunRow.user_id) == user_id))
+        db = store.db
+        # A dead worker's run must not block this prompt, or count against the cap, any longer than it has to.
+        # Its own commit also ends whatever the caller's reads left open, so the transaction below starts clean.
+        await self.sweep(db, or_(col(RunRow.session_id) == session_id, col(RunRow.user_id) == user_id))
+        # TS: like try { ...; await commit() } catch (e) { await rollback(); throw e }: all of it, or none of it.
+        async with db.begin():
             # Lines up this user's claims on every server, so two prompts can't both take the last slot.
             await db.exec(select(UserRow).where(col(UserRow.id) == user_id).with_for_update())
-            if await self.active(db, session.id) is not None:
-                raise SessionBusyError(session.id)
+            if await self.active(db, session_id) is not None:
+                raise SessionBusyError(session_id)
             await self.check_cap(db, user_id)
             try:
                 # Not committed yet, so no worker can take it, but its index entry already holds the session's slot.
                 await db.exec(
                     insert(RunRow).values(
                         id=run_id,
-                        session_id=session.id,
+                        session_id=session_id,
                         user_id=user_id,
                         status="queued",
                         kind=kind,
@@ -455,27 +462,28 @@ class RunManager:
                 )
             except IntegrityError as exc:
                 # The unique index on active rows: a claim we couldn't see yet got there first.
-                raise SessionBusyError(session.id) from exc
+                raise SessionBusyError(session_id) from exc
             # No other run can append now, so this is the full transcript, and it stays so until we commit.
-            history = await store.messages(session.id)
+            history = await store.messages(session_id)
             # A model run reads the background results that ended before it, ahead of any new prompt (ADR-055).
-            results = await pending_results(db, session.id) if kind in ("continue", "playbook") else []
+            results = await pending_results(db, session_id) if kind in ("continue", "playbook") else []
             if refuse is not None and (reason := refuse([*history, *results])):
                 raise RunRefusedError(reason)
             if claim is not None and (reason := await claim(db, run_id)):
                 raise RunRefusedError(reason)
             # Written before the commit: once committed, a worker may append, and `begin` clears the Stream.
-            start_id = await self.log.begin(session.id, run_id, len(history))
+            start_id = await self.log.begin(session_id, run_id, len(history))
             saved = len(history)
             for message in [*results, *([prompt] if prompt is not None else [])]:
                 if isinstance(message, TaskResultMessage):
-                    await mark_delivered(store.db, message.task_id)  # committed with the message, by `append`
-                await store.append(session, message)
+                    await mark_delivered(db, message.task_id)
+                # Committed with the run's row below, never before it: a refused or failed queueing saves nothing.
+                await store.append(session, message, commit=False)
                 saved += 1
-                await self.log.append(session.id, run_id, MessageStartEvent(message=message))
-                await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved)
-            await self.log.append(session.id, run_id, RunQueuedEvent())
-            await db.commit()
+                await self.log.append(session_id, run_id, MessageStartEvent(message=message))
+                await self.log.append(session_id, run_id, MessageEndEvent(message=message), saved=saved)
+            await self.log.append(session_id, run_id, RunQueuedEvent())
+        # After the commit, so the worker it wakes finds the row.
         await self.log.ring()
         return QueuedRun(run_id=run_id, start_id=start_id)
 
@@ -707,6 +715,7 @@ class RunManager:
     async def send(self, session: SessionRow, store: SessionStore, kind: QueueKind, content: str) -> bool:
         """Queue a message on the session's run, on whichever worker drives it; False if nothing is running.
 
+        Runs on `store.db`, the caller's own DB session (one connection per request, ADR-074).
         A run that has already made its last poll drops it; the client gets it back when the run ends.
         A run still waiting for a worker gets it in its transcript: its first turn reads it either way.
         """
@@ -714,41 +723,50 @@ class RunManager:
         if (run := self.runs.get(session.id)) is not None:
             run.queue(kind, UserMessage(content=content))
             return True
-        async with self.db_factory() as db:
-            row = await self.active(db, session.id)
-            if row is None:
-                return False
-            if row.status == "queued" and await self.add_to_queued(db, row.id, session, store, content):
-                return True
-            # Taken since we looked (or long running): the owner reads its control Stream.
-            row = await self.active(db, session.id)
-            if row is None or row.owner is None or await self.sweep(db, col(RunRow.id) == row.id):
-                return False
+        db = store.db
+        row = await self.active(db, session.id)
+        if row is None:
+            return False
+        if row.status == "queued" and await self.add_to_queued(row.id, session, store, content):
+            return True
+        # Taken since we looked (or long running): the owner reads its control Stream.
+        row = await self.active(db, session.id)
+        # The sweep commits, so the Redis write below holds no connection either way.
+        if row is None or row.owner is None or await self.sweep(db, col(RunRow.id) == row.id):
+            return False
         await self.log.send(row.owner, row.id, kind, content)
         return True
 
-    async def add_to_queued(
-        self, db: AsyncSession, run_id: str, session: SessionRow, store: SessionStore, content: str
-    ) -> bool:
+    async def add_to_queued(self, run_id: str, session: SessionRow, store: SessionStore, content: str) -> bool:
         """Save a user message for a queued run to read in its first turn; False if a worker has taken it."""
+        db = store.db
         # The row lock keeps workers off it (their take skips locked rows) until the message is saved and streamed.
         locked = await db.exec(
             select(RunRow.id).where(col(RunRow.id) == run_id, col(RunRow.status) == "queued").with_for_update()
         )
         if locked.first() is None:
-            await db.rollback()
+            # Nothing was locked or written. A commit, not a rollback: a rollback would unload the caller's rows.
+            await release(db)
             return False
         message = UserMessage(content=content)
-        saved = await store.append(session, message)
-        await self.log.append(session.id, run_id, MessageStartEvent(message=message))
-        await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved.seq + 1)
-        await db.commit()
+        try:
+            saved = await store.append(session, message, commit=False)
+            # Streamed before the commit, as `enqueue` does (ADR-037 §3): the commit ends the row lock, and a worker
+            # that took the run then would already be streaming its reply.
+            await self.log.append(session.id, run_id, MessageStartEvent(message=message))
+            await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved.seq + 1)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
         return True
 
     async def abort(self, session_id: str) -> Literal["stopped", "stopping"] | None:
         """Stop the session's run: "stopped" once it has, "stopping" if its server hasn't confirmed in time.
 
-        None if nothing is running. Finished messages are kept.
+        None if nothing is running. Finished messages are kept. Call it holding no DB connection (a route
+        `release()`s its own first): it can wait up to `ABORT_WAIT_SECONDS` for the run to end, and needs a
+        connection of its own only for its short checks, never while it waits (ADR-074).
         """
         run = self.runs.get(session_id)
         if run is not None:
@@ -782,22 +800,23 @@ class RunManager:
             return "stopping"
         return "stopped"
 
-    async def answer(self, session_id: str, tool_call_id: str, answer: Answer) -> bool:
+    async def answer(self, db: AsyncSession, session_id: str, tool_call_id: str, answer: Answer) -> bool:
         """Answer the run's open approval question, on whichever worker drives it; False if that call isn't waiting.
 
+        Runs on `db`, the caller's own DB session (one connection per request, ADR-074).
         On another worker the answer goes through its control Stream, after checking the question is open there.
         Two answers racing from two tabs both pass that check; the worker takes the first, and its
         `tool_approval_end` tells every tab which one counted.
         """
         if (run := self.runs.get(session_id)) is not None:
             return run.approvals is not None and run.approvals.answer(tool_call_id, answer)
-        async with self.db_factory() as db:
-            row = await self.active(db, session_id)
-            if row is None or row.owner is None or not row.awaiting_approval:
-                return False
-            # Its server is gone: nobody would read the answer, and the sweep ends the run.
-            if await self.sweep(db, col(RunRow.id) == row.id):
-                return False
+        row = await self.active(db, session_id)
+        if row is None or row.owner is None or not row.awaiting_approval:
+            return False
+        # Its server is gone: nobody would read the answer, and the sweep ends the run. It commits either way, so
+        # the Redis reads and write below hold no connection.
+        if await self.sweep(db, col(RunRow.id) == row.id):
+            return False
         if await self.open_approval(session_id, row.id) != tool_call_id:
             return False
         payload = json.dumps({"tool_call_id": tool_call_id, **answer.model_dump()})

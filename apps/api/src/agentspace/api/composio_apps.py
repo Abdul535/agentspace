@@ -10,8 +10,9 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from pydantic import BaseModel
 
-from agentspace.api.deps import ServicesDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, ServicesDep, SettingsDep, UserDep
 from agentspace.mcp.composio import App, Composio, ComposioError
+from agentspace.session.db import release
 
 log = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ async def list_apps(
     composio: ComposioDep,
     settings: SettingsDep,
     user: UserDep,
+    db: DBDep,
     search: Annotated[str, Query(max_length=100)] = "",
     connected: bool = False,
     cursor: Annotated[str | None, Query(max_length=200)] = None,
@@ -99,6 +101,9 @@ async def list_apps(
     """A page of apps, most used first; `search` matches names, `connected` keeps only the caller's connected ones."""
     if composio is None:
         return AppsPublic(status="not_configured", mcp_enabled=settings.mcp_on, apps=[], next_cursor=None, total=0)
+    # Composio answers over the network, and the user's Composio session is saved on a connection of its own:
+    # none is held meanwhile, here and in the routes below (ADR-074).
+    await release(db)
     try:
         page = await composio.apps(
             user.id, search=search.strip(), connected_only=connected, cursor=cursor, limit=PAGE_SIZE
@@ -116,8 +121,9 @@ async def list_apps(
 
 
 @router.post("/{slug}/connect")
-async def connect_app(slug: Slug, composio: ComposioDep, user: UserDep) -> ConnectStart:
+async def connect_app(slug: Slug, composio: ComposioDep, user: UserDep, db: DBDep) -> ConnectStart:
     """Start the caller's sign-in to one app: the page opens the returned address in a new tab."""
+    await release(db)
     try:
         return ConnectStart(url=await require(composio).connect(user.id, slug))
     except ComposioError as exc:
@@ -125,8 +131,9 @@ async def connect_app(slug: Slug, composio: ComposioDep, user: UserDep) -> Conne
 
 
 @router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
-async def disconnect_app(slug: Slug, composio: ComposioDep, user: UserDep) -> Response:
+async def disconnect_app(slug: Slug, composio: ComposioDep, user: UserDep, db: DBDep) -> Response:
     """Remove the caller's sign-in to one app; 404 when they had none."""
+    await release(db)
     try:
         removed = await require(composio).disconnect(user.id, slug)
     except ComposioError as exc:

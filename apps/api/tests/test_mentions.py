@@ -5,16 +5,20 @@ The model is scripted; each test reads what the model was sent (`provider.contex
 
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from connection_watch import ConnectionWatch
 from fastapi.testclient import TestClient
 from test_agents import ALICE, BOB, READER, call, create, server, tool_results
 from test_runs import sse_events
 from test_subagents import HoldingProvider, children
 
+import agentspace.api.sessions
 from agentspace.ai.messages import TextContent, UserMessage
 from agentspace.ai.providers.fake import Reply, text_reply
 from agentspace.mentions import MAX_FILE_CHARS, MAX_READ_BYTES
+from agentspace.workspace.browse import Away, SessionFiles
 
 PDF_SKILL = """---
 name: pdf-tools
@@ -103,6 +107,26 @@ def test_a_mentioned_file_is_attached_after_the_prompt_and_saved_as_a_mention(tm
             "full",
             29,
         )
+
+
+def test_a_mentioned_file_is_read_holding_no_database_connection(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_connection_per_task: ConnectionWatch
+) -> None:
+    # In a sandbox each read waits on the vendor, up to 30 s a call: the request gives its connection back first.
+    held: list[int] = []
+    real_open_files = agentspace.api.sessions.open_files
+
+    async def open_files(*args: Any, **kwargs: Any) -> SessionFiles | Away:
+        """The chat's workspace, after noting how many connections the request holds."""
+        held.append(one_connection_per_task.holding())
+        return await real_open_files(*args, **kwargs)
+
+    monkeypatch.setattr(agentspace.api.sessions, "open_files", open_files)
+    session_id = new_chat(client)
+    (workspace(tmp_path, session_id) / "a.md").write_text("hello")
+
+    assert post(client, session_id, [{"kind": "file", "path": "a.md"}]).status_code == 200
+    assert held == [0]
 
 
 def test_a_long_file_is_cut_at_the_cap_and_the_cut_is_noted(tmp_path: Path, skills: Path) -> None:

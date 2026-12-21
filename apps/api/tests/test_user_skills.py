@@ -148,10 +148,15 @@ async def test_a_save_waits_for_one_in_flight_so_both_cant_pass_the_limit(
             await first.exec(select(UserRow).where(UserRow.id == "alice").with_for_update())
             first.add(SkillRow(user_id="alice", name="first", description="d", body="b"))
             await first.flush()
-            alice = await second.get(UserRow, "alice")
-            assert alice is not None
-            body = skills_api.SkillCreate(name="second", description="d", body="b")
-            racing = asyncio.create_task(skills_api.create_skill(body, second, alice, app.state.settings))
+
+            async def second_save() -> object:
+                """The second request, in a task of its own as on a server, with its own connection."""
+                alice = await second.get(UserRow, "alice")
+                assert alice is not None
+                body = skills_api.SkillCreate(name="second", description="d", body="b")
+                return await skills_api.create_skill(body, second, alice, app.state.settings)
+
+            racing = asyncio.create_task(second_save())
             await asyncio.sleep(0.3)
             assert not racing.done(), "the second save should wait for the first one's lock"
             await first.commit()

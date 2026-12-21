@@ -11,6 +11,7 @@ from agentspace.ai.key_check import KeyVerdict, check_daytona_key, check_openrou
 from agentspace.ai.providers import PROVIDER_LABELS, PROVIDERS
 from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep
 from agentspace.config import Settings
+from agentspace.session.db import release
 from agentspace.session.keys import list_keys, save_key
 from agentspace.session.models import ProviderKeyRow
 from agentspace.tools.web_search import TAVILY, TAVILY_LABEL
@@ -117,6 +118,8 @@ async def save_provider_key(
     """Check the key with the provider, then add or replace it. A key the provider refuses is not saved."""
     require_known(provider, settings)
     api_key = body.api_key.strip()
+    # The check calls the provider, seconds at worst: no connection is held meanwhile (ADR-074).
+    await release(db)
     verdict = await check(provider, api_key)
     if verdict == "invalid":
         label = KEY_LABELS.get(provider, provider)

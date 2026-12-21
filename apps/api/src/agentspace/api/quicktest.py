@@ -13,6 +13,7 @@ from sqlmodel import col, select
 
 from agentspace.api.deps import DBDep, SettingsDep, UserDep
 from agentspace.run_log import entries
+from agentspace.session.db import release
 from agentspace.session.models import TodoRow
 
 router = APIRouter(prefix="/quicktest", tags=["quicktest"])
@@ -188,8 +189,10 @@ async def create_number_stream(
     return NumberStreamCreated(id=stream_id)
 
 
-async def existing_stream(stream_id: str, redis: RedisDep, settings: SettingsDep, user: UserDep) -> str:
+async def existing_stream(stream_id: str, redis: RedisDep, settings: SettingsDep, user: UserDep, db: DBDep) -> str:
     """The key of the caller's Stream, or a 404 when it doesn't exist (expired, unknown, or another user's)."""
+    # The stream that follows can last minutes and needs no database: the user check's connection goes back now.
+    await release(db)
     key = stream_key(settings.redis_prefix, user.id, stream_id)
     if not await redis.exists(key):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such stream: it may have expired. Start a new one.")

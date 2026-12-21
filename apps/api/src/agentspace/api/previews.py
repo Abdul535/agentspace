@@ -8,8 +8,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from pydantic import BaseModel
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import SandboxesDep, SessionRowDep, SettingsDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, refusal
+from agentspace.config import Settings
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import (
     Asleep,
@@ -19,6 +21,9 @@ from agentspace.preview.previews import (
     SessionPreviews,
     open_previews,
 )
+from agentspace.session.db import release
+from agentspace.session.models import SessionRow
+from agentspace.workspace.sandboxes import Sandboxes
 
 router = APIRouter(prefix="/sessions", tags=["previews"])
 
@@ -76,9 +81,17 @@ PartsDep = Annotated[tuple[PortWatch, PreviewSigner], Depends(get_preview_parts)
 
 
 async def opened(
-    session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, parts: PartsDep
+    session: SessionRow,
+    settings: Settings,
+    sandboxes: Sandboxes | None,
+    parts: tuple[PortWatch, PreviewSigner],
+    db: AsyncSession,
 ) -> SessionPreviews | Asleep:
-    """The session's previews, or `Asleep`; a vendor failure is a 502."""
+    """The session's previews, or `Asleep`; a vendor failure is a 502.
+
+    Gives the request's DB connection back first: what follows waits on the vendor (ADR-074).
+    """
+    await release(db)
     watch, signer = parts
     try:
         return await open_previews(session, settings=settings, sandboxes=sandboxes, watch=watch, signer=signer)
@@ -88,10 +101,10 @@ async def opened(
 
 @router.get("/{session_id}/previews", responses=ERRORS)
 async def list_previews(
-    session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, parts: PartsDep
+    session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, parts: PartsDep, db: DBDep
 ) -> PreviewList | PreviewsAsleep:
     """The apps listening in the session's workspace, by port; or `asleep`. Never wakes the sandbox."""
-    previews = await opened(session, settings, sandboxes, parts)
+    previews = await opened(session, settings, sandboxes, parts, db)
     if isinstance(previews, Asleep):
         return PreviewsAsleep(message=previews.message)
     try:
@@ -114,9 +127,10 @@ async def preview_link(
     settings: SettingsDep,
     sandboxes: SandboxesDep,
     parts: PartsDep,
+    db: DBDep,
 ) -> PreviewLinkOut:
     """A link to the app on `port`, only while an app in the workspace listens there; it works for hours."""
-    previews = await opened(session, settings, sandboxes, parts)
+    previews = await opened(session, settings, sandboxes, parts, db)
     if isinstance(previews, Asleep):
         raise HTTPException(status.HTTP_409_CONFLICT, refusal("asleep", previews.message))
     try:

@@ -46,7 +46,7 @@ from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.skills.shelf import load_shelf
 from agentspace.tools import TOOL_SETS, ToolSetName
-from agentspace.workspace.browse import open_files
+from agentspace.workspace.browse import Away, SessionFiles, open_files
 from agentspace.workspace.sandboxes import Sandboxes, sandbox_skill, skills_folder
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])  # TS: a sub-router, like `new Hono().basePath("/sessions")`
@@ -381,26 +381,29 @@ async def with_mentions(
         return prompt
     # Read now, as the run will: an agent deleted since the chat loaded refuses here, not halfway through a run.
     agent = await store.db.get(AgentRow, session.agent_id) if session.agent_id else None
+    # Files are read from the sandbox, up to 30 s a call, in any order with the reads below: each read gives the
+    # request's connection back when done, so no vendor call waits while holding one (ADR-074).
+
+    async def files() -> SessionFiles | Away:
+        """The chat's workspace for reading, with no connection held."""
+        await release(store.db)
+        return await open_files(session, settings=settings, sandboxes=sandboxes)
 
     async def find_agent(agent_id: str) -> AgentRow | None:
         """The caller's agent, or None for a missing one or someone else's (the same answer for both)."""
         row = await store.db.get(AgentRow, agent_id)
+        await release(store.db)
         return row if row is not None and row.user_id == store.user_id else None
 
     async def load_skills() -> list[Skill]:
         """The caller's skills where the run's tools reach them: in a sandbox, their copies (ADR-035, ADR-069)."""
         skills = (await load_shelf(store.db, settings, store.user_id)).skills
+        await release(store.db)
         if settings.workspace_backend == "local" or sandboxes is None:
             return skills
         return [sandbox_skill(skill, skills_folder(sandboxes.home)) for skill in skills]
 
-    scope = MentionScope(
-        session=session,
-        agent=agent,
-        open_files=lambda: open_files(session, settings=settings, sandboxes=sandboxes),
-        load_skills=load_skills,
-        find_agent=find_agent,
-    )
+    scope = MentionScope(session=session, agent=agent, open_files=files, load_skills=load_skills, find_agent=find_agent)
     try:
         blocks = await resolve_mentions(mentions, scope)
     except MentionError as exc:
@@ -577,12 +580,17 @@ async def follow_up_run(body: PromptCreate, session: SessionRowDep, store: Store
     status_code=status.HTTP_204_NO_CONTENT,
     responses={202: {"description": "The stop is on its way; the run's stream ends when it lands."}},
 )
-async def abort_run(session: SessionRowDep, runs: RunsDep, tasks: TasksDep, response: Response) -> None:
+async def abort_run(
+    session: SessionRowDep, store: StoreDep, runs: RunsDep, tasks: TasksDep, response: Response
+) -> None:
     """Stop the session's run and its background tasks (ADR-055); finished messages are kept.
 
     409 if nothing is running. 204 once it has stopped; 202 if the server driving it hasn't confirmed within a
     few seconds (ADR-029).
     """
+    # Both stops wait for what they stop to end, seconds on another server: nothing may hold a connection meanwhile,
+    # and each takes its own only for its short checks (ADR-074).
+    await release(store.db)
     # The run first, so it can't start another task while the tasks stop.
     stopped = await runs.abort(session.id)
     stopped_tasks = await tasks.stop_session(session.id)
@@ -599,7 +607,9 @@ async def abort_run(session: SessionRowDep, runs: RunsDep, tasks: TasksDep, resp
     status_code=status.HTTP_202_ACCEPTED,
     responses={409: {"description": "That tool call isn't waiting for an answer (answered, timed out, or ended)."}},
 )
-async def answer_approval(tool_call_id: str, body: Answer, session: SessionRowDep, runs: RunsDep) -> None:
+async def answer_approval(
+    tool_call_id: str, body: Answer, session: SessionRowDep, store: StoreDep, runs: RunsDep
+) -> None:
     """Allow or deny the tool call the run waits on (ADR-039); the run's stream shows the answer that counted."""
-    if not await runs.answer(session.id, tool_call_id, body):
+    if not await runs.answer(store.db, session.id, tool_call_id, body):
         raise HTTPException(status.HTTP_409_CONFLICT, "This tool call is no longer waiting for an answer.")

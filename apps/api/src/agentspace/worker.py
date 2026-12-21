@@ -119,12 +119,15 @@ def recipe_builder(services: Services) -> BuildLoop:
                         return
                 if session.agent_deleted:
                     # The API refuses these too; this covers an agent deleted after the run was queued (ADR-059 §2).
+                    # Given back first, here and below: saving the failure takes the run's own connection (ADR-074).
+                    await release(db)
                     await fail_visibly(emit, session, agent_deleted(session))
                     return
                 try:
                     provider = (await services.providers(db, session.user_id))(session.provider)
                 except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
                     # The API checked the key when it queued the run; it changed since. Say so in the chat.
+                    await release(db)
                     await fail_visibly(emit, session, refusal(session.provider, exc))
                     return
                 compact = run.kind == "compact"
@@ -138,6 +141,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                     row = await db.get(AgentRow, session.agent_id)
                     if row is None or row.user_id != session.user_id:
                         # Deleted between reading the session and here: the same refusal as above.
+                        await release(db)
                         await fail_visibly(emit, session, agent_deleted(session))
                         return
                     agent = AgentPolicy.of(row, servers)

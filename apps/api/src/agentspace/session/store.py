@@ -18,7 +18,8 @@ message_adapter: TypeAdapter[AgentMessage] = TypeAdapter(AgentMessage)
 
 
 class SessionStore:
-    """Reads and writes one user's sessions and their transcripts. Every write commits.
+    """Reads and writes one user's sessions and their transcripts. Every write commits, except an `append` the
+    caller keeps in its own transaction (`commit=False`).
 
     Scoped to the user it was made for (ADR-025): it only finds, lists and creates
     that user's sessions, so a route can't forget the owner check.
@@ -163,8 +164,12 @@ class SessionStore:
         # TS: rows.map((row) => AgentMessage.parse(row.data))
         return [message_adapter.validate_python(row.data) for row in result.all()]
 
-    async def append(self, session: SessionRow, message: AgentMessage) -> MessageRow:
-        """Save a message after the session's last one and bump the session's `updated_at`."""
+    async def append(self, session: SessionRow, message: AgentMessage, *, commit: bool = True) -> MessageRow:
+        """Save a message after the session's last one and bump the session's `updated_at`.
+
+        With `commit=False` it is only flushed: the caller's transaction commits it with the rest of its work, or
+        rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
+        """
         last = (
             await self.db.exec(
                 select(MessageRow)
@@ -183,7 +188,11 @@ class SessionStore:
         session.updated_at = utcnow()
         self.db.add(row)
         self.db.add(session)
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
+        else:
+            # Sent but not committed, so the next `append` in the same transaction finds this one as the last.
+            await self.db.flush()
         return row
 
     async def branch(self, source: SessionRow, keep: int, *, files_tree: str | None) -> SessionRow:
@@ -247,9 +256,12 @@ class SessionStore:
         )
         return list(result.all())
 
-    async def delete(self, session: SessionRow) -> None:
-        """Delete the session and its transcript; only for a branch whose making failed halfway (ADR-054)."""
+    async def delete(self, session_id: str) -> None:
+        """Delete the session and its transcript; only for a branch whose making failed halfway (ADR-054).
+
+        By id: a refused queueing rolled this store's transaction back, which leaves its loaded rows unreadable.
+        """
         await self.db.exec(
-            delete(SessionRow).where(col(SessionRow.id) == session.id, col(SessionRow.user_id) == self.user_id)
+            delete(SessionRow).where(col(SessionRow.id) == session_id, col(SessionRow.user_id) == self.user_id)
         )
         await self.db.commit()

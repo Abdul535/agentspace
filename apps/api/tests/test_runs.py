@@ -9,7 +9,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import fastapi.routing
 import pg
@@ -19,9 +19,18 @@ from anyio.from_thread import BlockingPortal
 from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import create_async_engine
 
 import agentspace.run_log
-from agentspace.agent.events import AgentEndEvent, MessageEndEvent, MessageStartEvent, RunQueuedEvent, TurnStartEvent
+import agentspace.runs
+from agentspace.agent.events import (
+    AgentEndEvent,
+    AgentEvent,
+    MessageEndEvent,
+    MessageStartEvent,
+    RunQueuedEvent,
+    TurnStartEvent,
+)
 from agentspace.agent.loop import Emit
 from agentspace.agent.messages import AgentMessage
 from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage
@@ -30,7 +39,8 @@ from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.run_log import ENTRY_ID, Entry, RunLog
 from agentspace.runs import ActiveRun, MessageQueue, RunManager
-from agentspace.session.models import SessionRow
+from agentspace.session.db import session_factory
+from agentspace.session.models import LOCAL_USER_ID, SessionRow
 from agentspace.session.store import SessionStore
 
 
@@ -392,6 +402,78 @@ def test_a_streaming_run_holds_no_database_connection_while_the_model_works(
     portal(client).call(provider.gate.set)
     post["thread"].join(5)
     watch["thread"].join(5)
+
+
+def test_a_request_holding_the_only_connection_can_queue_steer_and_stop_a_run(
+    bare: TestClient, database_url: str, redis_prefix: str
+) -> None:
+    # Requests that each hold a connection and wait for a second one take the whole pool and all fail after its
+    # timeout (scaling to-do #1), so the run work of a request runs on the request's own connection (ADR-074).
+    session_id = bare.post("/sessions", json={}).json()["id"]
+    redis_client = runs_of(bare).log.redis
+
+    async def scenario() -> str | None:
+        """Queue, steer and stop on a pool of exactly one connection, which the request holds."""
+        engine = create_async_engine(database_url, pool_size=1, max_overflow=0, pool_timeout=1)
+        runs = RunManager(session_factory(engine), redis_client, prefix=redis_prefix)
+        try:
+            async with runs.db_factory() as db:
+                store = SessionStore(db, LOCAL_USER_ID)
+                session = await store.get(session_id)
+                assert session is not None
+                await runs.enqueue(session, store, "continue", prompt=UserMessage(content="hi"))
+                # No worker took it, so the message joins the queued run's transcript.
+                assert await runs.send(session, store, "steer", "shorter please")
+            return await runs.abort(session_id)
+        finally:
+            await engine.dispose()
+
+    assert portal(bare).call(scenario) == "stopped"
+    saved = bare.get(f"/sessions/{session_id}").json()["messages"]
+    assert [m["content"] for m in saved] == ["hi", "shorter please"]
+    assert run_statuses(session_id) == ["aborted"]
+
+
+def test_a_queueing_that_fails_partway_saves_neither_the_prompt_nor_the_run(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One transaction (ADR-037 §3): a prompt saved without its run would wait in the chat for a reply that never
+    # comes, and sending it again would show it twice.
+    session_id = bare.post("/sessions", json={}).json()["id"]
+    real_append = RunLog.append
+
+    async def append(log: RunLog, session_id: str, run_id: str, event: AgentEvent, **fields: Any) -> str:
+        """Redis fails on the queueing's last write."""
+        if isinstance(event, RunQueuedEvent):
+            raise RuntimeError("Redis went away")
+        return await real_append(log, session_id, run_id, event, **fields)
+
+    monkeypatch.setattr(RunLog, "append", append)
+    with pytest.raises(RuntimeError, match="Redis went away"):
+        bare.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
+
+    assert bare.get(f"/sessions/{session_id}").json()["messages"] == []
+    assert run_statuses(session_id) == []
+
+
+def test_a_stop_waiting_for_another_server_holds_no_database_connection(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A stop waits up to `ABORT_WAIT_SECONDS` for the run's server to confirm; a few stops each holding a connection
+    # that long would starve every other request (ADR-074).
+    monkeypatch.setattr(agentspace.runs, "ABORT_WAIT_SECONDS", 1.0)
+    session_id = bare.post("/sessions", json={}).json()["id"]
+    pg.mark_running(session_id)  # driven by a server that never confirms
+    control = redis.Redis.from_url(os.environ["AGENTSPACE_REDIS_URL"])
+    control_key = runs_of(bare).log.control_key("elsewhere")
+
+    stop = in_background(lambda: bare.post(f"/sessions/{session_id}/abort"))
+    # The stop request is on its way to that server: the route now waits for the run's stream to end.
+    wait_for(lambda: control.xlen(control_key) > 0)
+
+    assert cast(FastAPI, bare.app).state.db_factory.kw["bind"].pool.checkedout() == 0
+    stop["thread"].join(5)
+    assert stop["result"].status_code == 202  # still stopping: that server never answered
 
 
 def test_every_event_of_a_run_has_a_later_stream_id(client: TestClient, provider: GatedProvider) -> None:

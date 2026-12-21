@@ -21,7 +21,7 @@ them).
 ## Checklist
 
 - [x] 0. A repeatable load test, so every fix below can be measured
-- [ ] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
+- [x] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
 - [ ] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
 - [ ] 4. The sidebar downloads every chat, unpaged, every 2 seconds
@@ -116,6 +116,8 @@ asyncio.run(main(10))  # 10 failed (TimeoutError after 10 s)
 ```
 
 </details>
+
+**Fixed:** `enqueue`, `send` and `answer` run on the request's own DB session (the prompt and its run in one transaction), routes that wait (Stop, sandbox files/previews/terminal/mentions, tasks, MCP, Composio, key checks, export) give their connection back first, and an autouse pytest fixture fails any test in which one task holds two connections (ADR-074); `burst-send` 50 at once on one API server with the default pool: 50 of 50 answered, p95 335 ms (before: 0 of 50, all `http 500` after 10.1 s). Left out: the fixture can't see one connection held across a wait, so only the files, mentions and Stop routes have tests for that.
 
 ## 2. Open chat streams use up Redis (proven)
 

@@ -26,7 +26,6 @@ from agentspace.runs import RunManager, SessionBusyError, TooManyRunsError
 from agentspace.schedules.models import FireOutcome, ScheduleFireRow, ScheduleRow
 from agentspace.schedules.timing import Frequency, ScheduleError, next_fire
 from agentspace.services import ProviderSource, Services
-from agentspace.session.db import release
 from agentspace.session.models import RunRow, utcnow
 from agentspace.session.store import SessionStore
 
@@ -188,7 +187,7 @@ class Scheduler:
                 (await self.providers(db, claim.user_id))(session.provider)
             except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
                 return Result("failed", key_problem(session.provider, exc))
-            await release(db)
+            # On this same session, so a fire holds one connection, never two (ADR-074).
             try:
                 queued = await self.runs.enqueue(session, store, "continue", prompt=UserMessage(content=claim.prompt))
             except SessionBusyError:

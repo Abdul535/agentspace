@@ -52,6 +52,9 @@ entrypoint = "agentspace.main:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "allow_two_connections(reason): the test holds two pooled DB connections in one task on purpose (tests/conftest.py)",
+]
 
 [tool.ruff]
 line-length = 120

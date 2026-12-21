@@ -138,6 +138,19 @@ def test_branching_is_refused_while_a_run_is_going(client: TestClient, fake: Fak
     branch(client, source_id, 2)
 
 
+def test_a_branch_refused_at_the_run_cap_leaves_no_chat_behind(fake: FakeProvider, tmp_path: Path) -> None:
+    with app_client(tmp_path, fake, max_runs_per_user=1) as client:
+        source_id = three_turns(client, fake)
+        pg.mark_running(new_session(client))  # another chat takes the user's only run
+        before = {s["id"] for s in client.get("/sessions").json()}
+
+        refused = client.post(f"/sessions/{source_id}/branches", json={"keep": 2, "prompt": {"content": "q2, edited"}})
+
+        assert refused.status_code == 429 and refused.json()["detail"]["code"] == "too_many_runs"
+        # The refused queueing rolled back the request's transaction, yet the half-made branch was found and deleted.
+        assert {s["id"] for s in client.get("/sessions").json()} == before
+
+
 def test_files_are_left_alone_when_nothing_had_written(client: TestClient, fake: FakeProvider, tmp_path: Path) -> None:
     source_id = new_session(client)
     turn(client, fake, source_id, write("a.txt", "a"))

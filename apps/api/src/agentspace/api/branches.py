@@ -66,10 +66,12 @@ async def create_branch(
         await store.append(branch, NoticeMessage(text=f"This branch starts with no files. {files.reason}"))
     if files.tree is None and prompt is None:
         return public(branch, running=False)
+    # Kept aside: a refused queueing rolls the request's session back, and `branch` can't be read after that.
+    branch_id = branch.id
     try:
         await queue_run(runs, branch, store, "branch", prompt=prompt)
     except HTTPException:
         # At the run cap (or any refusal): no half-made branch is left behind.
-        await store.delete(branch)
+        await store.delete(branch_id)
         raise
     return public(branch, running=True)

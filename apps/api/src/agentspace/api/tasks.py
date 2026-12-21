@@ -6,7 +6,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel
 
-from agentspace.api.deps import SessionRowDep, TasksDep
+from agentspace.api.deps import DBDep, SessionRowDep, TasksDep
+from agentspace.session.db import release
 from agentspace.tasks.models import TaskKind, TaskRow, TaskStatus
 from agentspace.tasks.store import result_message
 
@@ -57,8 +58,10 @@ def public(row: TaskRow) -> TaskPublic:
 
 
 @router.get("/{session_id}/tasks")
-async def list_tasks(session: SessionRowDep, tasks: TasksDep) -> list[TaskPublic]:
+async def list_tasks(session: SessionRowDep, tasks: TasksDep, db: DBDep) -> list[TaskPublic]:
     """The session's most recent background tasks, newest first; poll it while one runs."""
+    # The task manager reads on a connection of its own: one per request, never two (ADR-074).
+    await release(db)
     return [public(row) for row in await tasks.list(session.id)]
 
 
@@ -69,11 +72,13 @@ async def list_tasks(session: SessionRowDep, tasks: TasksDep) -> list[TaskPublic
         409: {"description": "The task had already ended."},
     },
 )
-async def stop_task(task_id: str, session: SessionRowDep, tasks: TasksDep) -> TaskPublic:
+async def stop_task(task_id: str, session: SessionRowDep, tasks: TasksDep, db: DBDep) -> TaskPublic:
     """Stop one background task for the user, on whichever server runs it; its result goes in with the next run.
 
     Answers with the task as it is then: `stopped`, or still `running` if its server hasn't confirmed in time.
     """
+    # The stop waits for the task to end, seconds on another server, on short connections of its own.
+    await release(db)
     row = await tasks.get(session.id, task_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This chat has no such task.")

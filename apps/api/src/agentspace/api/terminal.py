@@ -22,9 +22,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError
 
-from agentspace.api.deps import SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal
 from agentspace.config import Settings
 from agentspace.services import Services
+from agentspace.session.db import release
 from agentspace.terminal.computer import Computer, ComputerError, find_computer
 from agentspace.terminal.hub import Attachment, Ended, Output, TerminalHub, TerminalLimitError, at_cap
 from agentspace.terminal.store import TICKET_TTL_SECONDS, Ticket
@@ -131,11 +132,14 @@ async def terminal_ticket(
     user: UserDep,
     settings: SettingsDep,
     sandboxes: SandboxesDep,
+    db: DBDep,
 ) -> TerminalTicket | TerminalAway:
     """A one-use ticket to open (or resume) a terminal in the chat's workspace, or why one can't open now.
 
     Never wakes or creates a sandbox unless `start` is set.
     """
+    # Everything below is Redis or the vendor (minutes, to wake a sandbox): no connection is held meanwhile.
+    await release(db)
     size = clamp_size(body.cols, body.rows)
     if body.resume is not None:
         # The shell already runs on some server; the socket finds it (or says it ended). No vendor call here.

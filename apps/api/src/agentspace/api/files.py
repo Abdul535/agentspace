@@ -2,6 +2,7 @@
 
 Every route is the session owner's only (another user's session is a 404) and none starts a sleeping sandbox
 except `wake`. File bytes are served like outputs (ADR-056 §5): typed from their bytes, sandboxed, downloaded.
+Every route gives its DB connection back before it calls the vendor (ADR-074).
 """
 
 from typing import Annotated, Literal
@@ -9,11 +10,16 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import SandboxesDep, SessionRowDep, SettingsDep, StoreDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, StoreDep, refusal
 from agentspace.api.outputs import SANDBOX_CSP, disposition
+from agentspace.config import Settings
+from agentspace.session.db import release
+from agentspace.session.models import SessionRow
 from agentspace.undo.models import TurnSnapshotRow
 from agentspace.workspace.browse import Away, FilesError, FilesErrorKind, SessionFiles, open_files, wake
+from agentspace.workspace.sandboxes import Sandboxes
 
 router = APIRouter(prefix="/sessions", tags=["files"])
 
@@ -96,8 +102,14 @@ def http_error(exc: FilesError) -> HTTPException:
     return HTTPException(STATUS_OF[exc.kind], str(exc))
 
 
-async def opened(session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep) -> SessionFiles | Away:
-    """The session's workspace for reading, or why not; a vendor failure is a 502."""
+async def opened(
+    session: SessionRow, settings: Settings, sandboxes: Sandboxes | None, db: AsyncSession
+) -> SessionFiles | Away:
+    """The session's workspace for reading, or why not; a vendor failure is a 502.
+
+    Gives the request's DB connection back first: what follows waits on the vendor, up to 30 s a call.
+    """
+    await release(db)
     try:
         return await open_files(session, settings=settings, sandboxes=sandboxes)
     except FilesError as exc:
@@ -109,10 +121,11 @@ async def list_folder(
     session: SessionRowDep,
     settings: SettingsDep,
     sandboxes: SandboxesDep,
+    db: DBDep,
     path: Annotated[str, Query(max_length=4096)] = ".",
 ) -> FolderListing | WorkspaceAway:
     """One folder of the session's workspace, folders first; or `asleep` / `empty`. Never wakes the sandbox."""
-    files = await opened(session, settings, sandboxes)
+    files = await opened(session, settings, sandboxes, db)
     if isinstance(files, Away):
         return WorkspaceAway(status=files.status, message=files.message)
     try:
@@ -142,10 +155,11 @@ async def search_files(
     session: SessionRowDep,
     settings: SettingsDep,
     sandboxes: SandboxesDep,
+    db: DBDep,
     q: Annotated[str, Query(max_length=200)] = "",
 ) -> FileMatches | WorkspaceAway:
     """Files whose path contains `q` (any case), names first; or `asleep` / `empty`. Never wakes the sandbox."""
-    files = await opened(session, settings, sandboxes)
+    files = await opened(session, settings, sandboxes, db)
     if isinstance(files, Away):
         return WorkspaceAway(status=files.status, message=files.message)
     try:
@@ -172,11 +186,12 @@ async def read_file(
     session: SessionRowDep,
     settings: SettingsDep,
     sandboxes: SandboxesDep,
+    db: DBDep,
     path: Annotated[str, Query(min_length=1, max_length=4096)],
     download: bool = False,
 ) -> Response:
     """A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered."""
-    files = await opened(session, settings, sandboxes)
+    files = await opened(session, settings, sandboxes, db)
     if isinstance(files, Away):
         raise HTTPException(status.HTTP_409_CONFLICT, refusal(files.status, files.message))
     try:
@@ -221,7 +236,7 @@ async def turn_diff(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, row.reason or "This turn's files weren't saved.")
     if row.after_tree is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "This turn is still going; its changes show when it ends.")
-    files = await opened(session, settings, sandboxes)
+    files = await opened(session, settings, sandboxes, store.db)
     if isinstance(files, Away):
         return WorkspaceAway(status=files.status, message=files.message)
     try:
@@ -234,8 +249,12 @@ async def turn_diff(
 
 
 @router.post("/{session_id}/workspace/wake", responses=ERRORS)
-async def wake_workspace(session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep) -> WakeResult:
+async def wake_workspace(
+    session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, db: DBDep
+) -> WakeResult:
     """Start the session's sleeping sandbox so the panel can read it; a no-op when it runs or there is none."""
+    # Waking can take minutes: no connection is held meanwhile.
+    await release(db)
     try:
         return WakeResult(status=await wake(session, settings=settings, sandboxes=sandboxes))
     except FilesError as exc:

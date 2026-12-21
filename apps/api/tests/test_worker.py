@@ -17,9 +17,12 @@ from typing import Any, cast
 import asyncpg
 import pg
 import pytest
+import redis
 from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import func, update
+from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
 
@@ -30,8 +33,10 @@ from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
 from agentspace.main import create_app
+from agentspace.run_log import RunLog
 from agentspace.runs import QueueStats, RunManager, RunSnapshot
 from agentspace.services import ProviderLookup
+from agentspace.session.models import RunRow, SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.worker import metric_record
 
@@ -267,6 +272,60 @@ def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
     assert users[:2] == ["hi", "in French"]
     detail = api.get(f"/sessions/{session_id}").json()
     assert [m["role"] for m in detail["messages"]] == ["user", "user", "assistant"]
+
+
+def test_a_message_for_a_queued_run_that_fails_to_stream_is_not_saved(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    async def append(*args: Any, **kwargs: Any) -> str:
+        """Redis fails on the message's first entry."""
+        raise RuntimeError("Redis went away")
+
+    # TS: like a scoped mock: only what is patched inside the `with` is put back when it ends.
+    with monkeypatch.context() as patched:
+        patched.setattr(RunLog, "append", append)
+        with pytest.raises(RuntimeError, match="Redis went away"):
+            api.post(f"/sessions/{session_id}/steer", json={"content": "in French"})
+
+    # Saved only with its entries, in one transaction: the user sends it again, and it shows once.
+    assert [m["content"] for m in api.get(f"/sessions/{session_id}").json()["messages"]] == ["hi"]
+    assert api.post(f"/sessions/{session_id}/abort").status_code == 204
+    post["thread"].join(5)
+
+
+def test_a_message_for_a_run_taken_as_it_was_sent_goes_to_the_worker_that_took_it(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Reads give up quickly, so the prompt's stream soon finds the run ended at the end of the test.
+    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+    runs = runs_of(api)
+    real_add_to_queued = runs.add_to_queued
+
+    async def add_to_queued(run_id: str, session: SessionRow, store: SessionStore, content: str) -> bool:
+        """Another server's worker takes the run after the API saw it queued, before it locks the row."""
+        taken = {"status": "running", "owner": "elsewhere", "started_at": func.now(), "heartbeat_at": func.now()}
+        await store.db.exec(update(RunRow).where(col(RunRow.id) == run_id).values(**taken))
+        await store.db.commit()
+        return await real_add_to_queued(run_id, session, store, content)
+
+    monkeypatch.setattr(runs, "add_to_queued", add_to_queued)
+    assert api.post(f"/sessions/{session_id}/steer", json={"content": "in French"}).status_code == 202
+
+    # The running path took it: the request waits in that worker's control Stream, nothing was saved here.
+    control = redis.Redis.from_url(os.environ["AGENTSPACE_REDIS_URL"], decode_responses=True)
+    entries = cast(list[tuple[str, dict[str, str]]], control.xrange(runs.log.control_key("elsewhere")))
+    [(_, request)] = entries
+    assert (request["kind"], request["content"]) == ("steer", "in French")
+    assert [m["content"] for m in api.get(f"/sessions/{session_id}").json()["messages"]] == ["hi"]
+    pg.db_rows("UPDATE runs SET status = 'done', ended_at = now() WHERE session_id = $1", session_id)
+    post["thread"].join(10)
 
 
 def test_a_full_worker_leaves_the_next_run_queued_and_a_closing_one_drains(

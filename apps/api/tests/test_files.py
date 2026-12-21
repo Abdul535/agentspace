@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from connection_watch import ConnectionWatch
 from fakes import use_fakes
 from fastapi.testclient import TestClient
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
@@ -22,7 +23,8 @@ from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.workspace.browse import natural_key
 from agentspace.workspace.local import LocalWorkspace
-from agentspace.workspace.sandboxes import sandbox_name
+from agentspace.workspace.sandbox import Box
+from agentspace.workspace.sandboxes import Found, sandbox_name
 from agentspace.workspace.snapshots import WorkspaceSnapshots
 
 ALICE = auth(make_token(sub="alice"))
@@ -304,6 +306,50 @@ def test_waking_a_chat_that_never_had_a_sandbox_creates_none(fake: FakeProvider,
         assert listing(client, session_id)["status"] == "empty"
         assert client.post(f"/sessions/{session_id}/workspace/wake").json() == {"status": "empty"}
         assert vendor.creates == 0 and vendor.starts == 0
+
+
+class WatchedSandboxes(FakeSandboxes):
+    """The fake vendor, noting how many DB connections the calling task holds each time it is asked something."""
+
+    def __init__(self, home: str, watch: ConnectionWatch) -> None:
+        """No sandboxes yet, and nothing noted."""
+        super().__init__(home)
+        self.watch = watch
+        self.held: list[int] = []
+
+    async def find(self, name: str) -> Found | None:
+        """The box called `name`, after noting the caller's connections."""
+        self.held.append(self.watch.holding())
+        return await super().find(name)
+
+    async def start(self, name: str) -> Box:
+        """Wake the box, after noting the caller's connections."""
+        self.held.append(self.watch.holding())
+        return await super().start(name)
+
+
+def test_every_files_route_waits_on_the_vendor_holding_no_database_connection(
+    fake: FakeProvider, tmp_path: Path, one_connection_per_task: ConnectionWatch
+) -> None:
+    # A vendor call takes up to 30 s, a wake minutes: a request holding its connection that long, times a few
+    # users, would leave none for anyone else (ADR-074).
+    vendor = WatchedSandboxes(str(tmp_path / "box"), one_connection_per_task)
+    with app_client(tmp_path, fake, workspace_backend="daytona") as client:
+        use_fakes(client, sandboxes=vendor)
+        session_id = new_session(client)
+        turn(client, fake, session_id, write("hello.txt", "hi"))
+        [snapshot] = snapshots(client, session_id)
+        vendor.held.clear()  # what the run asked; the routes' calls follow
+
+        client.get(f"/sessions/{session_id}/files")
+        client.get(f"/sessions/{session_id}/files/search", params={"q": "hello"})
+        client.get(f"/sessions/{session_id}/files/content", params={"path": "hello.txt"})
+        client.get(f"/sessions/{session_id}/snapshots/{snapshot['id']}/diff", params={"path": "hello.txt"})
+        vendor.running[sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id)] = False
+        client.post(f"/sessions/{session_id}/workspace/wake")
+
+    assert vendor.starts == 1 and len(vendor.held) >= 6  # each route asked, and the wake woke it
+    assert vendor.held == [0] * len(vendor.held)
 
 
 def test_a_sandbox_that_fails_to_wake_says_why(fake: FakeProvider, tmp_path: Path) -> None:
