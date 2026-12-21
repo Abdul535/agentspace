@@ -18,7 +18,7 @@ import {
   useDeleteSchedule,
   useScheduleFires,
   useSchedules,
-  useSessions,
+  useSessionList,
   useSetScheduleStatus,
 } from "@/lib/api/queries";
 import { describeFrequency, type FireResult, fireResult, formatWhen } from "@/lib/schedules";
@@ -27,18 +27,18 @@ import { cn } from "@/lib/utils";
 // The schedules page (ADR-046): each schedule with its next run and last result, pause/resume, delete and history.
 export function Schedules() {
   const schedules = useSchedules();
-  const sessions = useSessions();
+  // The sidebar's list, already loaded: its first chat, the most recent, is the form's first pick.
+  const chats = useSessionList("");
   const create = useCreateSchedule();
   const [adding, setAdding] = useState(false);
 
-  const usable = sessions.data ?? [];
   // No chat to run a schedule on yet: the empty state offers to start one.
-  const needsChat = sessions.isSuccess && usable.length === 0;
+  const needsChat = chats.isSuccess && chats.data.length === 0;
   // Why "New schedule" can't be pressed yet; undefined when it can.
-  const addBlocked = sessions.isPending
+  const addBlocked = chats.isPending
     ? "Loading your chats…"
-    : sessions.isError
-      ? `Couldn't load your chats, so there's none to pick: ${sessions.error.message}`
+    : chats.isError && !chats.data
+      ? `Couldn't load your chats, so there's none to pick: ${chats.error.message}`
       : needsChat
         ? "Start a chat first: a schedule sends its prompt to one."
         : undefined;
@@ -102,7 +102,7 @@ export function Schedules() {
       <ScheduleForm
         open={adding}
         onOpenChange={setAdding}
-        sessions={usable}
+        defaultChat={chats.data?.[0]}
         pending={create.isPending}
         error={create.error?.message}
         onCreate={onCreate}

@@ -249,7 +249,7 @@ def test_a_child_that_needs_approval_asks_in_its_own_session_and_flags_the_paren
         (child_id,) = children(session_id)
         wait_for(lambda: client.get(f"/sessions/{child_id}").json()["awaiting_approval"])
         # The sidebar shows the parent waiting for the user, since the child itself isn't listed.
-        assert client.get("/sessions").json()[0]["awaiting_approval"] is True
+        assert client.get("/sessions/status").json()["awaiting_approval"] == [session_id]
 
         assert client.post(f"/sessions/{child_id}/approvals/b1", json={"decision": "once"}).status_code == 202
         post["thread"].join(10)
@@ -258,7 +258,7 @@ def test_a_child_that_needs_approval_asks_in_its_own_session_and_flags_the_paren
         # The card carried the question, so it can be answered there too.
         asked = [e for e in events if e["type"] == "tool_execution_update" and e["partial"]["details"].get("approval")]
         assert asked and asked[0]["partial"]["details"]["approval"]["tool_call_id"] == "b1"
-        assert client.get("/sessions").json()[0]["awaiting_approval"] is False
+        assert client.get("/sessions/status").json()["awaiting_approval"] == []
 
 
 def test_a_child_session_cannot_be_prompted_directly(tmp_path: Path) -> None:

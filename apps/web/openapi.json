@@ -32,35 +32,6 @@
       }
     },
     "/sessions": {
-      "get": {
-        "tags": [
-          "sessions"
-        ],
-        "summary": "List Sessions",
-        "description": "All sessions, most recently active first.",
-        "operationId": "list_sessions_sessions_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SessionPublic"
-                  },
-                  "type": "array",
-                  "title": "Response List Sessions Sessions Get"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      },
       "post": {
         "tags": [
           "sessions"
@@ -68,15 +39,20 @@
         "summary": "Create Session",
         "description": "Create a session; the provider must be registered.",
         "operationId": "create_session_sessions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SessionCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -95,6 +71,109 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "List Sessions",
+        "description": "A page of the caller's chats, the most recently active first; archived and subagents' chats are left out.\n\n`cursor`: the last chat's `cursor` from the page before. A page shorter than `limit` is the last one. `search`\nkeeps the chats whose title holds it, in any case. Which chats run comes from `GET /sessions/status` (ADR-076).",
+        "operationId": "list_sessions_sessions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Search"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionListItem"
+                  },
+                  "title": "Response List Sessions Sessions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/status": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Session Status",
+        "description": "Which of the caller's chats run or wait for an answer, and the list's version: what the web app polls, every\nfew seconds while something runs and slowly otherwise, instead of the list (ADR-076).\n\nOne small indexed query and no user row read, whatever the number of chats.",
+        "operationId": "session_status_sessions_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
                 }
               }
             }
@@ -8401,6 +8480,54 @@
         "title": "SessionDetail",
         "description": "A session with its full transcript."
       },
+      "SessionListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "branched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched At"
+          },
+          "cursor": {
+            "type": "string",
+            "title": "Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "updated_at",
+          "cursor"
+        ],
+        "title": "SessionListItem",
+        "description": "A chat as the list shows it (ADR-076): enough to draw its row, none of its transcript, prompt or tools."
+      },
       "SessionPublic": {
         "properties": {
           "id": {
@@ -8547,6 +8674,36 @@
         ],
         "title": "SessionPublic",
         "description": "A session as the API returns it."
+      },
+      "SessionStatus": {
+        "properties": {
+          "running": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Running"
+          },
+          "awaiting_approval": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Awaiting Approval"
+          },
+          "list_version": {
+            "type": "string",
+            "title": "List Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "running",
+          "awaiting_approval",
+          "list_version"
+        ],
+        "title": "SessionStatus",
+        "description": "What changes while runs go on, for a list's viewer to poll instead of the list (ADR-076)."
       },
       "SessionUpdate": {
         "properties": {

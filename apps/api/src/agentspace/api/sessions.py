@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from asyncer import asyncify
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 
@@ -29,6 +29,7 @@ from agentspace.ai.messages import (
 from agentspace.ai.providers import PROVIDERS
 from agentspace.api.agents import owned as owned_agent
 from agentspace.api.deps import (
+    DBDep,
     RunnableSessionDep,
     RunsDep,
     SandboxesDep,
@@ -36,6 +37,7 @@ from agentspace.api.deps import (
     SettingsDep,
     StoreDep,
     TasksDep,
+    UserIdDep,
     queue_run,
 )
 from agentspace.config import Settings
@@ -43,7 +45,7 @@ from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErro
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
-from agentspace.session.store import SessionStore
+from agentspace.session.store import BadCursorError, SessionStore
 from agentspace.skills.shelf import load_shelf
 from agentspace.stream_hub import FeedCut
 from agentspace.tools import TOOL_SETS, ToolSetName
@@ -102,6 +104,31 @@ class SessionPublic(BaseModel):
     """That agent's name, for the header; None for the default agent."""
     agent_deleted: bool = False
     """Its agent was deleted: the chat can be read but not run."""
+
+
+class SessionListItem(BaseModel):
+    """A chat as the list shows it (ADR-076): enough to draw its row, none of its transcript, prompt or tools."""
+
+    id: str
+    title: str | None
+    updated_at: datetime
+    """Its latest activity; the list is ordered by it, the most recent first."""
+    branched_at: int | None = None
+    """Not None for a branch (ADR-054), which the list marks."""
+    cursor: str
+    """Opaque: send it as `cursor` to get the chats that come after this one."""
+
+
+class SessionStatus(BaseModel):
+    """What changes while runs go on, for a list's viewer to poll instead of the list (ADR-076)."""
+
+    running: list[str]
+    """The ids of the caller's chats with a run queued or going."""
+    awaiting_approval: list[str]
+    """Those of them whose run waits for the caller to allow or deny a tool call (ADR-039)."""
+    list_version: str
+    """Opaque. When it changes, the list's chats, names or order may have changed: fetch its first page again. A
+    running chat's own messages don't change it; its run starting and ending do."""
 
 
 class BranchPublic(BaseModel):
@@ -231,12 +258,42 @@ def agent_session_tools() -> list[str]:
     return list(GRANTABLE_TOOLS)
 
 
+PAGE_SIZE = 50
+"""Chats per page of the list when the caller doesn't say."""
+MAX_PAGE_SIZE = 100
+
+
 @router.get("")
-async def list_sessions(store: StoreDep, runs: RunsDep) -> list[SessionPublic]:
-    """All sessions, most recently active first."""
-    running = await runs.running_sessions(store.db, store.user_id)
-    # TS: (await store.listAll()).map((s) => public(s, running.has(s.id), running.get(s.id) ?? false))
-    return [public(s, s.id in running, running.get(s.id, False)) for s in await store.list_all()]
+async def list_sessions(
+    store: StoreDep,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+    search: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = PAGE_SIZE,
+) -> list[SessionListItem]:
+    """A page of the caller's chats, the most recently active first; archived and subagents' chats are left out.
+
+    `cursor`: the last chat's `cursor` from the page before. A page shorter than `limit` is the last one. `search`
+    keeps the chats whose title holds it, in any case. Which chats run comes from `GET /sessions/status` (ADR-076).
+    """
+    try:
+        chats = await store.list_page(cursor=cursor, limit=limit, search=search)
+    except BadCursorError as exc:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "That place in your chat list isn't valid: reload the list."
+        ) from exc
+    # TS: chats.map((chat) => SessionListItem.parse(chat)); from_attributes reads the dataclass and its `cursor`.
+    return [SessionListItem.model_validate(chat, from_attributes=True) for chat in chats]
+
+
+# Before `/{session_id}`: routes match in the order they're declared.
+@router.get("/status")
+async def session_status(db: DBDep, user_id: UserIdDep) -> SessionStatus:
+    """Which of the caller's chats run or wait for an answer, and the list's version: what the web app polls, every
+    few seconds while something runs and slowly otherwise, instead of the list (ADR-076).
+
+    One small indexed query and no user row read, whatever the number of chats.
+    """
+    return SessionStatus.model_validate(await SessionStore(db, user_id).list_status(), from_attributes=True)
 
 
 @router.get("/{session_id}")

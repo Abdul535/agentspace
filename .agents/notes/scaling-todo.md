@@ -24,7 +24,7 @@ them).
 - [x] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
 - [x] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
-- [ ] 4. The sidebar downloads every chat, unpaged, every 2 seconds
+- [x] 4. The sidebar downloads every chat, unpaged, every 2 seconds
 - [ ] 5. The whole chat history is reloaded and re-checked on every open, send and run
 - [ ] 6. One Redis write for every streamed piece of text
 - [ ] 7. A slow database can get healthy runs marked dead
@@ -219,6 +219,8 @@ tool lists. Each call also checks the sign-in token and runs three queries. The 
 
 **Done when:** the sidebar's response size stays the same as a user's chats grow, and a running chat costs at most
 one tiny request every few seconds.
+
+**Fixed:** `GET /sessions` answers a page of slim items (50 by default, at most 100) after an opaque `(updated_at, id)` cursor over a partial index, and searches titles itself; the sidebar and the schedule form's new chat picker load more as they scroll, and the sidebar polls a tiny `GET /sessions/status` (running and waiting chats, and a list version) every 3 s while a chat runs and every 30 s otherwise, fetching the list's first page again only when the version moves (ADR-076). `steady` with 100 chats per user: 11.1 KB per list request (before: 66.2 KB, the whole list), about 4.6 MB of lists a minute (before: 38.7 MB); the first page is 11.5 KB at 500 chats (before: 331 KB); in the app a running chat cost one status request of 105 to 139 B every 3 s, and one first page when it ended. Left out: `ETag`/`304`, since the version already answers "nothing changed" in under 100 B, and a `pg_trgm` index for search.
 
 ## 5. The whole chat history is reloaded again and again
 

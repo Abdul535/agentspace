@@ -25,9 +25,10 @@ from loadtest.sampler import Sampler
 
 SETUP_AT_ONCE = 4
 """Setup calls in flight at once: few enough that setting up never trips the limits a scenario measures."""
-IDLE_POLL_SECONDS = 10.0
-RUNNING_POLL_SECONDS = 2.0
-"""How often the sidebar refetches the chat list: `useSessions` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
+IDLE_POLL_SECONDS = 30.0
+RUNNING_POLL_SECONDS = 3.0
+"""How often the sidebar asks for its chats' status: `useSessionStatus` in `apps/web/src/lib/api/queries.ts`. Keep in
+step."""
 NEW_CHAT_SHARE = 0.2
 """How often a person in `steady` starts a new chat instead of going back to one of theirs."""
 STOP_AFTER_SECONDS = 1.0
@@ -211,45 +212,64 @@ async def start_and_stop(user: Api, chat: str, shape: ReplyShape, *, timeout: fl
 
 
 async def steady(
-    bench: Bench, *, users: int, duration: float, think: tuple[float, float], shape: ReplyShape, seed: int
+    bench: Bench,
+    *,
+    users: int,
+    duration: float,
+    think: tuple[float, float],
+    shape: ReplyShape,
+    seed: int,
+    existing: int = 0,
 ) -> Outcome:
     """`users` people for `duration` seconds: each sidebar polls while they open chats, send prompts and read
-    the replies, with `think` seconds (a random span) between one reply and their next prompt."""
+    the replies, with `think` seconds (a random span) between one reply and their next prompt. Each person starts
+    with `existing` empty chats, made before the load, so their chat list is as long as a regular's."""
     loop = asyncio.get_running_loop()
     people = [bench.user() for _ in range(users)]
+    made = await new_chats(bench.recorder, [person for person in people for _ in range(existing)])
+    # TS: like Array.from({ length: users }, (_, i) => made.slice(i * existing, (i + 1) * existing)).
+    theirs = [made[i * existing : (i + 1) * existing] for i in range(users)]
     bench.recorder.phase = "load"
     async with bench.measure() as sampler, asyncio.TaskGroup() as group:
         until = loop.time() + duration
         # People arrive over the first quarter of the run (10 s at most), not all in the same instant.
         ramp = min(10.0, duration / 4)
         visits = [
-            group.create_task(visit(person, random.Random(seed + i), until, ramp, think, shape))
+            group.create_task(visit(person, random.Random(seed + i), until, ramp, think, shape, theirs[i]))
             # TS: enumerate gives [index, item] pairs, like array.entries().
             for i, person in enumerate(people)
         ]
     replies = sum(task.result() for task in visits)
-    made = sum(call.ok for call in bench.recorder.of("load") if call.route == "POST /sessions")
+    new = sum(call.ok for call in bench.recorder.of("load") if call.route == "POST /sessions")
+    before = f" Each started with {existing} chats." if existing else ""
     return Outcome(
         title=(
             f"steady: {users} {bench.people} for {duration:.0f} s, thinking {think[0]:g}-{think[1]:g} s between prompts"
         ),
-        notes=[f"{replies} replies read to the end ({replies / duration:.1f} a second); {made} chats made."],
+        notes=[f"{replies} replies read to the end ({replies / duration:.1f} a second); {new} chats made.{before}"],
         sampler=sampler,
         runs=replies,
     )
 
 
 async def visit(
-    user: Api, rng: random.Random, until: float, ramp: float, think: tuple[float, float], shape: ReplyShape
+    user: Api,
+    rng: random.Random,
+    until: float,
+    ramp: float,
+    think: tuple[float, float],
+    shape: ReplyShape,
+    existing: list[str],
 ) -> int:
-    """One person until `until`: their sidebar polls while they open chats, send prompts and read the replies.
+    """One person until `until`: their sidebar polls while they open chats (their `existing` ones among them), send
+    prompts and read the replies.
 
     Returns how many replies they read to the end.
     """
     loop = asyncio.get_running_loop()
     await asyncio.sleep(rng.uniform(0, ramp))
     sidebar = Sidebar(user)
-    chats: list[str] = []
+    chats = list(existing)
     replies = 0
     # The sidebar polls beside the person until `until`; the group waits for it, or cancels it if they fail.
     async with asyncio.TaskGroup() as group:
@@ -269,14 +289,16 @@ async def visit(
             await user.load_chat(chat)
             call = await user.send(chat, prompt(shape), on_event=sidebar.follow)
             replies += call.ok
-            # When a run ends the chat refetches itself and the list (`use-agent-run.ts`).
+            # When a run ends the chat refetches itself and the status, which moved (`use-agent-run.ts`).
             sidebar.refresh()
             await user.load_chat(chat)
     return replies
 
 
 class Sidebar:
-    """A person's sidebar chat list, fetched as `useSessions` does: every 10 s, every 2 s while a chat runs."""
+    """A person's sidebar, kept as `useSessionList` and `useSessionStatus` keep it (ADR-076): the list's first page
+    once, then the status every 30 s, every 3 s while a chat runs, and the first page again whenever the status's
+    list version moves."""
 
     def __init__(self, user: Api) -> None:
         """`user`'s sidebar, not fetched yet."""
@@ -284,7 +306,7 @@ class Sidebar:
         self.wake = asyncio.Event()
 
     def refresh(self) -> None:
-        """Fetch now, as the web app's query invalidation does."""
+        """Ask for the status now, as the web app's invalidation of it does."""
         self.wake.set()
 
     def follow(self, kind: str) -> None:
@@ -293,12 +315,21 @@ class Sidebar:
             self.refresh()
 
     async def poll(self, until: float) -> None:
-        """Fetch the list until `until`: 2 s after the last fetch while a chat runs, 10 s otherwise, or on refresh."""
+        """Load the list's first page, then ask for the status until `until`: 3 s after the last answer while a chat
+        runs, 30 s otherwise, or at once on refresh."""
         loop = asyncio.get_running_loop()
+        await self.user.list_chats()
+        version: str | None = None
+        running = False
         while loop.time() < until:
             self.wake.clear()
-            chats = await self.user.list_chats()
-            running = any(chat.get("running") for chat in chats or [])
+            status = await self.user.chat_status()
+            if status is not None:
+                running = bool(status.get("running"))
+                moved = version is not None and status.get("list_version") != version
+                # A first page that failed leaves the version where it was, so the next answer tries again.
+                if not moved or await self.user.list_chats() is not None:
+                    version = status.get("list_version")
             wait = RUNNING_POLL_SECONDS if running else IDLE_POLL_SECONDS
             # TS: like try { ... } catch (e) { if (!(e instanceof TimeoutError)) throw e }: waking up is optional.
             with contextlib.suppress(TimeoutError):

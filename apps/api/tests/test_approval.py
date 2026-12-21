@@ -296,7 +296,7 @@ def test_another_server_answers_and_a_reload_shows_the_open_question(tmp_path: P
 
         # B's sidebar and B's snapshot (a reload) both know a call waits, and which one.
         assert waiting_call(b, session_id) == "a"
-        assert b.get("/sessions").json()[0]["awaiting_approval"] is True
+        assert b.get("/sessions/status").json()["awaiting_approval"] == [session_id]
 
         assert b.post(f"/sessions/{session_id}/approvals/other", json={"decision": "once"}).status_code == 409
         assert b.post(f"/sessions/{session_id}/approvals/a", json={"decision": "once"}).status_code == 202

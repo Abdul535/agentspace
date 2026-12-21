@@ -48,7 +48,9 @@ export function statusMessage(status: number): string {
 }
 
 type Schemas = components["schemas"];
-export type Session = Schemas["SessionPublic"];
+// A chat as the list shows it, a page at a time, and the status polled in place of the list (ADR-076).
+export type SessionListItem = Schemas["SessionListItem"];
+export type SessionStatus = Schemas["SessionStatus"];
 export type SessionDetail = Schemas["SessionDetail"];
 export type BranchPublic = Schemas["BranchPublic"];
 // A transcript message: the three the model reads plus the app's own, such as notices (ADR-008).

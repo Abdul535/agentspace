@@ -379,14 +379,6 @@ class RunManager:
         """The session's queued or running run, on whichever worker drives it."""
         return (await db.exec(select(RunRow).where(col(RunRow.session_id) == session_id, ACTIVE))).first()
 
-    async def running_sessions(self, db: AsyncSession, user_id: str) -> dict[str, bool]:
-        """The user's sessions that have a run queued or going, each with whether it waits for their approval."""
-        result = await db.exec(
-            select(RunRow.session_id, RunRow.awaiting_approval).where(col(RunRow.user_id) == user_id, ACTIVE)
-        )
-        # TS: a dict comprehension is `Object.fromEntries(rows.map(([id, waiting]) => [id, waiting]))`.
-        return {session_id: waiting for session_id, waiting in result.all()}
-
     async def mark_awaiting(self, run_id: str, awaiting: bool) -> None:
         """Say on the run's row whether it waits for the user's approval, for the sidebar (ADR-039)."""
         async with self.db_factory() as db:

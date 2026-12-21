@@ -15,6 +15,7 @@ from loadtest.report import MILESTONES, Call, Recorder
 
 # Route templates, so calls to different chats add up together in the report.
 LIST_SESSIONS = "GET /sessions"
+SESSION_STATUS = "GET /sessions/status"
 CREATE_SESSION = "POST /sessions"
 GET_SESSION = "GET /sessions/{id}"
 LIST_SNAPSHOTS = "GET /sessions/{id}/snapshots"
@@ -23,6 +24,8 @@ SEND = "POST /sessions/{id}/messages"
 WATCH = "GET /sessions/{id}/events"
 ABORT = "POST /sessions/{id}/abort"
 
+LIST_PAGE_SIZE = 50
+"""Chats in a page of the sidebar's list: `CHAT_PAGE_SIZE` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
 REQUEST_SECONDS = 60.0
 """The longest a plain request may take before it counts as a `timeout`."""
 RUN_SECONDS = 300.0
@@ -47,9 +50,14 @@ class Api:
         return body.get("id") if isinstance(body, dict) else None  # TS: isinstance narrows like `instanceof`
 
     async def list_chats(self) -> list[dict[str, Any]] | None:
-        """The sidebar's chat list (`useSessions`), or None when it failed."""
-        body = await self._json(self.recorder.begin(LIST_SESSIONS), "GET", "/sessions")
+        """The first page of the sidebar's chat list (`useSessionList`), or None when it failed."""
+        body = await self._json(self.recorder.begin(LIST_SESSIONS), "GET", f"/sessions?limit={LIST_PAGE_SIZE}")
         return body if isinstance(body, list) else None
+
+    async def chat_status(self) -> dict[str, Any] | None:
+        """Which chats run, and the list's version (`useSessionStatus`), or None when it failed."""
+        body = await self._json(self.recorder.begin(SESSION_STATUS), "GET", "/sessions/status")
+        return body if isinstance(body, dict) else None
 
     async def load_chat(self, session_id: str) -> None:
         """What the chat page fetches when it opens and again when a run ends: transcript, undo points, tasks."""
@@ -121,6 +129,7 @@ class Api:
             call.fail("timeout", f"no answer within {REQUEST_SECONDS:.0f} s")
             return None
         call.mark("response")
+        call.size = len(response.content)
         if response.is_error and response.status_code not in (fine or set()):
             call.fail(f"http {response.status_code}", response.text)
             return None

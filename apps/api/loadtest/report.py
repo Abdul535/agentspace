@@ -36,6 +36,8 @@ class Call:
     """How it failed, as a short kind (`http 500`, `ReadTimeout`, `stream cut`); None when it worked."""
     detail: str = ""
     """The start of what the failure said, shown once per kind in the report."""
+    size: int | None = None
+    """The answer's body in bytes, for a plain (not streamed) answer; None for a stream or no answer."""
 
     @property
     def ok(self) -> bool:
@@ -109,6 +111,8 @@ class RouteStats:
     marks: dict[str, Spread]
     """Each milestone's timing over the calls that reached it. `response` is the latency: a call that failed after an
     answer (a 500 after 10 s) counts, since its user waited that long; one that never got an answer doesn't."""
+    size: float | None = None
+    """The mean size of its plain answers in bytes; None for a streaming route."""
 
 
 def route_stats(calls: Iterable[Call]) -> list[RouteStats]:
@@ -128,6 +132,7 @@ def _route(route: str, calls: list[Call]) -> RouteStats:
         if call.error is not None:
             examples.setdefault(call.error, call.detail)
     names = dict.fromkeys(name for call in calls for name in call.marks)  # TS: [...new Set(names)], order kept
+    sizes = [call.size for call in calls if call.size is not None]
     return RouteStats(
         route=route,
         count=len(calls),
@@ -135,6 +140,7 @@ def _route(route: str, calls: list[Call]) -> RouteStats:
         errors=dict(errors.most_common()),
         examples=examples,
         marks={name: spread([call.marks[name] for call in calls if name in call.marks]) for name in names},
+        size=sum(sizes) / len(sizes) if sizes else None,
     )
 
 
@@ -329,14 +335,16 @@ class Report:
 
 
 def route_lines(routes: list[RouteStats]) -> list[str]:
-    """The per-route table: latency to the answer, then each milestone a run reached, then the errors."""
-    header = f"  {'route':<40}{'calls':>7}{'ok':>7}{'p50':>10}{'p95':>10}{'p99':>10}{'max':>10}"
+    """The per-route table: latency to the answer and its mean size, then each milestone a run reached, then the
+    errors."""
+    header = f"  {'route':<40}{'calls':>7}{'ok':>7}{'p50':>10}{'p95':>10}{'p99':>10}{'max':>10}{'size':>11}"
     lines = [
-        "Latency is the time to the answer's status line (a stream's opening); milestones are times since the request.",
+        "Latency is the time to the answer's status line (a stream's opening); milestones are times since the request;",
+        "size is the mean body of a plain answer.",
         header,
     ]
     for route in routes:
-        lines.append(row(route.route, f"{route.count:,}", f"{route.ok:,}", route.marks.get("response")))
+        lines.append(row(route.route, f"{route.count:,}", f"{route.ok:,}", route.marks.get("response"), route.size))
         for name, label in MILESTONES.items():
             if name in route.marks:
                 lines.append(row(f"  {label}", "", "", route.marks[name]))
@@ -347,10 +355,18 @@ def route_lines(routes: list[RouteStats]) -> list[str]:
     return lines
 
 
-def row(name: str, count: str, ok: str, timing: Spread | None) -> str:
+def row(name: str, count: str, ok: str, timing: Spread | None, size: float | None = None) -> str:
     """One line of the table."""
     cells = [timing.p50, timing.p95, timing.p99, timing.max] if timing is not None else [None] * 4
-    return f"  {name:<40}{count:>7}{ok:>7}" + "".join(f"{duration(cell):>10}" for cell in cells)
+    sized = f"{size_text(size):>11}" if size is not None else ""
+    return f"  {name:<40}{count:>7}{ok:>7}" + "".join(f"{duration(cell):>10}" for cell in cells) + sized
+
+
+def size_text(size: float) -> str:
+    """`312 B` under a kilobyte, `4.1 KB` under a megabyte, `1.25 MB` from one."""
+    if size < 1000:
+        return f"{size:.0f} B"
+    return f"{size / 1000:.1f} KB" if size < 1_000_000 else f"{size / 1_000_000:.2f} MB"
 
 
 def duration(seconds: float | None) -> str:

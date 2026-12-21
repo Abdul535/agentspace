@@ -258,10 +258,11 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
     // Applies one event to state; the same for the first stream and any reopened one.
     function handle(event: RunStreamEvent) {
-      // The server has claimed the run by its first event: refresh the sidebar so its spinner shows now.
+      // The server has claimed the run by its first event: ask which chats run now, so the sidebar's spinner shows
+      // and the chat moves to the top of the list (ADR-076).
       if (!started) {
         started = true;
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
       }
       // A queued message the agent picked up comes back as a user `message_end`: it's no longer queued.
       if (event.type === "message_end" && event.message.role === "user") {
@@ -330,7 +331,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         controller.current = null;
         await Promise.all([
           queryClient.refetchQueries({ queryKey: queryKeys.session(sessionId) }),
-          queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+          // The sidebar's spinner stops, and the list shows the chat's new place and name (ADR-076).
+          queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
           // Any run may have written files (a new undo point) or undone them (ADR-050).
           queryClient.invalidateQueries({ queryKey: queryKeys.snapshots(sessionId) }),
           // The run may have started background tasks, or brought one's result in (ADR-055).

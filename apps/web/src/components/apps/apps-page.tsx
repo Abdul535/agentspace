@@ -11,16 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ComposioApp } from "@/lib/api/client";
 import { useComposioApps, useConnectComposioApp, useDisconnectComposioApp } from "@/lib/api/queries";
-
-// The value after it stops changing for `ms`, so typing a search sends one request, not one per key.
-function useDebounced<T>(value: T, ms: number): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms);
-    return () => clearTimeout(timer);
-  }, [value, ms]);
-  return settled;
-}
+import { useDebounced } from "@/lib/use-debounced";
 
 // The Apps page: every app Composio connects, the user's connected ones first, with connect and disconnect (ADR-068).
 export function AppsPage() {

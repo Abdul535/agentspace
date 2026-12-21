@@ -2,7 +2,17 @@
 
 import pytest
 
-from loadtest.report import Call, ServerSample, counter, gauge, logged_errors, percentile, route_stats
+from loadtest.report import (
+    Call,
+    ServerSample,
+    counter,
+    gauge,
+    logged_errors,
+    percentile,
+    route_lines,
+    route_stats,
+    size_text,
+)
 
 SEND = "POST /sessions/{id}/messages"
 
@@ -45,6 +55,27 @@ def test_route_stats_count_errors_by_kind_and_time_every_answered_call() -> None
     assert (latency.count, latency.p50, latency.max) == (3, 10.0, 10.2)
     assert sends.marks["agent_end"].count == 1
     assert "agent_start" not in sends.marks
+
+
+def test_route_stats_give_the_mean_size_of_plain_answers() -> None:
+    """A list's answers average to their mean size, shown in the table; a stream, with no size, shows none."""
+    calls = [
+        Call("GET /sessions", marks={"response": 0.02}, size=6_000),
+        Call("GET /sessions", marks={"response": 0.03}, size=8_000),
+        Call(SEND, marks={"response": 0.1}),
+    ]
+
+    lists, sends = route_stats(calls)
+
+    assert (lists.size, sends.size) == (7_000, None)
+    table = route_lines([lists, sends])
+    assert table[3].endswith("7.0 KB")
+    assert table[4].endswith("ms")
+
+
+def test_size_text_picks_a_unit() -> None:
+    """Bytes under a kilobyte, then kilobytes, then megabytes."""
+    assert [size_text(312), size_text(66_191), size_text(1_250_000)] == ["312 B", "66.2 KB", "1.25 MB"]
 
 
 def test_gauge_gives_the_baseline_the_peak_and_the_mean() -> None:

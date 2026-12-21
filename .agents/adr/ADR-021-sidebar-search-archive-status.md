@@ -1,6 +1,6 @@
 # ADR-021 — Sidebar: search, archive, and a running spinner by polling
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by ADR-076 (§2: the API searches titles, since the list comes a page at a time; §3: the sidebar polls a tiny `GET /sessions/status`, every 3 s while a chat runs and every 30 s otherwise, and fetches the list's first page again only when its version moves)
 - **Date:** 2026-11-21
 - **Deciders:** project owner
 

@@ -33,7 +33,10 @@ export interface paths {
         };
         /**
          * List Sessions
-         * @description All sessions, most recently active first.
+         * @description A page of the caller's chats, the most recently active first; archived and subagents' chats are left out.
+         *
+         *     `cursor`: the last chat's `cursor` from the page before. A page shorter than `limit` is the last one. `search`
+         *     keeps the chats whose title holds it, in any case. Which chats run comes from `GET /sessions/status` (ADR-076).
          */
         get: operations["list_sessions_sessions_get"];
         put?: never;
@@ -42,6 +45,29 @@ export interface paths {
          * @description Create a session; the provider must be registered.
          */
         post: operations["create_session_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Status
+         * @description Which of the caller's chats run or wait for an answer, and the list's version: what the web app polls, every
+         *     few seconds while something runs and slowly otherwise, instead of the list (ADR-076).
+         *
+         *     One small indexed query and no user row read, whatever the number of chats.
+         */
+        get: operations["session_status_sessions_status_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3060,6 +3086,25 @@ export interface components {
             branch_has_files: boolean;
         };
         /**
+         * SessionListItem
+         * @description A chat as the list shows it (ADR-076): enough to draw its row, none of its transcript, prompt or tools.
+         */
+        SessionListItem: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string | null;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Branched At */
+            branched_at?: number | null;
+            /** Cursor */
+            cursor: string;
+        };
+        /**
          * SessionPublic
          * @description A session as the API returns it.
          */
@@ -3119,6 +3164,18 @@ export interface components {
              * @default false
              */
             agent_deleted: boolean;
+        };
+        /**
+         * SessionStatus
+         * @description What changes while runs go on, for a list's viewer to poll instead of the list (ADR-076).
+         */
+        SessionStatus: {
+            /** Running */
+            running: string[];
+            /** Awaiting Approval */
+            awaiting_approval: string[];
+            /** List Version */
+            list_version: string;
         };
         /**
          * SessionUpdate
@@ -3968,7 +4025,11 @@ export interface operations {
     };
     list_sessions_sessions_get: {
         parameters: {
-            query?: never;
+            query?: {
+                cursor?: string | null;
+                search?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3981,7 +4042,16 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionPublic"][];
+                    "application/json": components["schemas"]["SessionListItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -4015,6 +4085,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_status_sessions_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionStatus"];
                 };
             };
         };

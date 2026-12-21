@@ -70,6 +70,17 @@ async def get_user(db: DBDep, auth: Annotated[AuthUser | None, Depends(require_u
 UserDep = Annotated[UserRow, Depends(get_user)]
 
 
+def get_user_id(auth: Annotated[AuthUser | None, Depends(require_user)]) -> str:
+    """The caller's user id from their token alone, with no database read: for routes every tab polls (ADR-076).
+
+    Unlike `get_user` it doesn't save a first-time user's row, so it suits only routes that read the user's data.
+    """
+    return auth.id if auth else LOCAL_USER_ID
+
+
+UserIdDep = Annotated[str, Depends(get_user_id)]
+
+
 def get_store(db: DBDep, user: UserDep) -> SessionStore:
     """The caller's session store on this request's DB session: it only sees their sessions."""
     return SessionStore(db, user.id)

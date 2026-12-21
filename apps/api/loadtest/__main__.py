@@ -107,6 +107,12 @@ def parse_args() -> argparse.Namespace:
         help="seconds each waits between a reply and the next prompt, picked at random between the two (2 6)",
     )
     steady_parser.add_argument("--seed", type=int, default=1, help="seeds their choices, so runs repeat (1)")
+    steady_parser.add_argument(
+        "--existing-chats",
+        type=int,
+        default=0,
+        help="chats each person already has, made before the load, so their chat list is long (0)",
+    )
     add_shape(steady_parser, pieces=40, piece_ms=50)
 
     args = parser.parse_args()
@@ -139,6 +145,8 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--duration must be more than 0")
     if args.scenario == "steady" and not 0 <= args.think[0] <= args.think[1]:
         parser.error("--think needs MIN <= MAX, both 0 or more")
+    if args.scenario == "steady" and args.existing_chats < 0:
+        parser.error("--existing-chats must be 0 or more")
     if args.sample_ms < 50:
         parser.error("--sample-ms must be at least 50")
     if args.api_url is None and args.api_pid is not None:
@@ -226,7 +234,15 @@ def scenario(args: argparse.Namespace) -> Scenario:
         case _:
             shape = ReplyShape(args.pieces, args.piece_ms)
             think = (args.think[0], args.think[1])
-            return partial(steady, users=args.users, duration=args.duration, think=think, shape=shape, seed=args.seed)
+            return partial(
+                steady,
+                users=args.users,
+                duration=args.duration,
+                think=think,
+                shape=shape,
+                seed=args.seed,
+                existing=args.existing_chats,
+            )
 
 
 def worker_slots(args: argparse.Namespace) -> int:

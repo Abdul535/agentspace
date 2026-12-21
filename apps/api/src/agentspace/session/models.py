@@ -54,6 +54,16 @@ class SessionRow(SQLModel, table=True):
         CheckConstraint("approval_mode IN ('ask', 'full')", name="sessions_approval_mode_known"),
         # The memory reflector's scan for chats changed since a user's cursor (ADR-065 §3).
         Index("sessions_top_level_updated", "updated_at", postgresql_where=text("parent_session_id IS NULL")),
+        # The chat list, a page at a time by (activity, id), and its newest activity for the list's version (ADR-076).
+        Index(
+            "sessions_listed",
+            "user_id",
+            "updated_at",
+            "id",
+            postgresql_where=text("archived_at IS NULL AND parent_session_id IS NULL"),
+        ),
+        # The user's latest archive, which the list's version also follows (ADR-076).
+        Index("sessions_archived", "user_id", "archived_at", postgresql_where=text("archived_at IS NOT NULL")),
     )
 
     # TS: `lambda: ...` is an arrow function, here `() => crypto.randomUUID()` without dashes.

@@ -87,16 +87,20 @@ servers and drop the database when done.
 - `open-streams`: `--chats` running chats (default one per stream) followed by `--streams` open chat streams
   (`GET /sessions/{id}/events`, a reloaded tab), opened over `--ramp` seconds and held for `--hold`, while `--churn`
   other users keep starting a run and pressing Stop. Measures item #2: one Redis connection per open stream.
-- `steady`: `--users` people for `--duration` seconds. Each one's sidebar polls the chat list as the web app does
-  (every 10 s, every 2 s while a chat runs, and on each run's start and end); they open a chat (a new one a fifth of
-  the time), send a prompt, read the reply, reload the chat and wait `--think` seconds. `--seed` repeats the choices.
+- `steady`: `--users` people for `--duration` seconds. Each one's sidebar works as the web app's does (ADR-076): it
+  loads the chat list's first page, then polls the chats' status every 30 s (every 3 s while a chat runs, and at once
+  on each run's start and end), loading the first page again whenever the status says the list changed. They open a
+  chat (a new one a fifth of the time), send a prompt, read the reply, reload the chat and wait `--think` seconds.
+  `--existing-chats` gives each person that many chats before the load, so their list is as long as a regular's;
+  `--seed` repeats the choices.
 
 ## Reading the report
 
 - Notes: the scenario's own result in a sentence, such as how many streams stayed open to the end.
-- Per route: calls, how many worked, and latency, the time to the answer's status line (a stream's opening), as
-  p50/p95/p99/max. Under a streaming route come its milestones, each timed from the request: `first event` (time to
-  the first stream event), `run queued`, `run started` (a worker took it), `first piece of the reply` and `run ended`.
+- Per route: calls, how many worked, latency, the time to the answer's status line (a stream's opening), as
+  p50/p95/p99/max, and the mean size of a plain answer's body. Under a streaming route come its milestones, each
+  timed from the request: `first event` (time to the first stream event), `run queued`, `run started` (a worker took
+  it), `first piece of the reply` and `run ended`.
 - Errors by kind, with what the first one said: `http 500`, `stream cut` (the server ended a stream early), `timeout`,
   `run <reason>` (a run that ended other than expected, such as `run error`), or a network error's name, such as
   `ConnectError`.
