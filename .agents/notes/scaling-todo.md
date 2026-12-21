@@ -22,7 +22,7 @@ them).
 
 - [x] 0. A repeatable load test, so every fix below can be measured
 - [x] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
-- [ ] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
+- [x] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
 - [ ] 4. The sidebar downloads every chat, unpaged, every 2 seconds
 - [ ] 5. The whole chat history is reloaded and re-checked on every open, send and run
@@ -170,6 +170,8 @@ asyncio.run(main(101))  # 1 failed: MaxConnectionsError "Too many connections"
 ```
 
 </details>
+
+**Fixed:** each process reads every Stream it follows (chat streams, its control Stream, the test page's) with one shared `XREAD BLOCK` in a stream hub that hands entries to listeners in memory: exact catch-up then join, a private wake Stream, slow listeners cut and resumed by `Last-Event-ID`, retries and restarts, and one Postgres query per heartbeat for lost end markers; commands get their own waiting pool of 3 connections (ADR-075). `open-streams` 1,000 on one API server: 1,000 of 1,000 held, 34 of 34 prompts ran and were stopped meanwhile, 4 Redis connections (before, at 150: 99 held, 4 of 66 prompts ran, 100 connections). Left out: a cap on streams per server (503 with `Retry-After`), since the web client doesn't retry a 503 yet.
 
 ## 3. The API can't grow, and runs top out at 32
 

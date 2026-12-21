@@ -63,6 +63,7 @@ from agentspace.run_log import Control, Entry, RunLog
 from agentspace.session.db import release
 from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
 from agentspace.session.store import SessionStore
+from agentspace.stream_hub import FeedCut, StreamHub
 from agentspace.tasks.store import mark_delivered, pending_results
 from agentspace.tracing import RunTrace, Tracer
 
@@ -336,14 +337,17 @@ class RunManager:
         db_factory: async_sessionmaker[AsyncSession],
         redis: Redis,
         *,
+        hub: StreamHub,
+        reader: Redis,
         prefix: str = "agentspace:",
         tracer: Tracer | None = None,
         max_per_user: int | None = None,
         heartbeat_seconds: float = 5.0,
         stale_seconds: float = 30.0,
     ) -> None:
+        """`redis` runs commands, `hub` follows Streams and `reader` waits for the doorbell (ADR-075)."""
         self.db_factory = db_factory
-        self.log = RunLog(redis, prefix)
+        self.log = RunLog(redis, prefix, hub=hub, reader=reader)
         self.tracer = tracer or Tracer(None)
         self.max_per_user = max_per_user
         """`None` = no cap."""
@@ -357,6 +361,8 @@ class RunManager:
         self.finishing: set[asyncio.Task[None]] = set()
         self.stop_task: StopTask | None = None
         """Set by the task manager of this process, so other servers' stop requests reach its tasks (ADR-055)."""
+        self.over_at_last_beat: set[str] = set()
+        """Followed runs the last beat found over: a stream of one still open at the next beat has lost its end."""
 
     def open(self) -> None:
         """Start checking in for this server's runs and reading the requests other servers send it."""
@@ -703,14 +709,12 @@ class RunManager:
         return state.snapshot(), entries[-1].id
 
     def follow(self, session_id: str, run_id: str, after: str) -> AsyncGenerator[Entry]:
-        """The run's events after entry `after`, as they come, until it ends."""
+        """The run's events after entry `after`, as they come, until it ends.
 
-        async def alive() -> bool:
-            """Whether the run's row still says it is going."""
-            async with self.db_factory() as db:
-                return (await db.exec(select(RunRow.id).where(col(RunRow.id) == run_id, ACTIVE))).first() is not None
-
-        return self.log.follow(session_id, run_id, after, alive)
+        Also ends, a beat or two after its run did, when the run's end marker never reached Redis (`beat`). Raises
+        `FeedCut` if the reader fell too far behind or this server is shutting down: follow again from the last id.
+        """
+        return self.log.follow(session_id, run_id, after)
 
     async def send(self, session: SessionRow, store: SessionStore, kind: QueueKind, content: str) -> bool:
         """Queue a message on the session's run, on whichever worker drives it; False if nothing is running.
@@ -796,7 +800,8 @@ class RunManager:
             async with asyncio.timeout(ABORT_WAIT_SECONDS):
                 async for _ in self.follow(session_id, row.id, after):
                     pass
-        except TimeoutError:
+        # Cut means this server is shutting down: the stop was sent, but its end can't be watched from here.
+        except (TimeoutError, FeedCut):
             return "stopping"
         return "stopped"
 
@@ -870,7 +875,7 @@ class RunManager:
             await asyncio.sleep(self.heartbeat_seconds)
 
     async def beat(self) -> None:
-        """One check-in and sweep."""
+        """One check-in and sweep, then the end of open streams whose run is over though Redis never said so."""
         # Only runs registered before the update: a claim that lands meanwhile may not be in its result yet.
         before = {run.run_id: run for run in self.runs.values()}
         async with self.db_factory() as db:
@@ -889,6 +894,28 @@ class RunManager:
                 log.warning("Run %s of session %s was ended elsewhere; stopping it", run_id, run.session_id)
                 run.stop_reason = "interrupted"
                 run.task.cancel()
+        await self.end_lost_streams()
+
+    async def end_lost_streams(self) -> None:
+        """End this server's open streams of runs that are over, though no end marker came: one query for them all.
+
+        A stream ends at its run's end marker; this is for the marker Redis lost (a failover, say). A run counts as
+        lost only when two beats in a row find it over, so one that just ended has a beat to write its marker first.
+        """
+        followed = self.log.followed()
+        over: set[str] = set()
+        if followed:
+            async with self.db_factory() as db:
+                # shortcut: one bind parameter per run, so past about 30,000 followed runs per server (asyncpg's
+                # limit) this needs `= ANY(:ids)`; servers hold a few thousand streams at most today.
+                going = await db.exec(select(RunRow.id).where(col(RunRow.id).in_(followed), ACTIVE))
+                # TS: `-` on sets is the difference, `&` the intersection: like `filter` with `has`.
+                over = set(followed) - set(going.all())
+        lost = over & self.over_at_last_beat
+        if lost:
+            log.warning("Ending the streams of %d run(s) whose end never reached Redis: %s", len(lost), sorted(lost))
+            self.log.stop_following(lost)
+        self.over_at_last_beat = over
 
     async def listen(self) -> None:
         """Carry out the requests other servers leave in this server's control Stream."""
@@ -896,11 +923,13 @@ class RunManager:
         after = "0-0"
         while True:
             try:
-                for request in await self.log.requests(self.owner, after):
+                async for request in self.log.requests(self.owner, after):
                     after = request.id
                     self.handle(request)
-                # Once per read, not per heartbeat: at most every `CONTROL_BLOCK_MS`, well inside the Stream's hour.
-                await self.log.keep(self.owner)
+            except FeedCut:
+                if self.log.hub.closed:
+                    return  # this server is shutting down
+                # It fell behind: the loop follows again after the last request it handled.
             except Exception:
                 log.exception("Reading this server's control Stream failed")
                 await asyncio.sleep(1)

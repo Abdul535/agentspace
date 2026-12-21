@@ -4,39 +4,34 @@ Each session has one Stream for its run. Only the server driving the run writes 
 it, and every SSE stream reads from it, so a client can watch from any server and
 resume from the last entry id it saw. Each server also has a control Stream, where
 other servers leave stop, steer and follow-up requests for the runs it drives. A
-doorbell list wakes an idle worker when a run is queued (ADR-037).
+doorbell list wakes an idle worker when a run is queued (ADR-037). Streams are read
+live through the process's one `StreamHub` read (ADR-075).
 """
 
+import asyncio
 import json
-import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from pydantic import TypeAdapter
 from redis.asyncio import Redis
 from redis.typing import EncodableT, FieldT
 
 from agentspace.agent.events import AgentEvent
+from agentspace.stream_hub import ENTRY_ID, Feed, StreamHub
 
 REPLAY_SIZE = 10_000
 """Entries a session's Stream keeps at least; a client that missed more gets a snapshot instead."""
 KEEP_SECONDS = 3600
 """How long a Stream outlives the run that wrote it, or the server that read it."""
-BLOCK_MS = 5_000
-"""How long one read of a run's events waits before it asks again (and checks the run is still alive)."""
-CONTROL_BLOCK_MS = 30_000
-"""How long one read of a server's control Stream waits; long, since an idle server repeats it all day and hosted
-Redis bills each read (ADR-030). A request still arrives at once: a blocked read returns as soon as one is written."""
-SOCKET_TIMEOUT_SECONDS = max(BLOCK_MS, CONTROL_BLOCK_MS) / 1000 + 10
-"""How long the client waits on Redis for a reply; well over the longest block, or a quiet read fails as a timeout."""
+KEEP_EVERY_SECONDS = 30.0
+"""How often a quiet server pushes back its control Stream's expiry: once per 30 s, not per heartbeat, so an idle
+server sends a few commands a minute (ADR-030 §6). A request renews it too."""
 DOORBELL_SIZE = 100
 """Rings kept at most; more would wake no more workers than there are, so the rest are dropped."""
 PAGE = 200
 """Entries read per round when looking back for a checkpoint."""
-
-# Stream entry ids: milliseconds, a dash, then a counter, e.g. `1764000000000-0`.
-ENTRY_ID = re.compile(r"\d+-\d+")
 
 # TS: a TypeAdapter validates a type that isn't a model class, like `AgentEvent.parse(...)` on a zod union.
 event_adapter: TypeAdapter[AgentEvent] = TypeAdapter(AgentEvent)
@@ -88,18 +83,18 @@ class Control:
 type StreamEntries = list[tuple[str, dict[str, str]]]
 
 
-def entries(reply: Any) -> StreamEntries:
-    """The entries of a one-key `XREAD` reply (`[[key, [(id, fields), ...]]]`), or none."""
-    # TS: cast() is `as`: redis-py types replies as `bytes | str`, since it can't see `decode_responses`.
-    return cast(StreamEntries, reply[0][1]) if reply else []
-
-
 class RunLog:
     """Reads and writes the run Streams of one app, under its key prefix."""
 
-    def __init__(self, redis: Redis, prefix: str) -> None:
+    def __init__(self, redis: Redis, prefix: str, *, hub: StreamHub, reader: Redis) -> None:
+        """`redis` runs commands; `hub` follows Streams live; `reader` waits for the doorbell (it blocks, so it
+        never shares a connection with a command)."""
         self.redis = redis
         self.prefix = prefix
+        self.hub = hub
+        self.reader = reader
+        self.following: dict[str, set[Feed]] = {}
+        """The feeds of this server's open streams, by run id, so `stop_following` can end those of a run."""
 
     def events_key(self, session_id: str) -> str:
         """The session's event Stream."""
@@ -158,28 +153,38 @@ class RunLog:
         newest = cast(StreamEntries, await self.redis.xrevrange(self.events_key(session_id), count=1))
         return newest[0][0] if newest else "0-0"
 
-    async def follow(
-        self, session_id: str, run_id: str, after: str, alive: Callable[[], Awaitable[bool]]
-    ) -> AsyncGenerator[Entry]:
+    async def follow(self, session_id: str, run_id: str, after: str) -> AsyncGenerator[Entry]:
         """The run's events after entry `after`, as they are written, until its end marker.
 
-        `alive` is asked whenever a read comes back empty, so a run whose end marker never
-        made it to Redis (lost in a failover, say) still ends its streams.
+        Read through the hub, so any number of streams share one Redis connection (ADR-075). Ends early once
+        `stop_following` names the run (its end marker never made it to Redis: lost in a failover, say). Raises
+        `FeedCut` if the reader fell too far behind or the server is shutting down: follow again from the last id.
         """
-        key = self.events_key(session_id)
-        while True:
-            # Blocks until something comes or `BLOCK_MS` passes; a client that leaves cancels it.
-            found = entries(await self.redis.xread({key: after}, count=500, block=BLOCK_MS))
-            if not found and not await alive():
-                return
-            for entry_id, fields in found:
-                after = entry_id
-                entry = Entry.parse(entry_id, fields)
-                # Another run's entry means a newer run cleared the Stream: ours is over too.
-                if entry.run != run_id or entry.end:
-                    return
-                if entry.event is not None:
-                    yield entry
+        with self.hub.follow(self.events_key(session_id), after) as feed:
+            feeds = self.following.setdefault(run_id, set())
+            feeds.add(feed)
+            try:
+                async for entry_id, fields in feed:
+                    entry = Entry.parse(entry_id, fields)
+                    # Another run's entry means a newer run cleared the Stream: ours is over too.
+                    if entry.run != run_id or entry.end:
+                        return
+                    if entry.event is not None:
+                        yield entry
+            finally:
+                feeds.discard(feed)
+                if not feeds and self.following.get(run_id) is feeds:
+                    del self.following[run_id]
+
+    def followed(self) -> list[str]:
+        """The runs this server's open streams follow."""
+        return list(self.following)
+
+    def stop_following(self, run_ids: Iterable[str]) -> None:
+        """End the open streams of these runs, after the events they already have."""
+        for run_id in run_ids:
+            for feed in list(self.following.get(run_id, ())):
+                feed.close()
 
     async def since_checkpoint(self, session_id: str, run_id: str) -> list[Entry]:
         """The run's newest checkpoint and every entry after it, oldest first.
@@ -209,13 +214,25 @@ class RunLog:
             pipe.expire(key, KEEP_SECONDS)
             await pipe.execute()
 
-    async def requests(self, owner: str, after: str) -> list[Control]:
-        """Requests for `owner`'s runs after entry `after`, waiting up to `CONTROL_BLOCK_MS` for one."""
-        reply = await self.redis.xread({self.control_key(owner): after}, count=100, block=CONTROL_BLOCK_MS)
-        return [
-            Control(id=entry_id, run=fields["run"], kind=cast(ControlKind, fields["kind"]), content=fields["content"])
-            for entry_id, fields in entries(reply)
-        ]
+    async def requests(self, owner: str, after: str) -> AsyncGenerator[Control]:
+        """Requests for `owner`'s runs after entry `after`, as they are written, through the hub.
+
+        Pushes back the Stream's expiry whenever it has been quiet for `KEEP_EVERY_SECONDS`. Raises `FeedCut` once
+        the hub closes.
+        """
+        with self.hub.follow(self.control_key(owner), after) as feed:
+            while True:
+                try:
+                    # A wait cut short by the timeout loses nothing: the feed hands the entry out next time.
+                    async with asyncio.timeout(KEEP_EVERY_SECONDS):
+                        entry_id, fields = await anext(feed)  # TS: `(await feed.next()).value`
+                except TimeoutError:
+                    await self.keep(owner)
+                    continue
+                except StopAsyncIteration:
+                    return
+                kind = cast(ControlKind, fields["kind"])
+                yield Control(id=entry_id, run=fields["run"], kind=kind, content=fields["content"])
 
     def doorbell_key(self) -> str:
         """The list a queued run rings, so an idle worker takes it now instead of at its next look (ADR-037 §6)."""
@@ -232,8 +249,8 @@ class RunLog:
 
     async def wait_for_ring(self, timeout_seconds: float) -> bool:
         """Wait up to `timeout_seconds` for a ring, taking it; True if there was one."""
-        # Returns the popped [key, value], or None when the wait timed out.
-        return await self.redis.blpop([self.doorbell_key()], timeout=timeout_seconds) is not None
+        # On the blocking client: the wait holds its connection. Returns the popped [key, value], or None on timeout.
+        return await self.reader.blpop([self.doorbell_key()], timeout=timeout_seconds) is not None
 
     async def keep(self, owner: str) -> None:
         """Push back the expiry of `owner`'s control Stream; the server calls it while it is alive."""

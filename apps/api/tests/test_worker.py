@@ -26,7 +26,6 @@ from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
 
-import agentspace.run_log
 import agentspace.scale_in
 import agentspace.worker
 from agentspace.ai.provider import AssistantEvent, Context
@@ -67,6 +66,13 @@ def api(tmp_path: Path, provider: RecordingProvider) -> Iterator[TestClient]:
         yield client
 
 
+@pytest.fixture
+def quick_api(tmp_path: Path, provider: RecordingProvider) -> Iterator[TestClient]:
+    """Like `api`, but checking in every 50 ms, so its open streams soon learn of a run ended behind Redis's back."""
+    with make_client(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05) as client:
+        yield client
+
+
 def worker(tmp_path: Path, provider: GatedProvider, **settings: object) -> TestClient:
     """A process with a worker in it, on the API's database and Redis; it starts taking runs when entered."""
     return make_client(tmp_path, provider, **settings)
@@ -93,10 +99,10 @@ def snapshot(client: TestClient, session_id: str) -> RunSnapshot:
 
 
 def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
-    api: TestClient, provider: RecordingProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    quick_api: TestClient, provider: RecordingProvider, tmp_path: Path
 ) -> None:
-    # Reads give up quickly, so the open stream asks whether its run is still alive while it waits in the queue.
-    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)
+    # Quick beats, so the server checks many times whether the open stream's run is still going while it is queued.
+    api = quick_api
     session_id = api.post("/sessions", json={}).json()["id"]
     post = prompt(api, session_id)
     wait_for(lambda: run_statuses(session_id) == ["queued"])
@@ -298,10 +304,10 @@ def test_a_message_for_a_queued_run_that_fails_to_stream_is_not_saved(
 
 
 def test_a_message_for_a_run_taken_as_it_was_sent_goes_to_the_worker_that_took_it(
-    api: TestClient, monkeypatch: pytest.MonkeyPatch
+    quick_api: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Reads give up quickly, so the prompt's stream soon finds the run ended at the end of the test.
-    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)
+    # Quick beats, so the prompt's stream soon finds the run ended at the end of the test.
+    api = quick_api
     session_id = api.post("/sessions", json={}).json()["id"]
     post = prompt(api, session_id)
     wait_for(lambda: run_statuses(session_id) == ["queued"])

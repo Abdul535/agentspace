@@ -1,6 +1,6 @@
 # ADR-030 — First deploy: one API task on ECS Fargate, Upstash Redis, web on Vercel, a drain on SIGTERM
 
-- **Status:** Accepted; §4 (infrastructure set up by hand) superseded by ADR-031
+- **Status:** Accepted; §4 (infrastructure set up by hand) superseded by ADR-031; §6's 5 s event reads superseded by ADR-075 (one 30 s read per server for every Stream it follows)
 - **Date:** 2026-11-22
 - **Deciders:** project owner
 

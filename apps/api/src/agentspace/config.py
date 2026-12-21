@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     local one `pnpm dev:api` starts; production points at Upstash (`rediss://`, ADR-030)."""
     redis_prefix: str = "agentspace:"
     """Starts every Redis key, so tests (or two apps) can share one Redis without seeing each other's keys."""
+    redis_max_connections: int = Field(default=3, ge=1)
+    """Redis connections per process for commands; a burst waits for a free one. Reads that block add their own:
+    one that every Stream the process follows shares, and one for a worker's doorbell (ADR-075)."""
     run_heartbeat_seconds: float = Field(default=5, gt=0)
     """How often a server checks in for its runs and looks for runs whose server went silent."""
     run_stale_seconds: float = Field(default=30, gt=0)

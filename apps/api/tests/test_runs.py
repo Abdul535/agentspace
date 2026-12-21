@@ -21,8 +21,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import agentspace.run_log
 import agentspace.runs
+import agentspace.stream_hub
 from agentspace.agent.events import (
     AgentEndEvent,
     AgentEvent,
@@ -387,16 +387,16 @@ def test_a_streaming_run_holds_no_database_connection_while_the_model_works(
     session_id = client.post("/sessions", json={"title": "Named"}).json()["id"]
     post = in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}))
     assert provider.waiting.wait(5)
-    redis_client = redis.Redis.from_url(os.environ["AGENTSPACE_REDIS_URL"])
+    hub = app.state.services.hub
 
-    def blocked_readers() -> int:
-        """Redis clients parked on `XREAD`: the streams, this server's control reader, and any other app's."""
-        return sum(1 for c in redis_client.client_list() if c["cmd"] == "xread" and c["flags"] == "b")
+    def listeners() -> int:
+        """Readers waiting for live entries: the open streams and this server's control reader."""
+        return portal(client).call(lambda: hub.listeners)
 
-    before = blocked_readers()
+    before = listeners()
     watch = in_background(lambda: client.get(f"/sessions/{session_id}/events"))
-    # The watcher is parked on Redis too, waiting for the next event.
-    wait_for(lambda: blocked_readers() > before)
+    # The watcher is waiting too, for the run's next event.
+    wait_for(lambda: listeners() > before)
 
     assert app.state.db_factory.kw["bind"].pool.checkedout() == 0
     portal(client).call(provider.gate.set)
@@ -410,12 +410,12 @@ def test_a_request_holding_the_only_connection_can_queue_steer_and_stop_a_run(
     # Requests that each hold a connection and wait for a second one take the whole pool and all fail after its
     # timeout (scaling to-do #1), so the run work of a request runs on the request's own connection (ADR-074).
     session_id = bare.post("/sessions", json={}).json()["id"]
-    redis_client = runs_of(bare).log.redis
 
     async def scenario() -> str | None:
         """Queue, steer and stop on a pool of exactly one connection, which the request holds."""
         engine = create_async_engine(database_url, pool_size=1, max_overflow=0, pool_timeout=1)
-        runs = RunManager(session_factory(engine), redis_client, prefix=redis_prefix)
+        log = runs_of(bare).log
+        runs = RunManager(session_factory(engine), log.redis, hub=log.hub, reader=log.reader, prefix=redis_prefix)
         try:
             async with runs.db_factory() as db:
                 store = SessionStore(db, LOCAL_USER_ID)
@@ -543,29 +543,102 @@ def test_an_id_resumes_only_while_its_entry_is_kept(client: TestClient) -> None:
     portal(client).call(scenario)
 
 
-def test_a_stream_ends_when_its_run_ended_without_telling_redis(
-    bare: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_streams_end_when_their_runs_ended_without_telling_redis(tmp_path: Path, provider: GatedProvider) -> None:
+    # Checks in every 50 ms, so the beats that find the runs over come soon.
+    with make_client(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05) as client:
+        sessions = [client.post("/sessions", json={}).json()["id"] for _ in range(3)]
+        runs = runs_of(client)
+        taken = [portal(client).call(queue_and_take, runs, session_id) for session_id in sessions]
+        # Their rows ended, but no end marker reached the Streams (as if Redis lost them in a failover).
+        for active, _ in taken:
+            pg.db_rows("UPDATE runs SET status = 'done' WHERE id = $1", active.run_id)
+
+        async def watch() -> list[list[Entry]]:
+            """Two streams of each run, open at once: one check per beat covers them all."""
+
+            async def one(session_id: str, active: ActiveRun, start_id: str) -> list[Entry]:
+                """Everything one stream of the run gets, until it ends."""
+                return [entry async for entry in runs.follow(session_id, active.run_id, start_id)]
+
+            # TS: zip pairs two lists up, like `a.map((x, i) => [x, b[i]])`; `* 2` repeats the list.
+            pairs = list(zip(sessions, taken, strict=True)) * 2
+            async with asyncio.timeout(5):
+                return await asyncio.gather(*(one(session_id, active, start) for session_id, (active, start) in pairs))
+
+        streams = portal(client).call(watch)
+        assert [[entry.event for entry in entries] for entries in streams] == [[RunQueuedEvent()]] * 6
+
+
+def test_hundreds_of_open_streams_leave_redis_free_to_start_and_stop_runs(bare: TestClient) -> None:
+    # Each open stream used to hold a Redis connection while it waited: past the client's 100, streams were cut and
+    # prompts and Stop failed with "Too many connections" (scaling to-do #2). They share one reader now (ADR-075).
     client = bare
-    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)  # reads give up quickly, so `alive` is asked soon
-    session_id = client.post("/sessions", json={}).json()["id"]
+    watched, other = (client.post("/sessions", json={}).json()["id"] for _ in range(2))
     runs = runs_of(client)
 
-    active, start_id = portal(client).call(queue_and_take, runs, session_id)
-    # Its row ended, but no end marker reached the Stream (as if Redis lost it in a failover).
-    pg.db_rows("UPDATE runs SET status = 'done' WHERE id = $1", active.run_id)
+    async def open_streams() -> list[asyncio.Task[list[str]]]:
+        """Queue a run no worker takes, and open 150 streams on it that wait for its next event."""
+        async with runs.db_factory() as db:
+            session = await db.get(SessionRow, watched)
+            assert session is not None
+            queued = await runs.enqueue(session, SessionStore(db, LOCAL_USER_ID), "continue")
 
-    async def watch() -> list[Entry]:
-        return [entry async for entry in runs.follow(session_id, active.run_id, start_id)]
+        async def watch() -> list[str]:
+            """The types of the events one stream gets, until its run ends."""
+            events = runs.follow(watched, queued.run_id, queued.start_id)
+            return [entry.event.type async for entry in events if entry.event is not None]
 
-    assert [entry.event for entry in portal(client).call(watch)] == [RunQueuedEvent()]
+        watchers = [asyncio.create_task(watch()) for _ in range(150)]
+        await asyncio.sleep(0.5)  # every stream is parked on Redis by now
+        return watchers
+
+    watchers = portal(client).call(open_streams)
+    # Meanwhile someone else sends a prompt and presses Stop.
+    post = in_background(lambda: client.post(f"/sessions/{other}/messages", json={"content": "hi"}))
+    wait_for(lambda: run_statuses(other) == ["queued"])
+    assert client.post(f"/sessions/{other}/abort").status_code == 204
+    post["thread"].join(5)
+    assert sse_events(post["result"].text)[-1]["reason"] == "aborted"
+
+    # Every one of the 150 streams sees its own run end.
+    assert client.post(f"/sessions/{watched}/abort").status_code == 204
+
+    async def results() -> list[list[str]]:
+        """What each stream got, once all have ended."""
+        async with asyncio.timeout(10):
+            return await asyncio.gather(*watchers)
+
+    assert portal(client).call(results) == [["run_queued", "agent_end"]] * 150
+
+
+def test_a_stream_that_falls_behind_ends_early_and_resumes_from_its_last_event(
+    client: TestClient, provider: GatedProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A client too slow to keep up is cut (ADR-075). Its stream just ends, as a dropped connection does, and the
+    # browser follows again with `Last-Event-ID`. Here no live event fits at all: the first one cuts it.
+    monkeypatch.setattr(agentspace.stream_hub, "QUEUE_SIZE", 0)
+    session_id = client.post("/sessions", json={}).json()["id"]
+    post = in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}))
+    assert provider.waiting.wait(5)
+    post["thread"].join(5)
+    cut = post["result"]
+    assert cut.status_code == 200 and sse_events(cut.text)[-1]["type"] != "agent_end"
+
+    monkeypatch.setattr(agentspace.stream_hub, "QUEUE_SIZE", 1_000)
+    portal(client).start_task_soon(open_gate_soon(provider))
+    resumed = client.get(f"/sessions/{session_id}/events", headers={"Last-Event-ID": sse_ids(cut.text)[-1]}).text
+    assert sse_events(resumed)[-1]["type"] == "agent_end"
+    # Together, every event of the run, once each and in order.
+    events = [entry_id for entry_id, fields in stream_entries(session_id) if "event" in fields]
+    assert sse_ids(cut.text) + sse_ids(resumed) == events
 
 
 def test_redis_waits_longer_than_a_blocking_read(client: TestClient) -> None:
-    # Reads block up to `BLOCK_MS` (events) or `CONTROL_BLOCK_MS` (requests); a shorter socket timeout would fail them.
-    timeout = runs_of(client).log.redis.connection_pool.connection_kwargs["socket_timeout"]
-    assert timeout > agentspace.run_log.BLOCK_MS / 1000
-    assert timeout > agentspace.run_log.CONTROL_BLOCK_MS / 1000
+    # The hub's read blocks up to `BLOCK_MS`, a worker's doorbell wait up to `worker_poll_seconds`: a shorter socket
+    # timeout on their client would fail every quiet wait.
+    timeout = runs_of(client).log.reader.connection_pool.connection_kwargs["socket_timeout"]
+    assert timeout > agentspace.stream_hub.BLOCK_MS / 1000
+    assert timeout > cast(FastAPI, client.app).state.settings.worker_poll_seconds
 
 
 def test_a_quiet_stream_gets_a_heartbeat_comment(

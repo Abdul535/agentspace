@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from asyncer import asyncify
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -21,17 +22,24 @@ from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.composio import Composio
 from agentspace.mcp.manager import McpManager
 from agentspace.mcp.sign_in import McpSignIn
-from agentspace.run_log import SOCKET_TIMEOUT_SECONDS
 from agentspace.runs import RunManager
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.keys import list_keys, read_key, seed_local_key
 from agentspace.session.migrate import upgrade_to_head
+from agentspace.stream_hub import READ_TIMEOUT_SECONDS, StreamHub
 from agentspace.tasks.manager import TaskManager
 from agentspace.tracing import Tracer
 from agentspace.workspace.daytona import DAYTONA, DaytonaAccounts, DaytonaSandboxes
 from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxSpec
 
 log = logging.getLogger(__name__)
+
+COMMAND_TIMEOUT_SECONDS = 10.0
+"""How long a Redis command may wait for its reply. None of them blocks on Redis, so a slower one means trouble."""
+POOL_WAIT_SECONDS = 5.0
+"""How long a command waits for a free connection, when `redis_max_connections` are all busy, before it fails."""
+BLOCKING_READS = 2
+"""Connections of the client for reads that block: the stream hub's, and an idle worker's wait for the doorbell."""
 
 # Builds a provider by name with the user's own key for it (ADR-026).
 type ProviderLookup = Callable[[str], Provider]
@@ -41,6 +49,26 @@ type ProviderSource = Callable[[AsyncSession, str], Awaitable[ProviderLookup]]
 
 # One user's sandboxes, on their own vendor account (ADR-072); None with the local workspace backend (ADR-035).
 type SandboxSource = Callable[[AsyncSession, str], Awaitable[Sandboxes | None]]
+
+
+def command_client(url: str, max_connections: int) -> Redis:
+    """A Redis client for commands, on at most `max_connections`: a burst waits its turn for one (ADR-075)."""
+    pool = BlockingConnectionPool.from_url(
+        url,
+        max_connections=max_connections,
+        timeout=POOL_WAIT_SECONDS,
+        decode_responses=True,
+        socket_timeout=COMMAND_TIMEOUT_SECONDS,
+    )
+    return Redis.from_pool(pool)
+
+
+def blocking_client(url: str) -> Redis:
+    """A Redis client for reads that block, which hold their connection while they wait; never for a command."""
+    # Its timeout is longer than the waits, or a quiet one would fail as a timeout.
+    return Redis.from_url(
+        url, decode_responses=True, socket_timeout=READ_TIMEOUT_SECONDS, max_connections=BLOCKING_READS
+    )
 
 
 async def local_workspaces(db: AsyncSession, user_id: str) -> Sandboxes | None:
@@ -98,7 +126,10 @@ class Services:
     """Each user's sandboxes, on their own Daytona account (ADR-072)."""
     providers: ProviderSource
     redis: Redis
-    """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
+    """The Redis client for commands, at most `redis_max_connections` at once; never for a read that blocks."""
+    hub: StreamHub
+    """Follows every Stream this process listens to with one Redis connection (ADR-075); run events go through
+    `runs`, this is for other Streams (the test page's)."""
     tasks: TaskManager
     """Background tasks started by this process's runs, and the sweep of dead servers' tasks (ADR-055)."""
     composio: Composio | None = None
@@ -132,9 +163,11 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
                     log.info("Saved the %s key from the environment as the local user's.", provider)
     # Langfuse traces of each run (ADR-018); a no-op without keys.
     tracer = Tracer.from_settings(settings)
-    # Run events, stop/steer requests and the queue's doorbell, shared by every process (ADR-029, ADR-037).
-    # redis-py's default 5 s socket timeout would cut off a read that blocks for 5 s waiting for events.
-    redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=SOCKET_TIMEOUT_SECONDS)
+    # Run events, stop/steer requests and the queue's doorbell, shared by every process (ADR-029, ADR-037), on two
+    # clients (ADR-075): a few connections for commands, and one for the hub's read of every Stream (plus a worker's
+    # doorbell), so reads that wait never take the connections commands need.
+    redis = command_client(settings.redis_url, settings.redis_max_connections)
+    reader = blocking_client(settings.redis_url)
     try:
         await redis.ping()
     except RedisConnectionError as exc:
@@ -144,9 +177,14 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         raise RuntimeError(
             f"No Redis at {where}. Locally, `bash scripts/db.sh` (or `pnpm dev:api`) starts it."
         ) from exc
+    # The wake Stream is this process's alone: a random name, so a restart or a second process never shares it.
+    hub = StreamHub(reader, redis, wake_key=f"{settings.redis_prefix}hub:{uuid.uuid4().hex}:wake")
+    hub.open()
     runs = RunManager(
         db_factory,
         redis,
+        hub=hub,
+        reader=reader,
         prefix=settings.redis_prefix,
         tracer=tracer,
         max_per_user=settings.max_runs_per_user,
@@ -191,6 +229,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             sandboxes=sandboxes,
             providers=keyed_providers(settings, box),
             redis=redis,
+            hub=hub,
             tasks=tasks,
             composio=Composio(settings.composio_api_key, db_factory) if settings.composio_api_key else None,
         )
@@ -205,5 +244,8 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             await daytona.close()  # after the runs, which use it until they stop
         # After the runs stop, so their last observations are sent too; off the event loop, since it blocks.
         await asyncify(tracer.shutdown)()
+        # After the runs too, which follow Streams until they stop; streams still open are cut, and resume elsewhere.
+        await hub.close()
+        await reader.aclose()
         await redis.aclose()
         await engine.dispose()

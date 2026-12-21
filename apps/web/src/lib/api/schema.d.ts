@@ -885,7 +885,7 @@ export interface paths {
          * @description The Stream's numbers as SSE, from the start or after `Last-Event-ID`, live until the end marker.
          *
          *     Each event's `id` is its Redis entry id: send the last one back as `Last-Event-ID` after a dropped
-         *     connection to get only the numbers after it.
+         *     connection to get only the numbers after it. One that isn't an entry id starts from the beginning.
          */
         get: operations["follow_number_stream_quicktest_streams__stream_id__events_get"];
         put?: never;

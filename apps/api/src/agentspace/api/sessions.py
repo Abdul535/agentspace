@@ -45,6 +45,7 @@ from agentspace.session.db import release
 from agentspace.session.models import SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.skills.shelf import load_shelf
+from agentspace.stream_hub import FeedCut
 from agentspace.tools import TOOL_SETS, ToolSetName
 from agentspace.workspace.browse import Away, SessionFiles, open_files
 from agentspace.workspace.sandboxes import Sandboxes, sandbox_skill, skills_folder
@@ -503,9 +504,16 @@ async def compact_session(
 
 
 async def stream(runs: RunManager, session_id: str, run_id: str, after: str) -> AsyncIterator[ServerSentEvent]:
-    """The run's events after Stream entry `after` as SSE, each with its id so the client can resume after it."""
-    async for entry in runs.follow(session_id, run_id, after):
-        yield ServerSentEvent(data=entry.event, id=entry.id)
+    """The run's events after Stream entry `after` as SSE, each with its id so the client can resume after it.
+
+    Cut off here (the client fell too far behind, or this server is shutting down), the stream just ends early: the
+    client follows again from the last id it got, as after any dropped connection (ADR-028, ADR-075).
+    """
+    try:
+        async for entry in runs.follow(session_id, run_id, after):
+            yield ServerSentEvent(data=entry.event, id=entry.id)
+    except FeedCut:
+        return
 
 
 @router.get(

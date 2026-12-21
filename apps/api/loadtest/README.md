@@ -105,10 +105,12 @@ servers and drop the database when done.
   Postgres server's; each server process's open Postgres and Redis connections, CPU (100% is one core) and memory;
   Redis's connected and blocked clients, connections refused, commands run (in all, the fastest second, per run) and
   the most-run commands. With the default settings, a process at 10 Postgres connections has its whole pool open
-  (5 + 5 overflow): another request waits up to 10 s for one, then fails. At 100 Redis connections it has its whole
-  redis-py pool (100 by default): another command fails with `Too many connections`. Redis's own numbers cover the
-  whole Redis server, which every checkout's dev servers share, so keep other servers quiet while measuring; the
-  process lines count only the run's own servers.
+  (5 + 5 overflow): another request waits up to 10 s for one, then fails. Its Redis connections are one for the
+  stream hub's read of every Stream it follows (two in a worker, with the doorbell's) and at most
+  `AGENTSPACE_REDIS_MAX_CONNECTIONS` (3) for commands; a command that finds those busy waits up to 5 s for one, then
+  fails with `No connection available` (ADR-075). Redis's own numbers cover the whole Redis server, which every
+  checkout's dev servers share, so keep other servers quiet while measuring; the process lines count only the run's
+  own servers.
 - Exceptions the servers it started logged during the load, by kind: the causes behind the client's errors.
 - The load tester's own CPU: near 100% means the tool, not the API, was the bottleneck; use smaller sizes.
 

@@ -1,6 +1,6 @@
 # ADR-029 — Runs across several API servers: a `runs` table in Postgres, events and control in Redis Streams
 
-- **Status:** Accepted; superseded in part by ADR-037 (runs are queued by the API and driven by workers; "claim, then release" becomes one enqueue transaction; "active" means `queued` or `running`)
+- **Status:** Accepted; superseded in part by ADR-037 (runs are queued by the API and driven by workers; "claim, then release" becomes one enqueue transaction; "active" means `queued` or `running`), and by ADR-075 (a server reads every Stream it follows, events and control, with one shared `XREAD BLOCK` instead of one loop per stream; a lost end marker is found by one query per heartbeat)
 - **Date:** 2026-11-22
 - **Deciders:** project owner
 
