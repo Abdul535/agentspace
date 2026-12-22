@@ -1,6 +1,8 @@
 # ADR-085 — Request budgets per user: a token bucket in Redis, a 429 the web app counts down
 
-- **Status:** Accepted
+- **Status:** Accepted; §4 superseded in part by ADR-087 (a request Redis can't count goes on each server's own count
+  in memory, every budget included, instead of going uncounted; only Redis failing, never a wait for a connection,
+  stops the limiter asking Redis for 5 s)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #11; the defaults and the measurements behind them are recorded here;
   supersedes in part ADR-026, its "no request rate limit")

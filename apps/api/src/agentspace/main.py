@@ -41,7 +41,7 @@ from agentspace.open_streams import CountOpenStreams, OpenStreams
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
-from agentspace.rate_limits import RateLimiter
+from agentspace.rate_limits import RateLimiter, limiter_client
 from agentspace.services import open_services
 from agentspace.terminal.computer import Computer, NoComputer, find_computer
 from agentspace.terminal.hub import TerminalHub
@@ -71,10 +71,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.runs = services.runs
             app.state.tasks = services.tasks
             app.state.mcp = services.mcp
-            # Each user's request budgets (ADR-085), counted on the command client.
+            # Each user's request budgets (ADR-085), counted on a Redis client of their own: a flood of requests waits
+            # for its connections, never for the command client's, which run starts, Stop and terminals need (ADR-087).
+            limiter_redis = limiter_client(settings.redis_url) if settings.enable_rate_limits else None
             app.state.rate_limiter = (
-                RateLimiter(services.redis, settings.redis_prefix, settings.rate_budgets, redis_url=settings.redis_url)
-                if settings.enable_rate_limits
+                RateLimiter(limiter_redis, settings.redis_prefix, settings.rate_budgets, redis_url=settings.redis_url)
+                if limiter_redis is not None
                 else None
             )
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
@@ -121,6 +123,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 # Stop taking runs first; leaving `open_services` then drains the ones going (ADR-030 §3).
                 if worker is not None:
                     await worker.close()
+                if limiter_redis is not None:
+                    await limiter_redis.aclose()
 
     app = FastAPI(title="agentspace", lifespan=lifespan)
     # Set here, not in lifespan, so tests can swap in a verifier with their own keys (ADR-024).

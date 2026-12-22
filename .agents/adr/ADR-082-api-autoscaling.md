@@ -1,6 +1,7 @@
 # ADR-082 — The API runs 2 to `api_max` tasks, scaled on CPU and open streams
 
-- **Status:** Accepted
+- **Status:** Accepted; §7 superseded in part by ADR-087 (each API process also opens the rate limiter's own 4 Redis
+  connections: 8 at most)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #3; the targets and the measurements behind them are recorded here)
 

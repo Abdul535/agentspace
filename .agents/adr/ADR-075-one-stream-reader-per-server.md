@@ -1,6 +1,7 @@
 # ADR-075 — One Redis read per server for every Stream it follows
 
-- **Status:** Accepted
+- **Status:** Accepted; §7 superseded in part by ADR-087 (the rate limiter has a Redis client of its own, 4
+  connections, so an API server holds at most 8)
 - **Date:** 2026-12-21
 - **Deciders:** project owner (scaling to-do #2; the defaults are recorded here)
 
