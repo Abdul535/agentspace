@@ -88,7 +88,8 @@ on staging.
    macOS or Homebrew).
 4. **The two connection URLs of the environment you're setting up** at hand. `set-secrets.sh` asks for them:
    - `AGENTSPACE_DATABASE_URL`: in Supabase, go to Connect → **Session pooler** (port 5432, not the direct
-     connection: Fargate has no IPv6), and change `postgresql://` to `postgresql+asyncpg://`.
+     connection: Fargate has no IPv6), and change `postgresql://` to `postgresql+asyncpg://`. The tasks reach the
+     transaction pooler on the same host's port 6543 by themselves (ADR-081).
    - `AGENTSPACE_REDIS_URL`: the Upstash `rediss://default:…@….upstash.io:6379` URL.
 
 ## Things only the owner can do
@@ -205,6 +206,11 @@ Edit the `.tf` files (or an environment's `env/<env>.tfvars`), then run `ENV=<en
   so the setting is written down: `alert_email = "you@example.com"` (then click the link AWS emails you),
   `workers_max = 8` (or `workers_min`, `worker_slots`).
 - **Tracing:** `langfuse_enabled = true`, apply, then run `set-secrets.sh` and deploy.
+- **Database connections** (ADR-081, `database.tf`): more workers or API tasks, or a bigger `db_pool_size`, count
+  against what the project's poolers serve, and `plan` stops with the numbers when a deploy's tasks could need more.
+  Each task's pool goes through the transaction pooler (`db_transaction_pooler`); its heartbeat and the migrations
+  use the session pooler. If the project's Pool Size or Max Client Connections (Supabase → Database → Settings →
+  Connection pooling) aren't 15 and 200, set `db_session_clients` and `db_transaction_clients` to them.
 - **A sandbox per session** (ADR-035): `sandboxes_enabled = true`, apply, then deploy. There is no
   Daytona secret: each user saves their own key in the app and pays for their sandboxes (ADR-072). Files then live in each
   session's sandbox and survive deploys, and `bash` is on for every user.
@@ -233,6 +239,8 @@ With `export AWS_PROFILE=agentspace AWS_REGION=ap-southeast-1 E=prod` set (or `E
 | "never ran on staging" | Production found no `staged-` image for this code. Deploy the same code to staging first (`dev`), or check that `main` has nothing `dev` lacks |
 | "isn't on origin/main" | You're deploying a commit that isn't merged into `main`. `git switch main && git pull` |
 | Bad `tf.sh apply` | The state bucket is versioned: an older state can be restored from the S3 console |
+| `max clients reached` in the logs | More connections than a Supabase pooler serves: check `db_session_clients` and `db_transaction_clients` against the project's pooler settings (ADR-081) |
+| `ESESSIONLEAK` in the logs | A query left a setting on the session, which the transaction pooler refuses: make it last only the transaction (`SET LOCAL`, `pg_advisory_xact_lock`), ADR-081 |
 
 A rollback only rolls back the code, not the database. That's one more reason a migration only adds: the old code
 still works on the new tables.

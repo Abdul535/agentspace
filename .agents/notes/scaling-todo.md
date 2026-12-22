@@ -33,7 +33,7 @@ them).
 - [ ] 10. Scheduled runs queue ahead of people typing
 - [ ] 11. No request rate limits
 - [ ] 12. Big files held in memory; output files stored in Postgres
-- [ ] 13. Database connections multiply with every server
+- [x] 13. Database connections multiply with every server
 - [ ] 14. The memory reflector scans every chat and falls behind with many users
 
 ---
@@ -413,6 +413,14 @@ ADR-030 §5.
 
 **Done when:** there's a written budget, and a load test at the most tasks stays inside it.
 
+**Fixed:** ADR-081 writes the budget down (11 connections per process, twice the tasks during a deploy), Terraform's
+plan and each process's startup refuse sizes over it, and each task's pool now goes through Supabase's transaction
+pooler (heartbeat and migrations stay on the session pooler), with the statement timeout set per transaction, since
+Supavisor had dropped it, and nothing left on a pooled connection. Through a local Supavisor (Pool Size 15) with 2
+APIs and 2 workers, `burst-send` 50 went from 21 of 50 answered (`EMAXCONNSESSION`) to 50 of 50 with Postgres at 20
+connections, and `steady` from 169 failed requests to none; left out: production's real pooler settings (owner steps
+in ADR-081) and the ~14 ms a request gains through the pooler locally.
+
 ## 14. The memory reflector scans every chat and falls behind
 
 **What breaks:** every 5 minutes, each worker's reflector runs a query that groups by user all top-level chats quiet
@@ -435,4 +443,5 @@ day. This is a delay, not an outage.
 - **Vercel in front of the API:** API calls and chat streams go through the web app's `/api/*` rewrite. Check
   Vercel's limits for long streams on external rewrites before traffic grows.
 - **Upstash plan limits:** the Fixed plan's maximum connections and commands per second, against #2 and #6.
-- **Supabase plan limits:** the pooler's client and pool sizes for the current compute size, against #13.
+- **Supabase plan limits:** the pooler's client and pool sizes for the current compute size, against #13. The
+  published ones are in ADR-081, which assumes 15 and 200; production's own are an owner step there.

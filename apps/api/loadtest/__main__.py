@@ -84,6 +84,12 @@ def parse_args() -> argparse.Namespace:
     )
     servers.add_argument("--keep", action="store_true", help="keep the run's database and data folder afterwards")
     servers.add_argument("--sample-ms", type=int, default=250, help="how often to read the server numbers (250)")
+    servers.add_argument(
+        "--apis",
+        type=int,
+        help="API servers to start side by side, each simulated user on one of them in turn (1; terminal-reload: 2)",
+    )
+    servers.add_argument("--workers", type=int, default=1, help="run workers to start side by side (1)")
 
     parser = argparse.ArgumentParser(prog="python -m loadtest", description=__doc__)
     scenarios = parser.add_subparsers(dest="scenario", required=True, metavar="scenario")
@@ -134,9 +140,11 @@ def parse_args() -> argparse.Namespace:
         "terminal-reload", parents=[servers], help="a terminal's page reloaded on each API server in turn (item #8)"
     )
     terminal.add_argument("--reloads", type=int, default=20, help="times the page is reloaded (20)")
-    terminal.add_argument("--apis", type=int, default=2, help="API servers the reloads take turns on (2)")
 
     args = parser.parse_args()
+    if args.apis is None:
+        # The reloads take turns on the API servers, so that scenario needs two.
+        args.apis = 2 if args.scenario == "terminal-reload" else 1
     check(parser, args)
     return args
 
@@ -153,7 +161,7 @@ def add_shape(parser: argparse.ArgumentParser, default: ReplyShape) -> None:
 
 def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Stop with a usage error for a size out of range or flags that don't go together."""
-    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens", "reloads", "apis")
+    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens", "reloads", "apis", "workers")
     sizes = {name: getattr(args, name, None) for name in names}
     for name, value in sizes.items():
         least = 0 if name in ("churn", "images") else 1
@@ -180,8 +188,9 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--api-pid goes with --api-url")
     if args.scenario == "terminal-reload" and args.api_url is not None:
         parser.error("terminal-reload starts its own API servers, to reload across them; not with --api-url")
-    if args.api_url is not None and (args.worker_slots is not None or args.env or args.keep):
-        parser.error("--worker-slots, --env and --keep set up the servers this tool starts; not with --api-url")
+    starts_more = args.apis != 1 or args.workers != 1
+    if args.api_url is not None and (args.worker_slots is not None or args.env or args.keep or starts_more):
+        parser.error("--worker-slots, --env, --keep, --apis and --workers set up the servers it starts; not --api-url")
     if args.worker_slots is not None and args.worker_slots < 1:
         parser.error("--worker-slots must be at least 1")
     for item in args.env:
@@ -215,13 +224,17 @@ async def run(args: argparse.Namespace) -> int:
             servers = await stack.enter_async_context(start_servers(args, settings, run_dir))
             timeout = httpx.Timeout(10, read=60, pool=None)
             limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
-            http = await stack.enter_async_context(
-                httpx.AsyncClient(base_url=servers.url, timeout=timeout, limits=limits)
+            # One client per API server, the first one's first: each simulated user calls one of them.
+            https = [
+                await stack.enter_async_context(httpx.AsyncClient(base_url=url, timeout=timeout, limits=limits))
+                for url in servers.apis
+            ]
+            probe = Probe(
+                servers.database_url, servers.redis_url, servers.processes, servers.logs, pooler_port(args, settings)
             )
-            probe = Probe(servers.database_url, servers.redis_url, servers.processes, servers.logs)
             # TS: partial(Sampler, probe, every) is `() => new Sampler(probe, every)`: a new sampler on each call.
             measure = partial(Sampler, probe, args.sample_ms / 1000)
-            bench = Bench(http, recorder, servers.signin, measure, servers.database_url, servers.apis)
+            bench = Bench(https[0], recorder, servers.signin, measure, servers.database_url, servers.apis, tuple(https))
             outcome = await scenario(args)(bench)
     except (LaunchError, ScenarioError) as exc:
         print(f"The scenario couldn't run: {exc}\nLogs: {run_dir}", file=sys.stderr)
@@ -242,13 +255,17 @@ async def start_servers(args: argparse.Namespace, settings: Settings, run_dir: P
     if args.api_url is None:
         # TS: Object.fromEntries of [key, value] pairs; split("=", 1) keeps a later "=" in the value, unlike JS.
         extra_env = dict(item.split("=", 1) for item in args.env)
-        apis = 1
         if args.scenario == "terminal-reload":
             # The terminal needs local shells; `--env` can still turn them off, to see the refusal.
             extra_env = {"AGENTSPACE_ENABLE_BASH": "true", **extra_env}
-            apis = args.apis
         async with launch(
-            run_dir, settings, worker_slots=worker_slots(args), extra_env=extra_env, keep=args.keep, apis=apis
+            run_dir,
+            settings,
+            worker_slots=worker_slots(args),
+            extra_env=extra_env,
+            keep=args.keep,
+            apis=args.apis,
+            workers=args.workers,
         ) as servers:
             yield servers
         return
@@ -301,6 +318,14 @@ def worker_slots(args: argparse.Namespace) -> int:
             return 1  # they start no runs
         case _:
             return args.users
+
+
+def pooler_port(args: argparse.Namespace, settings: Settings) -> int | None:
+    """The transaction pooler port the servers' pools use (ADR-081): `--env`'s, else the settings'; None for none."""
+    extra_env = dict(item.split("=", 1) for item in args.env)
+    port = extra_env.get("AGENTSPACE_DATABASE_TRANSACTION_POOLER_PORT", "")
+    # A value that isn't a number stops the servers at startup, with the settings' own error.
+    return int(port) if port.isdigit() else settings.database_transaction_pooler_port
 
 
 def build_report(

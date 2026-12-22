@@ -313,6 +313,9 @@ class Report:
                 f"  {label} process: {peak(f'{label}.pg')} Postgres and {peak(f'{label}.redis')} Redis connections; "
                 f"CPU {peak(f'{label}.cpu', unit='%')} at peak{average}; memory {peak(f'{label}.mem_mb', unit=' MB')}"
             )
+        if len(self.processes) > 1:
+            # Summed per sample, then the peak: what the connection budget counts at one moment (ADR-081).
+            lines.append(f"  all {len(self.processes)} processes: {peak('servers.pg')} Postgres connections at once")
         commands = sum(self.commands.values())
         per_run = f", about {commands / self.runs:,.0f} per run" if self.runs else ""
         fastest = counter(samples, "redis.commands", own_per_sample=1).peak_per_second

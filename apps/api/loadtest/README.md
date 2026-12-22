@@ -21,9 +21,10 @@ when nothing failed, 1 when the load hit errors, and 2 when the scenario couldn'
 
 For each run the tool starts, and afterwards stops and deletes:
 
-- one API process, as the production image runs it: uvicorn, no reload, no embedded worker (`terminal-reload` starts
-  `--apis` of them, 2 by default, on the same database and Redis, like API tasks behind the load balancer);
-- one run worker process (ADR-037), as production runs it beside the API;
+- one API process, as the production image runs it: uvicorn, no reload, no embedded worker. `--apis 2` starts two
+  on the same database and Redis, like API tasks behind the load balancer, each simulated user calling one of them in
+  turn (`terminal-reload` starts 2 by default);
+- one run worker process (ADR-037), as production runs it beside the API; `--workers 2` starts two;
 - a fresh database `agentspace_loadtest_<run>` on the local Postgres and the Redis key prefix
   `agentspace-loadtest:<run>:`, so the dev database and other checkouts are untouched (`--keep` keeps the database
   and the chats' data folder).
@@ -61,6 +62,12 @@ Settings that differ from a plain `pnpm dev:api`, and why:
 
 Any other setting can be changed for one run with `--env`, for example `--env AGENTSPACE_DATABASE_POOL_SIZE=10` to see
 whether a bigger pool moves a cliff. The report's first lines list the code version and the settings that ran.
+
+### Through a pooler
+
+To measure the connection budget (ADR-081), point `AGENTSPACE_DATABASE_URL` at a local Supavisor's session port and
+add `--env AGENTSPACE_DATABASE_TRANSACTION_POOLER_PORT=<its transaction port>`. The run's database line then counts
+the Postgres connections the pooler opened, and each process line the connections the process opened to either port.
 
 ### Against servers you started yourself
 
@@ -124,13 +131,14 @@ servers and drop the database when done.
   parentheses: the run database's Postgres connections (in use, idle in a transaction, waiting on a lock) and the whole
   Postgres server's; each server process's open Postgres and Redis connections, CPU (100% is one core) and memory;
   Redis's connected and blocked clients, connections refused, commands run (in all, the fastest second, per run) and
-  the most-run commands. With the default settings, a process at 10 Postgres connections has its whole pool open
-  (5 + 5 overflow): another request waits up to 10 s for one, then fails. Its Redis connections are one for the
-  stream hub's read of every Stream it follows (two in a worker, with the doorbell's) and at most
-  `AGENTSPACE_REDIS_MAX_CONNECTIONS` (3) for commands; a command that finds those busy waits up to 5 s for one, then
-  fails with `No connection available` (ADR-075). Redis's own numbers cover the whole Redis server, which every
-  checkout's dev servers share, so keep other servers quiet while measuring; the process lines count only the run's
-  own servers.
+  the most-run commands. With the default settings, a process at 11 Postgres connections has its whole pool open
+  (5 + 5 overflow) and the heartbeat's one (ADR-079): another request waits up to 10 s for one, then fails. With more
+  than one process, `all N processes` is the most they held at one moment, which the connection budget counts. Its
+  Redis connections are one for the stream hub's read of every Stream it follows (two in a worker, with the
+  doorbell's) and at most `AGENTSPACE_REDIS_MAX_CONNECTIONS` (3) for commands; a command that finds those busy waits
+  up to 5 s for one, then fails with `No connection available` (ADR-075). Redis's own numbers cover the whole Redis
+  server, which every checkout's dev servers share, so keep other servers quiet while measuring; the process lines
+  count only the run's own servers.
 - Exceptions the servers it started logged during the load, by kind: the causes behind the client's errors.
 - The load tester's own CPU: near 100% means the tool, not the API, was the bottleneck; use smaller sizes.
 

@@ -84,6 +84,44 @@ variable "worker_slots" {
   default     = 8
 }
 
+variable "api_max" {
+  description = "Most API tasks at once outside a deploy. `deploy.sh` runs 1 (ADR-030 §1); raise this before running more, so the database budget counts them (database.tf)."
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.api_max >= 1
+    error_message = "api_max must be at least 1."
+  }
+}
+
+variable "db_pool_size" {
+  description = "Database connections each API and worker task keeps open, and as many more when it's busy (AGENTSPACE_DATABASE_POOL_SIZE). Counted in the database budget (database.tf)."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.db_pool_size >= 1
+    error_message = "db_pool_size must be at least 1."
+  }
+}
+
+variable "db_transaction_pooler" {
+  description = "Send each task's pool through Supabase's transaction pooler (port 6543 on DATABASE_URL's host), where every task shares a few Postgres connections, instead of the session pooler, where each is a Postgres connection of its own (ADR-081)."
+  type        = bool
+  default     = false
+}
+
+variable "db_session_clients" {
+  description = "Clients the session pooler (DATABASE_URL) serves at once, each one a Postgres connection: the project's Pool Size (Supabase → Database → Settings → Connection pooling; 15 by default up to the Medium compute size)."
+  type        = number
+  default     = 15
+}
+
+variable "db_transaction_clients" {
+  description = "Clients the transaction pooler serves at once: the project's Max Client Connections (Supabase → Database → Settings → Connection pooling; 200 on the Nano and Micro compute sizes, 400 on Small)."
+  type        = number
+  default     = 200
+}
+
 variable "alert_email" {
   description = "Email for alarms (runs waiting too long, no worker reporting). Empty: alarms show in the console only."
   type        = string

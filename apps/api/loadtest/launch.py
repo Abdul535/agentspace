@@ -1,9 +1,9 @@
-"""Starts the API and one run worker for a load test, the way production runs them, and stops them afterwards.
+"""Starts the API and the run workers for a load test, the way production runs them, and stops them afterwards.
 
 Each run gets a fresh database (`agentspace_loadtest_<run>` on the local Postgres) and its own Redis key prefix,
 both deleted at the end, so it never touches the dev database or another run. The API is one uvicorn process without
 reload and without the embedded worker (or several, side by side on that database and Redis, like tasks behind the
-load balancer); the worker is a separate process, as in production (ADR-037). They answer with the load-test model
+load balancer); each worker is a separate process, as in production (ADR-037). They answer with the load-test model
 (`fake_model.py`) and accept the tokens this run signs (ADR-066 §2).
 """
 
@@ -79,7 +79,7 @@ class Servers:
     database_url: str
     redis_url: str
     processes: dict[str, int]
-    """Their pids by label (`api`, `api2`..., `worker`), for the sampler."""
+    """Their pids by label (`api`, `api2`..., `worker`, `worker2`...), for the sampler."""
     logs: dict[str, Path]
     """Their log files, by the same labels."""
     signin: SignIn | None
@@ -96,10 +96,17 @@ class Servers:
 # TS: turns a generator into an `async with` resource: code before `yield` sets up, code after it cleans up.
 @asynccontextmanager
 async def launch(
-    run_dir: Path, settings: Settings, *, worker_slots: int, extra_env: dict[str, str], keep: bool, apis: int = 1
+    run_dir: Path,
+    settings: Settings,
+    *,
+    worker_slots: int,
+    extra_env: dict[str, str],
+    keep: bool,
+    apis: int = 1,
+    workers: int = 1,
 ) -> AsyncGenerator[Servers]:
-    """Start `apis` APIs and the worker for one run and yield them; stopped at the end, their database and data deleted
-    unless `keep`."""
+    """Start `apis` APIs and `workers` workers for one run and yield them; stopped at the end, their database and data
+    deleted unless `keep`."""
     run_id = run_dir.name.replace("-", "_")
     database = f"agentspace_loadtest_{run_id}"[:63]
     redis_prefix = f"agentspace-loadtest:{run_id}:"
@@ -141,13 +148,14 @@ async def launch(
             cleanup.push_async_callback(stop, api)
             await wait_until_healthy(url, api, logs[label])
             processes[label] = api.pid
-        worker_log = run_dir / "worker.log"
         worker_env = {**env, "AGENTSPACE_AUTO_MIGRATE": "false"}
-        worker = await start([sys.executable, "-m", "loadtest.worker"], worker_env, worker_log)
-        cleanup.push_async_callback(stop, worker)
-        await wait_for_line(worker, worker_log, READY)
-        processes["worker"] = worker.pid
-        logs["worker"] = worker_log
+        for index in range(workers):
+            label = "worker" if index == 0 else f"worker{index + 1}"
+            logs[label] = run_dir / f"{label}.log"
+            worker = await start([sys.executable, "-m", "loadtest.worker"], worker_env, logs[label])
+            cleanup.push_async_callback(stop, worker)
+            await wait_for_line(worker, logs[label], READY)
+            processes[label] = worker.pid
         yield Servers(urls[0], database_url, settings.redis_url, processes, logs, signin, urls)
 
 

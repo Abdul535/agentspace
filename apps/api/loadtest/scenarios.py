@@ -13,12 +13,13 @@
 
 import asyncio
 import contextlib
+import itertools
 import json
 import random
 import re
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from functools import partial
 
 import httpx
@@ -27,7 +28,7 @@ from websockets.exceptions import WebSocketException
 from websockets.typing import Subprotocol
 
 from agentspace.evals.signin import SignIn
-from loadtest.client import REQUEST_SECONDS, SEND, Api
+from loadtest.client import SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
 from loadtest.report import Call, Recorder, error_summary
 from loadtest.sampler import Sampler
@@ -77,11 +78,19 @@ class Bench:
     """The database under test, for a scenario that writes its chats' history straight into it."""
     apis: tuple[str, ...]
     """Every API server's address, the one `http` calls first."""
+    https: tuple[httpx.AsyncClient, ...] = ()
+    """A client per API server, in the order of `apis`; empty for `http` alone."""
+    users_made: Iterator[int] = field(default_factory=itertools.count)
+    """Counts the users made, so each new one calls the next API server in turn."""
 
     def user(self) -> Api:
-        """A new simulated user: a fresh user id with its own token, or the local user on a no-login API."""
+        """A new simulated user: a fresh user id with its own token, or the local user on a no-login API.
+
+        Each calls one API server, the next one in turn from the first, as a load balancer spreads browsers.
+        """
         token = self.signin.token(str(uuid.uuid4())) if self.signin is not None else None
-        return Api(self.http, self.recorder, token)
+        clients = self.https or (self.http,)
+        return Api(clients[next(self.users_made) % len(clients)], self.recorder, token)
 
     @property  # TS: a getter: `bench.people`, no call
     def people(self) -> str:
@@ -350,30 +359,26 @@ async def terminal_reload(bench: Bench, *, reloads: int) -> Outcome:
     A reload works when it gets the same shell back: attached, its earlier output replayed from the start (a reloaded
     page has none), and a command answered by the same shell process.
     """
-    async with contextlib.AsyncExitStack() as clients:
-        https = [bench.http] + [
-            await clients.enter_async_context(httpx.AsyncClient(base_url=url, timeout=REQUEST_SECONDS))
-            for url in bench.apis[1:]
-        ]
-        user = bench.user()
-        users = [user.on(http) for http in https]
-        sockets = [socket_url(url) for url in bench.apis]
-        chat = await user.create_chat(MODEL)
-        granted = await user.terminal_ticket(chat, {"cols": 80, "rows": 24}) if chat else None
-        if chat is None or granted is None or granted.get("status") != "ready":
-            raise ScenarioError(f"couldn't get a terminal ({granted}): {error_summary(bench.recorder.calls)}")
-        terminal_id: str = granted["terminal_id"]
-        opened = bench.recorder.begin(OPEN_TERMINAL)
-        output = await shell_answer(sockets[0], granted["ticket"], b"echo PID=$$\n", SHELL_PID, opened)
-        found = SHELL_PID.search(output or b"")
-        if found is None:
-            raise ScenarioError(f"the new shell didn't answer: {opened.error} {opened.detail}")
-        pid = found.group(1).decode()
-        bench.recorder.phase = "load"
-        async with bench.measure() as sampler:
-            for reload in range(reloads):
-                server = (reload + 1) % len(users)
-                await reload_terminal(users[server], sockets[server], chat, terminal_id, pid, reload)
+    # The same person on each server: the first opens the terminal, the reloads take turns from the second.
+    user = bench.user().on(bench.http)
+    users = [user.on(http) for http in bench.https or (bench.http,)]
+    sockets = [socket_url(url) for url in bench.apis]
+    chat = await user.create_chat(MODEL)
+    granted = await user.terminal_ticket(chat, {"cols": 80, "rows": 24}) if chat else None
+    if chat is None or granted is None or granted.get("status") != "ready":
+        raise ScenarioError(f"couldn't get a terminal ({granted}): {error_summary(bench.recorder.calls)}")
+    terminal_id: str = granted["terminal_id"]
+    opened = bench.recorder.begin(OPEN_TERMINAL)
+    output = await shell_answer(sockets[0], granted["ticket"], b"echo PID=$$\n", SHELL_PID, opened)
+    found = SHELL_PID.search(output or b"")
+    if found is None:
+        raise ScenarioError(f"the new shell didn't answer: {opened.error} {opened.detail}")
+    pid = found.group(1).decode()
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler:
+        for reload in range(reloads):
+            server = (reload + 1) % len(users)
+            await reload_terminal(users[server], sockets[server], chat, terminal_id, pid, reload)
     same = sum(call.ok for call in bench.recorder.of("load") if call.route == RELOAD_TERMINAL)
     return Outcome(
         title=f"terminal-reload: a terminal's page reloaded {reloads} times across {len(bench.apis)} API servers",

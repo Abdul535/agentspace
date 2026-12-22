@@ -152,6 +152,9 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         settings.database_url,
         pool_size=settings.database_pool_size,
         statement_timeout_ms=settings.database_statement_timeout_ms,
+        # Requests and runs through the transaction pooler when one is set (ADR-081); the migrations above and the
+        # heartbeat below keep `database_url`.
+        transaction_pooler_port=settings.database_transaction_pooler_port,
     )
     db_factory = session_factory(engine)
     # One more connection, for heartbeats alone: a slow database that fills the pool above can't make this

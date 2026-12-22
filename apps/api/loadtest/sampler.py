@@ -55,6 +55,9 @@ class Probe:
     """Server processes to watch, by label (`api`, `worker`) to pid; empty when they weren't started by us."""
     logs: dict[str, Path] = field(default_factory=dict)
     """Their log files, by the same labels; what they log while sampling is searched for exceptions."""
+    pooler_port: int | None = None
+    """The transaction pooler's port when the servers' pools go through one (ADR-081), on the database's host: a
+    process's connections to it count as Postgres connections too."""
 
 
 def admin_url(database_url: str) -> str:
@@ -84,7 +87,9 @@ class Sampler:
         self._postgres: asyncpg.Connection | None = None
         self._redis: Redis | None = None
         self._processes: dict[str, psutil.Process] = {}
-        self._ports = (make_url(probe.database_url).port or 5432, make_url(probe.redis_url).port or 6379)
+        database_port = make_url(probe.database_url).port or 5432
+        self._postgres_ports = {database_port} if probe.pooler_port is None else {database_port, probe.pooler_port}
+        self._redis_port = make_url(probe.redis_url).port or 6379
         self._commands_before: dict[str, int] = {}
         self._failed: set[str] = set()
 
@@ -206,8 +211,8 @@ class Sampler:
         return {name.removeprefix("cmdstat_"): int(stat["calls"]) for name, stat in stats.items()}
 
     def _process_numbers(self) -> dict[str, float]:
-        """Each watched process's Postgres and Redis sockets, CPU (100 = one core) and memory (MB)."""
-        postgres_port, redis_port = self._ports
+        """Each watched process's Postgres and Redis sockets, CPU (100 = one core) and memory (MB), and the servers'
+        Postgres sockets together (`servers.pg`), what the connection budget counts (ADR-081)."""
         values: dict[str, float] = {}
         for label, process in self._processes.items():
             try:
@@ -217,10 +222,13 @@ class Sampler:
                     if label == "client":
                         continue
                     ports = [c.raddr.port for c in process.net_connections(kind="tcp") if c.raddr]
-                values[f"{label}.pg"] = float(ports.count(postgres_port))
-                values[f"{label}.redis"] = float(ports.count(redis_port))
+                values[f"{label}.pg"] = float(sum(port in self._postgres_ports for port in ports))
+                values[f"{label}.redis"] = float(ports.count(self._redis_port))
             except psutil.Error as exc:
                 self._warn_once(label, exc)
+        servers = [values[f"{label}.pg"] for label in self._processes if f"{label}.pg" in values]
+        if servers:
+            values["servers.pg"] = sum(servers)
         return values
 
     def cpu_seconds(self, label: str) -> float | None:

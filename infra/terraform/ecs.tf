@@ -66,6 +66,8 @@ locals {
       # Each environment's metrics apart, so staging's queue never scales production's workers (ADR-040).
       { name = "AGENTSPACE_WORKER_METRICS_NAMESPACE", value = local.name },
     ],
+    # Pool size, pooler and each task's share of the database connection budget (database.tf, ADR-081).
+    local.database_environment,
     # Each session's files and commands in its own Daytona sandbox, named apart from dev and the other env (ADR-035).
     var.sandboxes_enabled ? [
       { name = "AGENTSPACE_WORKSPACE_BACKEND", value = "daytona" },

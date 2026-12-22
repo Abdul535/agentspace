@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agentspace.tools import ToolSetName
@@ -22,7 +22,14 @@ class Settings(BaseSettings):
     """A Postgres URL (ADR-027). The default is the shared dev database, `postgres` on the local Supabase that
     `pnpm dev:api` starts; a worktree that ran `pnpm db:own` sets its own in `.worktree.env`."""
     database_pool_size: int = Field(default=5, ge=1)
-    """Connections kept open per API process; up to as many more open when it's busy."""
+    """Connections kept open per process for requests and runs; up to as many more open when it's busy."""
+    database_transaction_pooler_port: int | None = Field(default=None, ge=1, le=65_535)
+    """Sends that pool to this port on `database_url`'s host: Supabase's transaction pooler (6543), which shares a
+    few Postgres connections among every server (ADR-081). The heartbeat's connection and the migrations stay on
+    `database_url`, the session pooler, where each client is a Postgres connection of its own. Unset: all on it."""
+    database_connection_budget: int | None = Field(default=None, ge=1)
+    """The most connections this process may open to `database_url`: its share of the session pooler's pool size,
+    which Terraform works out (ADR-081). Startup fails if `database_connections` is more. Unset: not checked."""
     database_statement_timeout_ms: int = Field(default=25_000, ge=1)
     """The longest one SQL statement may run before Postgres cancels it."""
     redis_url: str = "redis://127.0.0.1:55379/0"
@@ -225,6 +232,26 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = Field(default=None, validation_alias="LANGFUSE_SECRET_KEY")
     langfuse_base_url: str = Field(default="https://cloud.langfuse.com", validation_alias="LANGFUSE_BASE_URL")
     """The EU cloud by default; `https://us.cloud.langfuse.com` for the US one, or a self-hosted URL."""
+
+    # TS: runs once the fields are parsed, like zod's .superRefine() on the whole object.
+    @model_validator(mode="after")
+    def _pool_fits_the_budget(self) -> Self:
+        """Refuse pool settings that could open more connections than this process's budget (ADR-081)."""
+        budget = self.database_connection_budget
+        if budget is not None and self.database_connections > budget:
+            raise ValueError(
+                f"the database pool (AGENTSPACE_DATABASE_POOL_SIZE={self.database_pool_size}) and the heartbeat can "
+                f"open {self.database_connections} connections, over this process's budget of {budget} "
+                "(AGENTSPACE_DATABASE_CONNECTION_BUDGET): lower the pool size, or see ADR-081 to raise the budget"
+            )
+        return self
+
+    @property
+    def database_connections(self) -> int:
+        """The most connections this process opens to `database_url`: the pool and as many again in overflow
+        (`create_engine`) unless they go to the transaction pooler, and the heartbeat's (`create_heartbeat_engine`)."""
+        pool = 0 if self.database_transaction_pooler_port is not None else 2 * self.database_pool_size
+        return pool + 1
 
     @property
     def mcp_on(self) -> bool:
