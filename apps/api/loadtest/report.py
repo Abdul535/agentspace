@@ -239,6 +239,8 @@ MILESTONES = {
     "agent_start": "run started (a worker took it)",
     "first_text": "first piece of the reply",
     "agent_end": "run ended",
+    "socket_ready": "terminal attached (`ready`)",
+    "shell_answered": "the shell answered",
 }
 
 

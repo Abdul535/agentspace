@@ -68,6 +68,7 @@ resource "aws_lb_target_group" "api" {
     unhealthy_threshold = 3
   }
 
+  # Off: any task can serve any request, terminal sockets included (ADR-080).
   stickiness {
     type    = "lb_cookie"
     enabled = false

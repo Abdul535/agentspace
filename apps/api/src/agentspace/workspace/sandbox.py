@@ -76,6 +76,14 @@ class Terminal(Protocol):
         """End it and every process in it, and close the connection; best effort, never raises."""
         ...
 
+    async def detach(self) -> None:
+        """Close this connection but leave the shell running, for another to attach to (`Box.attach_terminal`).
+
+        A shell that can't outlive its connection (one on the API server's own machine) is killed instead. Best
+        effort, never raises; `wait` then returns None.
+        """
+        ...
+
 
 class Box(Protocol):
     """One running sandbox: files by absolute path, and commands.
@@ -117,14 +125,28 @@ class Box(Protocol):
         ...
 
     async def terminal(
-        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+        self,
+        *,
+        cwd: str,
+        env: Mapping[str, str],
+        on_output: OnBytes,
+        size: TerminalSize | None = None,
+        name: str | None = None,
     ) -> Terminal:
         """Open an interactive shell in `cwd`, `env` added to its environment, its output going to `on_output`.
 
         `size` is the terminal's starting size; None is a wide one for programs nobody watches (MCP servers).
+        `name` names the shell in the sandbox, for `attach_terminal`; None picks a unique one.
 
         `env` travels outside the URL and the command line (Daytona: a WebSocket subprotocol), so secrets
         stay out of access logs and `ps`. The terminal stays open until it is killed or its shell exits.
+        """
+        ...
+
+    async def attach_terminal(self, name: str, *, on_output: OnBytes) -> Terminal:
+        """A new connection to the running shell `name`, from now on: what it printed before is not sent again.
+
+        Raises `ToolError` when there is no such shell (it exited, was killed, or the sandbox stopped).
         """
         ...
 

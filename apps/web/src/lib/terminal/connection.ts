@@ -1,8 +1,8 @@
 import { api } from "@/lib/api/client";
 import type { components } from "@/lib/api/schema";
 
-// The in-browser terminal's connection (ADR-062): a ticket over HTTP, then the shell's bytes over a WebSocket.
-// Plain TypeScript, no React: `TerminalPanel` owns one and renders its `phase`.
+// The in-browser terminal's connection (ADR-062, ADR-080): a ticket over HTTP, then the shell's bytes over a WebSocket,
+// which may land on any API server. Plain TypeScript, no React: `TerminalPanel` owns one and renders its `phase`.
 
 type Schemas = components["schemas"];
 type AwayStatus = Schemas["TerminalAway"]["status"];
@@ -32,6 +32,7 @@ const CLOSE = {
   atCap: 4429,
   failed: 4500,
   lost: 4502,
+  moved: 4503,
 } as const;
 
 // What the panel says when a socket closes without the server's own `end` message (it was cut off first).
@@ -337,8 +338,15 @@ export class TerminalConnection {
           message: end?.message ?? "This terminal was opened in another tab.",
           canResume: true,
         });
-      case CLOSE.closed:
+      case CLOSE.moved:
+        // The server that ran the shell stopped and left it running: reconnect, and the next one picks it up.
+        return this.dropped();
       case CLOSE.restart:
+        // A restarting server cuts its sockets before it can say what became of the shell: reconnect to find out
+        // (a shell in a sandbox lives on; one on the server's own machine then says it ended).
+        if (!end && wasOpen) return this.dropped();
+        return this.ended(code, end);
+      case CLOSE.closed:
       case CLOSE.exited:
       case CLOSE.gone:
       case CLOSE.idle:
@@ -346,13 +354,7 @@ export class TerminalConnection {
       case CLOSE.failed:
       case CLOSE.lost:
       case CLOSE.origin:
-        this.forget();
-        return this.setPhase({
-          kind: "ended",
-          reason: end?.reason ?? FALLBACK[code].reason,
-          message: end?.message ?? FALLBACK[code].message,
-          canResume: false,
-        });
+        return this.ended(code, end);
       default:
         // No word from the server (1006 and friends): a dropped connection.
         if (wasOpen) return this.dropped();
@@ -362,6 +364,17 @@ export class TerminalConnection {
             "Couldn't reach the terminal. Check your connection and try again; if it keeps failing, tell whoever runs agentspace (their proxy may block WebSockets).",
         });
     }
+  }
+
+  // The shell is over: forget it and say how it ended, in the server's words when it sent them.
+  private ended(code: number, end: EndMessage | null): void {
+    this.forget();
+    this.setPhase({
+      kind: "ended",
+      reason: end?.reason ?? FALLBACK[code].reason,
+      message: end?.message ?? FALLBACK[code].message,
+      canResume: false,
+    });
   }
 
   // The connection dropped: wait (longer each time, and for the network to come back), then resume the terminal.

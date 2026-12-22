@@ -11,6 +11,7 @@ From `apps/api`, with the local Postgres and Redis up (`bash ../../scripts/db.sh
 uv run python -m loadtest burst-send     # 10 prompts at the same moment (item #1)
 uv run python -m loadtest open-streams   # 150 chat streams held open while runs start and stop (item #2)
 uv run python -m loadtest steady         # 20 people using the app for 60 s
+uv run python -m loadtest terminal-reload  # a terminal's page reloaded 20 times across 2 API servers (item #8)
 uv run python -m loadtest steady --help  # every scenario's sizes, such as --users 50 --duration 120
 ```
 
@@ -20,7 +21,8 @@ when nothing failed, 1 when the load hit errors, and 2 when the scenario couldn'
 
 For each run the tool starts, and afterwards stops and deletes:
 
-- one API process, as the production image runs it: uvicorn, no reload, no embedded worker;
+- one API process, as the production image runs it: uvicorn, no reload, no embedded worker (`terminal-reload` starts
+  `--apis` of them, 2 by default, on the same database and Redis, like API tasks behind the load balancer);
 - one run worker process (ADR-037), as production runs it beside the API;
 - a fresh database `agentspace_loadtest_<run>` on the local Postgres and the Redis key prefix
   `agentspace-loadtest:<run>:`, so the dev database and other checkouts are untouched (`--keep` keeps the database
@@ -54,7 +56,8 @@ Settings that differ from a plain `pnpm dev:api`, and why:
 - `AGENTSPACE_WORKER_CONCURRENCY`: one slot per simulated user who can have a run going (production: 8 per worker
   task), so runs never wait for a free slot and the API is what gets measured. Change it with `--worker-slots`.
 - `AGENTSPACE_EMBEDDED_WORKER=false`, as in production; the memory reflector, web tools, MCP and bash are off, so a
-  run measures only the scenario's load whatever your `.env` turns on.
+  run measures only the scenario's load whatever your `.env` turns on. `terminal-reload` turns bash on, since its
+  terminals are shells on this machine (the local workspace backend).
 
 Any other setting can be changed for one run with `--env`, for example `--env AGENTSPACE_DATABASE_POOL_SIZE=10` to see
 whether a bigger pool moves a cliff. The report's first lines list the code version and the settings that ran.
@@ -101,6 +104,11 @@ servers and drop the database when done.
   as the chat page opens it: the chat, its newest page of messages, undo points and tasks, then the chat's stream from
   the newest message. Measures item #5: what opening a long chat costs, in time, bytes and API CPU per open. With
   `--api-url`, the chat is written into the database `AGENTSPACE_DATABASE_URL` names, which must be that API's.
+- `terminal-reload`: one user opens a terminal on the first API server and notes its shell's process id, then reloads
+  the page `--reloads` times (20), each time on the next of the `--apis` servers (2) in turn, as a load balancer that
+  doesn't pin a browser would send it. Each reload asks that server for a ticket to resume the terminal, opens its
+  socket, waits for `ready` and types `echo $$`. Measures item #8: how many reloads got the same shell back (the
+  milestones: `terminal attached (ready)` and `the shell answered`). It can't run with `--api-url`.
 
 ## Reading the report
 

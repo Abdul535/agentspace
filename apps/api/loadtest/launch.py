@@ -2,8 +2,9 @@
 
 Each run gets a fresh database (`agentspace_loadtest_<run>` on the local Postgres) and its own Redis key prefix,
 both deleted at the end, so it never touches the dev database or another run. The API is one uvicorn process without
-reload and without the embedded worker; the worker is a separate process, as in production (ADR-037). Both answer
-with the load-test model (`fake_model.py`) and accept the tokens this run signs (ADR-066 §2).
+reload and without the embedded worker (or several, side by side on that database and Redis, like tasks behind the
+load balancer); the worker is a separate process, as in production (ADR-037). They answer with the load-test model
+(`fake_model.py`) and accept the tokens this run signs (ADR-066 §2).
 """
 
 import asyncio
@@ -12,7 +13,7 @@ import shutil
 import socket
 import sys
 from collections.abc import AsyncGenerator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,8 @@ PINNED = {
     "AGENTSPACE_ENABLE_WEB_TOOLS": "false",
     "AGENTSPACE_ENABLE_MCP": "false",
     "AGENTSPACE_ENABLE_BASH": "false",
+    # Any page may open a terminal socket, so the load tester's own socket isn't refused for its Origin.
+    "AGENTSPACE_PUBLIC_WEB_URL": "",
 }
 
 
@@ -76,26 +79,33 @@ class Servers:
     database_url: str
     redis_url: str
     processes: dict[str, int]
-    """Their pids by label (`api`, `worker`), for the sampler."""
+    """Their pids by label (`api`, `api2`..., `worker`), for the sampler."""
     logs: dict[str, Path]
     """Their log files, by the same labels."""
     signin: SignIn | None
     """Signs a token for any user id; None for an API without login (one local user)."""
+    urls: tuple[str, ...] = ()
+    """Every API's address, `url` first; empty for the one at `url`."""
+
+    @property  # TS: a getter: `servers.apis`, no call
+    def apis(self) -> tuple[str, ...]:
+        """Every API's address, `url` first."""
+        return self.urls or (self.url,)
 
 
 # TS: turns a generator into an `async with` resource: code before `yield` sets up, code after it cleans up.
 @asynccontextmanager
 async def launch(
-    run_dir: Path, settings: Settings, *, worker_slots: int, extra_env: dict[str, str], keep: bool
+    run_dir: Path, settings: Settings, *, worker_slots: int, extra_env: dict[str, str], keep: bool, apis: int = 1
 ) -> AsyncGenerator[Servers]:
-    """Start the API and the worker for one run and yield them; stopped at the end, their database and data deleted
+    """Start `apis` APIs and the worker for one run and yield them; stopped at the end, their database and data deleted
     unless `keep`."""
     run_id = run_dir.name.replace("-", "_")
     database = f"agentspace_loadtest_{run_id}"[:63]
     redis_prefix = f"agentspace-loadtest:{run_id}:"
     database_url = make_url(settings.database_url).set(database=database).render_as_string(hide_password=False)
     signin = SignIn()
-    port = free_port()
+    ports = free_ports(apis)
     env = {
         **os.environ,
         "AGENTSPACE_DATABASE_URL": database_url,
@@ -104,11 +114,11 @@ async def launch(
         "AGENTSPACE_DATA_DIR": str(run_dir / "data"),
         "AGENTSPACE_WORKER_CONCURRENCY": str(worker_slots),
         "AGENTSPACE_LOADTEST_PUBLIC_JWK": signin.public_jwk(),
-        "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{port}",
+        "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{ports[0]}",
         **PINNED,
         **extra_env,
     }
-    url = f"http://127.0.0.1:{port}"
+    urls = tuple(f"http://127.0.0.1:{each}" for each in ports)
     # TS: like a stack of `finally` blocks: each cleanup pushed runs when the block ends, the last pushed first.
     async with AsyncExitStack() as cleanup:
         await create_database(settings.database_url, database)
@@ -117,20 +127,28 @@ async def launch(
             cleanup.push_async_callback(delete_keys, settings.redis_url, redis_prefix)
             # The chats' workspace folders; pushed before the servers' stops, so it runs after both have exited.
             cleanup.callback(shutil.rmtree, run_dir / "data", ignore_errors=True)
-        api_log = run_dir / "api.log"
         # As the production image runs it (apps/api/Dockerfile): one process, no reload, a short graceful shutdown.
         command = [sys.executable, "-m", "uvicorn", "--factory", "loadtest.server:create_app", "--host", "127.0.0.1"]
-        api = await start([*command, "--port", str(port), "--timeout-graceful-shutdown", "5"], env, api_log)
-        cleanup.push_async_callback(stop, api)
-        await wait_until_healthy(url, api, api_log)
-        # The API migrated the new database; the worker starts on it as it is.
+        processes: dict[str, int] = {}
+        logs: dict[str, Path] = {}
+        for index, (port, url) in enumerate(zip(ports, urls, strict=True)):
+            label = "api" if index == 0 else f"api{index + 1}"
+            # The first API migrates the new database; the others start on it as it is, like the worker.
+            api_env = env if index == 0 else {**env, "AGENTSPACE_AUTO_MIGRATE": "false"}
+            logs[label] = run_dir / f"{label}.log"
+            api_command = [*command, "--port", str(port), "--timeout-graceful-shutdown", "5"]
+            api = await start(api_command, api_env, logs[label])
+            cleanup.push_async_callback(stop, api)
+            await wait_until_healthy(url, api, logs[label])
+            processes[label] = api.pid
         worker_log = run_dir / "worker.log"
         worker_env = {**env, "AGENTSPACE_AUTO_MIGRATE": "false"}
         worker = await start([sys.executable, "-m", "loadtest.worker"], worker_env, worker_log)
         cleanup.push_async_callback(stop, worker)
         await wait_for_line(worker, worker_log, READY)
-        processes = {"api": api.pid, "worker": worker.pid}
-        yield Servers(url, database_url, settings.redis_url, processes, {"api": api_log, "worker": worker_log}, signin)
+        processes["worker"] = worker.pid
+        logs["worker"] = worker_log
+        yield Servers(urls[0], database_url, settings.redis_url, processes, logs, signin, urls)
 
 
 async def create_database(server_url: str, name: str) -> None:
@@ -179,12 +197,18 @@ async def connect_admin(server_url: str) -> asyncpg.Connection:
         ) from exc
 
 
-def free_port() -> int:
-    """A port nothing listens on right now."""
-    # shortcut: another process could take it before uvicorn binds; the health wait then shows the log. Fine locally.
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def free_ports(count: int) -> list[int]:
+    """`count` different ports nothing listens on right now."""
+    # shortcut: another process could take one before uvicorn binds; the health wait then shows the log. Fine locally.
+    # TS: an ExitStack closes everything entered into it when the block ends; here, every socket held meanwhile.
+    with ExitStack() as held:
+        ports = []
+        for _ in range(count):
+            # Each socket stays bound until all are picked, so the system can't hand out the same port twice.
+            sock = held.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+        return ports
 
 
 async def start(command: list[str], env: dict[str, str], log_path: Path) -> asyncio.subprocess.Process:

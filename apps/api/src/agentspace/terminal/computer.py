@@ -15,10 +15,14 @@ from agentspace.terminal.local import open_local_terminal
 from agentspace.workspace.sandbox import Box, OnBytes, Terminal, TerminalSize
 from agentspace.workspace.sandboxes import Sandboxes, SandboxKeyError, ensure, sandbox_name, workspace_folder
 
-# Opens a shell of the given size whose output goes to the callback.
-type OpenShell = Callable[[TerminalSize, OnBytes], Awaitable[Terminal]]
+# Opens a shell of the given size whose output goes to the callback; a sandbox keeps it under the name given first.
+type OpenShell = Callable[[str, TerminalSize, OnBytes], Awaitable[Terminal]]
+# Connects again to the running shell of that name; its output from then on goes to the callback.
+type AttachShell = Callable[[str, OnBytes], Awaitable[Terminal]]
 # Why there is no computer to open a shell on now.
 type AwayStatus = Literal["asleep", "empty", "off", "no_key"]
+# Finds the computer of a user's workspace session (user id, workspace session id) without waking it.
+type FindComputer = Callable[[str, str], Awaitable["Computer | NoComputer"]]
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,8 @@ class Computer:
     """A session's computer, ready for a shell."""
 
     open_shell: OpenShell
+    attach_shell: AttachShell | None = None
+    """None when its shells run on this server's own machine, where no other server can reach them (ADR-080)."""
 
 
 @dataclass(frozen=True)
@@ -67,14 +73,18 @@ OFF = NoComputer(
 SANDBOX_SHELL_ENV = {"TERM": "xterm-256color", "PROMPT": "%F{8}%~%f %# "}
 
 
-def _sandbox_shell(box: Box, root: str) -> OpenShell:
-    """Opens shells in the sandbox's workspace folder."""
+def _sandbox_computer(box: Box, root: str) -> Computer:
+    """Shells in the sandbox's workspace folder, which any server can connect to again by name."""
 
-    async def open_shell(size: TerminalSize, on_output: OnBytes) -> Terminal:
+    async def open_shell(name: str, size: TerminalSize, on_output: OnBytes) -> Terminal:
         """A new shell in the sandbox."""
-        return await box.terminal(cwd=root, env=SANDBOX_SHELL_ENV, on_output=on_output, size=size)
+        return await box.terminal(cwd=root, env=SANDBOX_SHELL_ENV, on_output=on_output, size=size, name=name)
 
-    return open_shell
+    async def attach_shell(name: str, on_output: OnBytes) -> Terminal:
+        """The sandbox's running shell `name`, from now on."""
+        return await box.attach_terminal(name, on_output=on_output)
+
+    return Computer(open_shell, attach_shell)
 
 
 async def find_computer(
@@ -90,7 +100,7 @@ async def find_computer(
         folder = settings.workspaces_dir / workspace_id
         # A folder here costs nothing, unlike a sandbox, so it is made without asking.
         folder.mkdir(parents=True, exist_ok=True)
-        return Computer(lambda size, on_output: open_local_terminal(folder, size, on_output))
+        return Computer(lambda _name, size, on_output: open_local_terminal(folder, size, on_output))
     if sandboxes is None:
         raise RuntimeError("The daytona workspace backend needs `sandboxes`.")
     name = sandbox_name(settings.sandbox_prefix, workspace_id)
@@ -98,11 +108,11 @@ async def find_computer(
     try:
         found = await sandboxes.find(name)
         if found is not None and found.running:
-            return Computer(_sandbox_shell(found.box, root))
+            return _sandbox_computer(found.box, root)
         if not start:
             return EMPTY if found is None else _asleep(settings)
         if found is not None:
-            return Computer(_sandbox_shell(await sandboxes.start(name), root))
+            return _sandbox_computer(await sandboxes.start(name), root)
         labels = {"agentspace.session": workspace_id, "agentspace.prefix": settings.sandbox_prefix}
         box = await ensure(sandboxes, name, labels, _nothing)
         # A new sandbox has no workspace folder until a run makes one; the shell starts in it.
@@ -111,7 +121,7 @@ async def find_computer(
         code = await box.run(mkdir, cwd="/", on_stdout=lambda _: None, on_stderr=errors.append)
         if code != 0:
             raise ComputerError(f"Couldn't make the workspace folder: {''.join(errors).strip() or f'exit {code}'}")
-        return Computer(_sandbox_shell(box, root))
+        return _sandbox_computer(box, root)
     except SandboxKeyError:
         return NO_KEY
     except ToolError as exc:

@@ -24,6 +24,7 @@ LIST_TASKS = "GET /sessions/{id}/tasks"
 SEND = "POST /sessions/{id}/messages"
 WATCH = "GET /sessions/{id}/events"
 ABORT = "POST /sessions/{id}/abort"
+TERMINAL_TICKET = "POST /sessions/{id}/terminal"
 
 LIST_PAGE_SIZE = 50
 """Chats in a page of the sidebar's list: `CHAT_PAGE_SIZE` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
@@ -45,7 +46,12 @@ class Api:
         """`token` signs every call in; None for a no-login API, where every call is the one local user."""
         self.http = http
         self.recorder = recorder
+        self.token = token
         self.headers = {"authorization": f"Bearer {token}"} if token else {}
+
+    def on(self, http: httpx.AsyncClient) -> "Api":
+        """The same user, calling the API server at `http`'s address."""
+        return Api(http, self.recorder, self.token)
 
     async def create_chat(self, model: str) -> str | None:
         """A new chat on `model`, as the New chat button makes one; its id, or None when it failed."""
@@ -122,6 +128,12 @@ class Api:
         path = f"/sessions/{session_id}/events" + (f"?after={after}" if after is not None else "")
         await self._stream(call, "GET", path, None, stop_at=None, expect="idle", deadline=deadline)
         return call
+
+    async def terminal_ticket(self, session_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        """The terminal panel's ticket request (ADR-062): a ticket, or why none (`status`); None when it failed."""
+        call = self.recorder.begin(TERMINAL_TICKET)
+        answer = await self._json(call, "POST", f"/sessions/{session_id}/terminal", body)
+        return answer if isinstance(answer, dict) else None
 
     async def stop(self, session_id: str) -> Call:
         """Press Stop on the chat's run; a 409 (nothing running: it had ended) is no failure."""

@@ -7,20 +7,27 @@
 - `steady`: people using the app for a while: the sidebar polling, chats opened, prompts sent and replies read.
 - `long_chat`: one chat with thousands of messages opened again and again, the cost of item #5 (the whole transcript
   read for every open).
+- `terminal_reload`: a terminal's page reloaded again and again, each reload landing on another API server, the bug of
+  item #8 (a shell only the server that started it could reach).
 """
 
 import asyncio
 import contextlib
+import json
 import random
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from functools import partial
 
 import httpx
+from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
+from websockets.typing import Subprotocol
 
 from agentspace.evals.signin import SignIn
-from loadtest.client import SEND, Api
+from loadtest.client import REQUEST_SECONDS, SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
 from loadtest.report import Call, Recorder, error_summary
 from loadtest.sampler import Sampler
@@ -41,6 +48,14 @@ STOPPED_WITHIN_SECONDS = 30.0
 WRAP_UP_SECONDS = 10.0
 """How long after the hold ends a churned run still in flight may take to end, so a failed Stop can't stretch the
 load by `STOPPED_WITHIN_SECONDS`; a healthy start-and-stop takes about a second."""
+TERMINAL_SECONDS = 15.0
+"""How long a terminal socket may take to attach and answer a command before it counts as a `timeout`."""
+TERMINAL_PROTOCOLS = ("agentspace.terminal.v1", "agentspace.ticket.")
+"""The terminal socket's subprotocol, and the prefix of the second one that carries the ticket (`api/terminal.py`)."""
+OPEN_TERMINAL = "WS /terminal/connect (new shell)"
+RELOAD_TERMINAL = "WS /terminal/connect (reload)"
+SHELL_PID = re.compile(rb"PID=(\d+)")
+"""What `echo PID=$$` prints: the shell's process id, which says which shell answered."""
 
 
 class ScenarioError(Exception):
@@ -60,6 +75,8 @@ class Bench:
     """A new sampler, for `async with bench.measure() as sampler:` around the load."""
     database_url: str
     """The database under test, for a scenario that writes its chats' history straight into it."""
+    apis: tuple[str, ...]
+    """Every API server's address, the one `http` calls first."""
 
     def user(self) -> Api:
         """A new simulated user: a fresh user id with its own token, or the local user on a no-login API."""
@@ -324,6 +341,109 @@ async def long_chat(bench: Bench, *, messages: int, images: int, opens: int) -> 
     if before is not None and after is not None:
         notes.append(f"The API used {(after - before) / opens * 1000:.0f} ms of CPU per open (loading and following).")
     return Outcome(title, notes, sampler, runs=None)
+
+
+async def terminal_reload(bench: Bench, *, reloads: int) -> Outcome:
+    """A terminal opened on the first API server, then its page reloaded `reloads` times, each reload on the next
+    server in turn, as a load balancer without sticky sessions spreads them.
+
+    A reload works when it gets the same shell back: attached, its earlier output replayed from the start (a reloaded
+    page has none), and a command answered by the same shell process.
+    """
+    async with contextlib.AsyncExitStack() as clients:
+        https = [bench.http] + [
+            await clients.enter_async_context(httpx.AsyncClient(base_url=url, timeout=REQUEST_SECONDS))
+            for url in bench.apis[1:]
+        ]
+        user = bench.user()
+        users = [user.on(http) for http in https]
+        sockets = [socket_url(url) for url in bench.apis]
+        chat = await user.create_chat(MODEL)
+        granted = await user.terminal_ticket(chat, {"cols": 80, "rows": 24}) if chat else None
+        if chat is None or granted is None or granted.get("status") != "ready":
+            raise ScenarioError(f"couldn't get a terminal ({granted}): {error_summary(bench.recorder.calls)}")
+        terminal_id: str = granted["terminal_id"]
+        opened = bench.recorder.begin(OPEN_TERMINAL)
+        output = await shell_answer(sockets[0], granted["ticket"], b"echo PID=$$\n", SHELL_PID, opened)
+        found = SHELL_PID.search(output or b"")
+        if found is None:
+            raise ScenarioError(f"the new shell didn't answer: {opened.error} {opened.detail}")
+        pid = found.group(1).decode()
+        bench.recorder.phase = "load"
+        async with bench.measure() as sampler:
+            for reload in range(reloads):
+                server = (reload + 1) % len(users)
+                await reload_terminal(users[server], sockets[server], chat, terminal_id, pid, reload)
+    same = sum(call.ok for call in bench.recorder.of("load") if call.route == RELOAD_TERMINAL)
+    return Outcome(
+        title=f"terminal-reload: a terminal's page reloaded {reloads} times across {len(bench.apis)} API servers",
+        notes=[f"{same} of {reloads} reloads got the same shell back."],
+        sampler=sampler,
+        runs=None,
+    )
+
+
+async def reload_terminal(user: Api, socket: str, chat: str, terminal_id: str, pid: str, reload: int) -> Call:
+    """One page reload: a ticket to resume the terminal from byte 0, then the socket, until the shell answers."""
+    resume = {"cols": 80, "rows": 24, "resume": {"terminal_id": terminal_id, "cursor": 0}}
+    granted = await user.terminal_ticket(chat, resume)
+    call = user.recorder.begin(RELOAD_TERMINAL)
+    if granted is None or granted.get("status") != "ready":
+        call.fail("no ticket", str(granted))
+        return call
+    answer = re.compile(rf"again-{reload}-(\d+)".encode())
+    output = await shell_answer(socket, granted["ticket"], f"echo again-{reload}-$$\n".encode(), answer, call)
+    if output is None:
+        return call
+    found = answer.search(output)
+    if found is None or found.group(1).decode() != pid:
+        call.fail("another shell", f"shell {found.group(1).decode() if found else '?'} answered, not {pid}")
+    elif f"PID={pid}".encode() not in output:
+        call.fail("no replay", "the shell's earlier output wasn't replayed")
+    return call
+
+
+async def shell_answer(socket: str, ticket: str, command: bytes, answer: re.Pattern[bytes], call: Call) -> bytes | None:
+    """Open the terminal socket with `ticket`, type `command` once attached, and read until `answer` shows in the
+    output; all the output by then, or None with `call` failed."""
+    protocol, ticket_prefix = TERMINAL_PROTOCOLS
+    # TS: `Subprotocol` is a branded string type: the call only marks the strings as subprotocol names.
+    offered = [Subprotocol(protocol), Subprotocol(ticket_prefix + ticket)]
+    output = b""
+    typed = False
+    try:
+        async with asyncio.timeout(TERMINAL_SECONDS):
+            async with connect(socket, subprotocols=offered) as ws:
+                call.mark("response")  # the upgrade was answered
+                # TS: `async for` over the socket is `for await (const frame of ws)`: frames until it closes.
+                async for frame in ws:
+                    if isinstance(frame, bytes):
+                        output += frame
+                        if typed and answer.search(output):
+                            call.mark("shell_answered")
+                            return output
+                        continue
+                    message = json.loads(frame)
+                    if message["type"] == "ready":
+                        call.mark("socket_ready")
+                        await ws.send(command)
+                        typed = True
+                    elif message["type"] == "end":
+                        call.fail(f"ended: {message['reason']}", message["message"])
+                        return None
+    except TimeoutError:
+        call.fail("timeout", f"no answer within {TERMINAL_SECONDS:.0f} s")
+        return None
+    except (OSError, WebSocketException) as exc:
+        call.fail(type(exc).__name__, str(exc))
+        return None
+    call.fail("closed", "the socket closed before the shell answered")
+    return None
+
+
+def socket_url(api: str) -> str:
+    """The terminal socket's address on the API at `api` (`http://host:port`)."""
+    return "ws" + api.removeprefix("http") + "/terminal/connect"
 
 
 class Sidebar:

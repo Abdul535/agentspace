@@ -28,7 +28,7 @@ them).
 - [x] 5. The whole chat history is reloaded and re-checked on every open, send and run
 - [x] 6. One Redis write for every streamed piece of text
 - [x] 7. A slow database can get healthy runs marked dead
-- [ ] 8. Terminals break once there is more than one API server
+- [x] 8. Terminals break once there is more than one API server
 - [ ] 9. One Daytona client per user key, kept forever
 - [ ] 10. Scheduled runs queue ahead of people typing
 - [ ] 11. No request rate limits
@@ -316,6 +316,8 @@ as soon as #3 adds a second.
   stickiness. Simplest, but load-balancer cookies on a WebSocket opened from another site have their own catches.
 
 **Done when:** with 2+ API tasks, reloading the page gets back the same shell 20 times out of 20.
+
+**Fixed:** any API server now serves any terminal (ADR-080, superseding ADR-062): the server that opened a shell runs it and copies its output into a per-terminal Redis Stream that sockets on other servers follow (their keys come back through a second one), and a server that stops hands its sandbox shells to the next, which reconnects to the Daytona PTY by name; `uv run python -m loadtest terminal-reload` (20 reloads alternating between 2 API servers) went from 10 to 20 of 20 reloads getting the same shell back (`ready` p95 46 ms), also checked through a hand-off with a real Daytona sandbox. Left out: a local-backend shell still ends with its server (now said as `shutdown` or `orphaned`), output printed between a crash and the takeover is lost, and a crashed server's PTY that nobody comes back to runs until the sandbox's auto-stop.
 
 ## 9. One Daytona client per user key, kept forever
 

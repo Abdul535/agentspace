@@ -203,11 +203,17 @@ class DaytonaBox:
             log.warning("Killing a Daytona command in %s failed: %s", self.id, exc)
 
     async def terminal(
-        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+        self,
+        *,
+        cwd: str,
+        env: Mapping[str, str],
+        on_output: OnBytes,
+        size: TerminalSize | None = None,
+        name: str | None = None,
     ) -> "DaytonaTerminal":
         """A new PTY session; `env` goes as a WebSocket subprotocol, never in the URL (the SDK's own choice)."""
         start = size or TerminalSize(cols=TERMINAL_COLUMNS, rows=24)
-        session = f"agentspace-{uuid.uuid4().hex}"
+        session = name or f"agentspace-{uuid.uuid4().hex}"
         async with _vendor_call("open a terminal"):
             handle = await self._sandbox.process.create_pty_session(
                 id=session,
@@ -217,6 +223,13 @@ class DaytonaBox:
                 pty_size=PtySize(cols=start.cols, rows=start.rows),
             )
         return DaytonaTerminal(self._sandbox, handle, session)
+
+    async def attach_terminal(self, name: str, *, on_output: OnBytes) -> "DaytonaTerminal":
+        """Connect to the PTY session `name` again. Spike (ADR-080): a session outlives its connection and takes several
+        at once, but replays nothing; an unknown or killed one fails with "PTY session ... not found"."""
+        async with _vendor_call("reconnect to a terminal"):
+            handle = await self._sandbox.process.connect_pty_session(name, on_output)
+        return DaytonaTerminal(self._sandbox, handle, name)
 
     async def preview_url(self, port: int, *, expires_in: int) -> str:
         """A signed preview URL: `https://<port>-<token>.<daytona proxy>`, its token in the host (ADR-061 spike)."""
@@ -279,6 +292,10 @@ class DaytonaTerminal:
         except (TimeoutError, DaytonaError) as exc:
             # Already gone (it exited, or the sandbox stopped): a leftover dies with the sandbox's next stop.
             log.info("Killing Daytona terminal %s in %s: %s", self._session, self._sandbox.id, exc)
+        await self._handle.disconnect()
+
+    async def detach(self) -> None:
+        """Close the socket only: the PTY session keeps running in the sandbox for another to attach to."""
         await self._handle.disconnect()
 
 

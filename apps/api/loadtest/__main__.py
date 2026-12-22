@@ -27,7 +27,16 @@ from loadtest.fake_model import LIMITS, ReplyShape
 from loadtest.launch import API_DIR, OWNED, LaunchError, Servers, launch
 from loadtest.report import Recorder, Report, error_summary, route_stats
 from loadtest.sampler import Probe, Sampler
-from loadtest.scenarios import Bench, Outcome, ScenarioError, burst_send, long_chat, open_streams, steady
+from loadtest.scenarios import (
+    Bench,
+    Outcome,
+    ScenarioError,
+    burst_send,
+    long_chat,
+    open_streams,
+    steady,
+    terminal_reload,
+)
 
 RUNS_DIR = Path(__file__).resolve().parent / ".runs"
 """Each run's folder: the servers' logs and the report as text and JSON. Ignored by git."""
@@ -121,6 +130,11 @@ def parse_args() -> argparse.Namespace:
     long.add_argument("--messages", type=int, default=5000, help="messages in the chat (5000)")
     long.add_argument("--images", type=int, default=20, help="prompts among them with a pasted picture (20)")
     long.add_argument("--opens", type=int, default=20, help="times the chat is opened, one after another (20)")
+    terminal = scenarios.add_parser(
+        "terminal-reload", parents=[servers], help="a terminal's page reloaded on each API server in turn (item #8)"
+    )
+    terminal.add_argument("--reloads", type=int, default=20, help="times the page is reloaded (20)")
+    terminal.add_argument("--apis", type=int, default=2, help="API servers the reloads take turns on (2)")
 
     args = parser.parse_args()
     check(parser, args)
@@ -139,7 +153,7 @@ def add_shape(parser: argparse.ArgumentParser, default: ReplyShape) -> None:
 
 def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Stop with a usage error for a size out of range or flags that don't go together."""
-    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens")
+    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens", "reloads", "apis")
     sizes = {name: getattr(args, name, None) for name in names}
     for name, value in sizes.items():
         least = 0 if name in ("churn", "images") else 1
@@ -164,6 +178,8 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--sample-ms must be at least 50")
     if args.api_url is None and args.api_pid is not None:
         parser.error("--api-pid goes with --api-url")
+    if args.scenario == "terminal-reload" and args.api_url is not None:
+        parser.error("terminal-reload starts its own API servers, to reload across them; not with --api-url")
     if args.api_url is not None and (args.worker_slots is not None or args.env or args.keep):
         parser.error("--worker-slots, --env and --keep set up the servers this tool starts; not with --api-url")
     if args.worker_slots is not None and args.worker_slots < 1:
@@ -205,7 +221,7 @@ async def run(args: argparse.Namespace) -> int:
             probe = Probe(servers.database_url, servers.redis_url, servers.processes, servers.logs)
             # TS: partial(Sampler, probe, every) is `() => new Sampler(probe, every)`: a new sampler on each call.
             measure = partial(Sampler, probe, args.sample_ms / 1000)
-            bench = Bench(http, recorder, servers.signin, measure, servers.database_url)
+            bench = Bench(http, recorder, servers.signin, measure, servers.database_url, servers.apis)
             outcome = await scenario(args)(bench)
     except (LaunchError, ScenarioError) as exc:
         print(f"The scenario couldn't run: {exc}\nLogs: {run_dir}", file=sys.stderr)
@@ -226,8 +242,13 @@ async def start_servers(args: argparse.Namespace, settings: Settings, run_dir: P
     if args.api_url is None:
         # TS: Object.fromEntries of [key, value] pairs; split("=", 1) keeps a later "=" in the value, unlike JS.
         extra_env = dict(item.split("=", 1) for item in args.env)
+        apis = 1
+        if args.scenario == "terminal-reload":
+            # The terminal needs local shells; `--env` can still turn them off, to see the refusal.
+            extra_env = {"AGENTSPACE_ENABLE_BASH": "true", **extra_env}
+            apis = args.apis
         async with launch(
-            run_dir, settings, worker_slots=worker_slots(args), extra_env=extra_env, keep=args.keep
+            run_dir, settings, worker_slots=worker_slots(args), extra_env=extra_env, keep=args.keep, apis=apis
         ) as servers:
             yield servers
         return
@@ -247,6 +268,8 @@ def scenario(args: argparse.Namespace) -> Scenario:
             )
         case "long-chat":
             return partial(long_chat, messages=args.messages, images=args.images, opens=args.opens)
+        case "terminal-reload":
+            return partial(terminal_reload, reloads=args.reloads)
         case _:
             think = (args.think[0], args.think[1])
             return partial(
@@ -274,8 +297,8 @@ def worker_slots(args: argparse.Namespace) -> int:
             return args.sends
         case "open-streams":
             return (args.chats or args.streams) + args.churn
-        case "long-chat":
-            return 1  # it starts no runs
+        case "long-chat" | "terminal-reload":
+            return 1  # they start no runs
         case _:
             return args.users
 

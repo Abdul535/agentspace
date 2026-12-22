@@ -37,6 +37,7 @@ from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
 from agentspace.services import open_services
+from agentspace.terminal.computer import Computer, NoComputer, find_computer
 from agentspace.terminal.hub import TerminalHub
 from agentspace.terminal.store import TerminalStore
 from agentspace.worker import Worker
@@ -64,10 +65,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.tasks = services.tasks
             app.state.mcp = services.mcp
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
-            # This server's in-browser terminals (ADR-062); leaving the block ends them, before Redis closes.
+            # The in-browser terminals this server runs or serves (ADR-062, ADR-080); leaving the block hands their
+            # sandbox shells to other servers and ends the ones on this machine, before Redis closes.
             store = TerminalStore(services.redis, settings.redis_prefix, max_per_user=settings.max_terminals_per_user)
+
+            async def computer(user_id: str, workspace_id: str) -> Computer | NoComputer:
+                """Where a user's terminal runs, found without waking anything."""
+                # Closed before the vendor calls: a terminal lives for hours and must not hold a connection.
+                async with services.db_factory() as db:
+                    sandboxes = await services.sandboxes(db, user_id)
+                return await find_computer(workspace_id, settings=settings, sandboxes=sandboxes, start=False)
+
             hub = TerminalHub(
                 store,
+                services.hub,
+                find=computer,
                 idle_seconds=settings.terminal_idle_seconds,
                 reconnect_seconds=settings.terminal_reconnect_seconds,
             )

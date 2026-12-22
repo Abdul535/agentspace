@@ -1,6 +1,6 @@
 # ADR-062 — In-browser terminal: a shell in the chat's workspace over a ticketed WebSocket
 
-- **Status:** Accepted
+- **Status:** Superseded by ADR-080
 - **Date:** 2026-12-15
 - **Deciders:** project owner
 
