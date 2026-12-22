@@ -76,6 +76,10 @@ variable "workers_max" {
   description = "Most worker tasks the scaling policy may run; caps the bill and the load on Postgres and Redis."
   type        = number
   default     = 4
+  validation {
+    condition     = var.workers_max >= var.workers_min
+    error_message = "workers_max must be at least workers_min."
+  }
 }
 
 variable "worker_slots" {
@@ -84,13 +88,23 @@ variable "worker_slots" {
   default     = 8
 }
 
-variable "api_max" {
-  description = "Most API tasks at once outside a deploy. `deploy.sh` runs 1 (ADR-030 §1); raise this before running more, so the database budget counts them (database.tf)."
+variable "api_min" {
+  description = "Fewest API tasks the scaling policies keep (ecs.tf, ADR-082). Two, so when a task crashes or is stopped, another is already serving and its streams resume there at once."
   type        = number
-  default     = 1
+  default     = 2
   validation {
-    condition     = var.api_max >= 1
-    error_message = "api_max must be at least 1."
+    condition     = var.api_min >= 1
+    error_message = "api_min must be at least 1."
+  }
+}
+
+variable "api_max" {
+  description = "Most API tasks the scaling policies may run (ecs.tf, ADR-082); caps the bill. Each task has its own database pool, so the database budget (database.tf) limits how high it can go."
+  type        = number
+  default     = 4
+  validation {
+    condition     = var.api_max >= var.api_min
+    error_message = "api_max must be at least api_min."
   }
 }
 

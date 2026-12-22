@@ -23,7 +23,7 @@ them).
 - [x] 0. A repeatable load test, so every fix below can be measured
 - [x] 1. A request holds two database connections: 10 messages sent at once all fail (**proven**)
 - [x] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
-- [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
+- [x] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
 - [x] 4. The sidebar downloads every chat, unpaged, every 2 seconds
 - [x] 5. The whole chat history is reloaded and re-checked on every open, send and run
 - [x] 6. One Redis write for every streamed piece of text
@@ -197,6 +197,8 @@ at once for the whole app; the 33rd waits in the queue.
 
 **Done when:** a load test at 3× expected peak keeps p95 latency steady while API tasks scale up and back down by
 themselves.
+
+**Fixed:** the API runs 2 to `api_max` tasks (6 in production), added by target tracking on CPU (50%) or on the open streams each API task now reports (`OpenStreams`, 100 a task); API tasks no longer open a heartbeat connection, which lifts the budget's room from 2 API tasks to 6, and `deploy.sh` keeps the scaled count, lifting it only under the minimum (tested offline in `pnpm check`), ADR-082. `steady` 40 users on 7 local API processes and 1 worker: 219 replies, no errors, sends at p95 24 ms, every API reporting its streams; a stream cut by an API's `SIGTERM` resumed on the other API with the reply intact. Left out: the 3× staging check (owner steps in ADR-082), and more run capacity (4 workers × 8 slots stays, since the fake model can't show what real runs cost).
 
 ## 4. The sidebar downloads every chat every 2 seconds
 

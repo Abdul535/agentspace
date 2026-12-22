@@ -1,5 +1,6 @@
 """The FastAPI app: wires settings, the database and the routers together."""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -33,6 +34,8 @@ from agentspace.api.terminal import socket_router as terminal_socket_router
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
 from agentspace.encryption import load_server_secret
+from agentspace.metrics import cloudwatch
+from agentspace.open_streams import CountOpenStreams, OpenStreams
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
@@ -55,7 +58,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Startup: the shared services (`services.py`), and the in-process worker in dev. Shutdown: the drain."""
         if app.state.auth is None:
             log.warning("AGENTSPACE_SUPABASE_URL is not set: no login, anyone who reaches the API can use it.")
-        async with open_services(settings) as services:
+        # An API server whose runs are left to workers drives none, so it opens no heartbeat connection (ADR-082).
+        async with open_services(settings, drives_runs=settings.embedded_worker) as services:
             # TS: app.state is like Express's app.locals: values every request can reach.
             app.state.services = services
             app.state.settings = settings
@@ -87,10 +91,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker = Worker.from_services(services) if settings.embedded_worker else None
             if worker is not None:
                 worker.open()
+            # The open streams, which the API's autoscaling reads beside its CPU (ADR-082).
+            streams: OpenStreams = app.state.open_streams
+            reporting = (
+                asyncio.create_task(
+                    streams.report(cloudwatch, settings.worker_metrics_namespace, settings.worker_metrics_seconds),
+                    name="api:open-streams",
+                )
+                if settings.worker_metrics == "cloudwatch"
+                else None
+            )
             try:
                 async with hub:
                     yield
             finally:
+                if reporting is not None:
+                    reporting.cancel()
+                    # TS: like Promise.allSettled: waits for it to stop without rethrowing its cancellation.
+                    await asyncio.gather(reporting, return_exceptions=True)
                 # Stop taking runs first; leaving `open_services` then drains the ones going (ADR-030 §3).
                 if worker is not None:
                     await worker.close()
@@ -141,6 +159,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(
             PreviewProxy, settings=settings, signer=app.state.preview_signer, watch=app.state.preview_watch
         )
+    # Added last, so it wraps everything, the preview proxy too: a stream holds this server whoever answers it.
+    app.state.open_streams = OpenStreams()
+    app.add_middleware(CountOpenStreams, streams=app.state.open_streams)
     return app
 
 

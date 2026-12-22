@@ -195,6 +195,33 @@ async def test_requests_and_runs_go_through_the_transaction_pooler_but_heartbeat
             assert pooler.connections == 1
 
 
+@pytest.mark.anyio
+async def test_an_api_server_that_drives_no_runs_opens_nothing_on_the_session_pooler(
+    database_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each API task held a heartbeat connection on the session pooler, whose Pool Size (15) every task shares, though
+    # it checks in for no run: so few API tasks fitted the budget that the API couldn't scale (ADR-082). Its sweeps
+    # now go through its pool; a worker, which drives runs, keeps the connection ADR-079 gave it.
+    for name in ("OPENROUTER_API_KEY", "DAYTONA_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    async with stand_in_pooler(database_url) as session_pooler, stand_in_pooler(database_url) as transaction_pooler:
+        settings = Settings(
+            _env_file=None,
+            data_dir=tmp_path,
+            auto_migrate=False,
+            database_url=make_url(database_url).set(port=session_pooler.port).render_as_string(hide_password=False),
+            database_transaction_pooler_port=transaction_pooler.port,
+        )
+        async with open_services(settings, drives_runs=False) as api:
+            # Beats of a server that drives nothing: the sweeps of silent servers' runs and tasks.
+            await api.runs.beat()
+            await api.tasks.beat()
+            assert session_pooler.connections == 0 and transaction_pooler.connections > 0
+        async with open_services(settings) as worker:
+            await worker.runs.beat()
+            assert session_pooler.connections == 1
+
+
 def test_pool_settings_over_the_connection_budget_stop_the_server_starting() -> None:
     def settings(budget: int, pooler_port: int | None = None) -> Settings:
         """A pool of 5 with this budget, through the transaction pooler on `pooler_port` if given."""

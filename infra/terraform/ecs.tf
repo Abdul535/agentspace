@@ -121,7 +121,8 @@ resource "aws_ecs_service" "api" {
   cluster         = aws_ecs_cluster.this.id
   task_definition = aws_ecs_task_definition.api.arn
   launch_type     = "FARGATE"
-  # 0 until the first deploy pushes an image; `deploy.sh` sets 1. One task: workspace files are on its disk (§1).
+  # 0 until the first deploy pushes an image and starts `api_min` tasks (`deploy.sh`); then the scaling policies
+  # below own the count (ADR-082).
   desired_count = 0
   # A new task gets 60 s to start before failed health checks count against it.
   health_check_grace_period_seconds = 60
@@ -147,10 +148,74 @@ resource "aws_ecs_service" "api" {
     container_port   = 8000
   }
 
-  # `deploy.sh` owns which revision runs and how many tasks; Terraform leaves both alone after creating the service.
+  # `deploy.sh` owns which revision runs and the scaling policies how many tasks; Terraform leaves both alone after
+  # creating the service.
   lifecycle {
     ignore_changes = [task_definition, desired_count]
   }
 
   depends_on = [aws_lb_listener.https]
+}
+
+# From `api_min` to `api_max` tasks (ADR-082). A policy adds a task when either metric is over its target, and one is
+# removed only when both are well under theirs, for 15 minutes. Application Auto Scaling holds off removing tasks
+# while a deploy rolls.
+resource "aws_appautoscaling_target" "api" {
+  service_namespace  = "ecs"
+  resource_id        = "service/${aws_ecs_cluster.this.name}/${aws_ecs_service.api.name}"
+  scalable_dimension = "ecs:service:DesiredCount"
+  min_capacity       = var.api_min
+  max_capacity       = var.api_max
+}
+
+# CPU: what requests and busy streams cost. Half the task's 0.5 vCPU: Fargate holds back a task that spends its share
+# early in a 100 ms slice, so the slow tail grows well before the average is full; and a new task takes 3 to 4 min
+# (three minutes over target, then one or so to start and pass /health), in which the load can double.
+resource "aws_appautoscaling_policy" "api_cpu" {
+  name               = "${local.name}-api-cpu"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.api.service_namespace
+  resource_id        = aws_appautoscaling_target.api.resource_id
+  scalable_dimension = aws_appautoscaling_target.api.scalable_dimension
+
+  target_tracking_scaling_policy_configuration {
+    target_value = 50
+    # Another task may follow a minute after one is added: that is how long a new one takes to serve.
+    scale_out_cooldown = 60
+    # Slow to remove: a removed task's streams are cut and resume on the others, and a task is minutes away again.
+    scale_in_cooldown = 300
+
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
+}
+
+# Open streams per task, which each API task logs every minute (`OpenStreams`): the load balancer counts a stream as
+# one request however long it stays open, and a quiet one costs little CPU, yet all of a task's streams are cut when
+# it stops. At 100 a task, a scale-in or a crash sends about a hundred streams to resume on the others at once, and
+# that many streams at one event a second cost an estimated ~17% of a task's CPU, well under the CPU target.
+resource "aws_appautoscaling_policy" "api_streams" {
+  name               = "${local.name}-api-streams"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.api.service_namespace
+  resource_id        = aws_appautoscaling_target.api.resource_id
+  scalable_dimension = aws_appautoscaling_target.api.scalable_dimension
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = 100
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+
+    # The average over the API's tasks: each reports its own count, 0 included, so a new task brings it down at once.
+    customized_metric_specification {
+      metric_name = "OpenStreams"
+      namespace   = local.name
+      statistic   = "Average"
+      dimensions {
+        name  = "Service"
+        value = "api"
+      }
+    }
+  }
 }

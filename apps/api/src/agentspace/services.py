@@ -137,11 +137,13 @@ class Services:
     """Each user's built-in `composio` MCP server (ADR-067); None without `COMPOSIO_API_KEY`."""
 
 
+# TS: parameters after `*` must be passed by name (`drives_runs=False`), like a field of an options object.
 @asynccontextmanager
-async def open_services(settings: Settings) -> AsyncGenerator[Services]:
+async def open_services(settings: Settings, *, drives_runs: bool = True) -> AsyncGenerator[Services]:
     """Open everything, and on exit let runs finish for the grace period, interrupt the rest, and close it all.
 
-    Fails at once, with how to fix it, when Redis can't be reached.
+    `drives_runs` is False for an API server that leaves runs to workers: it checks in for none, so it opens no
+    heartbeat connection of its own (ADR-082). Fails at once, with how to fix it, when Redis can't be reached.
     """
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     # Before migrating: a migration encrypts the MCP env values saved before ADR-025.
@@ -158,8 +160,9 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
     )
     db_factory = session_factory(engine)
     # One more connection, for heartbeats alone: a slow database that fills the pool above can't make this
-    # process's runs look dead to the others (ADR-079).
-    beat_engine = create_heartbeat_engine(settings.database_url)
+    # process's runs look dead to the others (ADR-079). A process that drives none only sweeps other servers' runs,
+    # which can wait for the pool: its share of the session pooler, where connections are scarcest, stays free.
+    beat_engine = create_heartbeat_engine(settings.database_url) if drives_runs else None
     if not settings.supabase_url:
         # Local mode pays with the local user's own keys like everyone else; `.env` only fills them once (ADR-026).
         for provider, env_key in (("openrouter", settings.openrouter_api_key), (DAYTONA, settings.daytona_api_key)):
@@ -192,7 +195,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         redis,
         hub=hub,
         reader=reader,
-        beat_db=session_factory(beat_engine),
+        beat_db=session_factory(beat_engine) if beat_engine is not None else None,
         prefix=settings.redis_prefix,
         tracer=tracer,
         max_per_user=settings.max_runs_per_user,
@@ -259,4 +262,5 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         await reader.aclose()
         await redis.aclose()
         await engine.dispose()
-        await beat_engine.dispose()
+        if beat_engine is not None:
+            await beat_engine.dispose()

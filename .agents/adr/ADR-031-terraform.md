@@ -1,6 +1,6 @@
 # ADR-031 — The API's AWS setup in Terraform; deploys stay a script
 
-- **Status:** Accepted; partly superseded by ADR-040 (one environment → staging and prod)
+- **Status:** Accepted; partly superseded by ADR-040 (one environment → staging and prod), and by ADR-082 (more than one API task; its scaling policies own the count, and `deploy.sh` only lifts a count under the minimum)
 - **Date:** 2026-11-22
 - **Deciders:** project owner
 

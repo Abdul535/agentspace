@@ -1,6 +1,6 @@
 # ADR-038 — Workers on their own ECS service, protected from scale-in while they drive runs
 
-- **Status:** Accepted
+- **Status:** Accepted; §3 superseded in part by ADR-082 (the API reports its open streams, which scale it)
 - **Date:** 2026-12-10
 - **Deciders:** project owner
 

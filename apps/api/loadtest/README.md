@@ -130,15 +130,15 @@ servers and drop the database when done.
 - Server numbers, sampled every `--sample-ms` (250) during the load, at their peak with the value before the load in
   parentheses: the run database's Postgres connections (in use, idle in a transaction, waiting on a lock) and the whole
   Postgres server's; each server process's open Postgres and Redis connections, CPU (100% is one core) and memory;
-  Redis's connected and blocked clients, connections refused, commands run (in all, the fastest second, per run) and
-  the most-run commands. With the default settings, a process at 11 Postgres connections has its whole pool open
-  (5 + 5 overflow) and the heartbeat's one (ADR-079): another request waits up to 10 s for one, then fails. With more
-  than one process, `all N processes` is the most they held at one moment, which the connection budget counts. Its
-  Redis connections are one for the stream hub's read of every Stream it follows (two in a worker, with the
-  doorbell's) and at most `AGENTSPACE_REDIS_MAX_CONNECTIONS` (3) for commands; a command that finds those busy waits
-  up to 5 s for one, then fails with `No connection available` (ADR-075). Redis's own numbers cover the whole Redis
-  server, which every checkout's dev servers share, so keep other servers quiet while measuring; the process lines
-  count only the run's own servers.
+  Redis's connected and blocked clients, connections refused, commands run (in all, the fastest second, per run) and the
+  most-run commands. With the default settings, a worker at 11 Postgres connections has its whole pool open (5 + 5
+  overflow) and the heartbeat's one (ADR-079), and an API server at 10, as it opens no heartbeat connection (ADR-082):
+  another request waits up to 10 s for one, then fails. With more than one process, `all N processes` is the most they
+  held at one moment, which the connection budget counts. Its Redis connections are one for the stream hub's read of
+  every Stream it follows (two in a worker, with the doorbell's) and at most `AGENTSPACE_REDIS_MAX_CONNECTIONS` (3) for
+  commands; a command that finds those busy waits up to 5 s for one, then fails with `No connection available`
+  (ADR-075). Redis's own numbers cover the whole Redis server, which every checkout's dev servers share, so keep other
+  servers quiet while measuring; the process lines count only the run's own servers.
 - Exceptions the servers it started logged during the load, by kind: the causes behind the client's errors.
 - The load tester's own CPU: near 100% means the tool, not the API, was the bottleneck; use smaller sizes.
 

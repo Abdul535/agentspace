@@ -1,4 +1,4 @@
-# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page (ADR-010, ADR-023, ADR-027).
+# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082).
 name: CI
 
 on:
@@ -17,6 +17,19 @@ permissions:
   contents: read
 
 jobs:
+  infra:
+    name: infra (deploy script)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # How many tasks a deploy starts each service with, against a stand-in AWS CLI: nothing here reaches AWS.
+      - name: Test
+        run: bash infra/scripts/deploy-count.test.sh
+
   api:
     name: api (ruff, ty, pytest)
     runs-on: ubuntu-latest

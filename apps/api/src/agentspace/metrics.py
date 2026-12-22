@@ -15,6 +15,25 @@ def cloudwatch(record: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
+def open_streams_record(count: int, namespace: str) -> dict[str, object]:
+    """How many streams one API server holds open (ADR-082): the average over its tasks is one signal the API scales
+    on, since a load balancer counts a stream as one request however long it lasts."""
+    return {
+        "_aws": {
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [
+                {
+                    "Namespace": namespace,
+                    "Dimensions": [["Service"]],
+                    "Metrics": [{"Name": "OpenStreams", "Unit": "Count"}],
+                }
+            ],
+        },
+        "Service": "api",
+        "OpenStreams": count,
+    }
+
+
 def swept_record(count: int, namespace: str) -> dict[str, object]:
     """How many runs a sweep ended because their server went silent (ADR-079), for the alarm on swept runs."""
     return {

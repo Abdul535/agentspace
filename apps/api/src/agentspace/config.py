@@ -63,11 +63,11 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=2, gt=0)
     """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
     worker_metrics: Literal["off", "cloudwatch"] = "off"
-    """`cloudwatch`: every worker logs the queue depth for autoscaling (ADR-037 §10), and every server the runs its
-    sweeps end (ADR-079), as CloudWatch Embedded Metric Format lines. Off by default, so a dev terminal isn't filled
-    with them."""
+    """`cloudwatch`: every worker logs the queue depth for autoscaling (ADR-037 §10), every API server its open
+    streams (ADR-082), and every server the runs its sweeps end (ADR-079), as CloudWatch Embedded Metric Format lines.
+    Off by default, so a dev terminal isn't filled with them."""
     worker_metrics_seconds: float = Field(default=60, gt=0)
-    """How often a worker reports the queue depth, when `worker_metrics` is on."""
+    """How often a worker reports the queue depth, and an API server its open streams, when `worker_metrics` is on."""
     worker_metrics_namespace: str = "agentspace"
     """The CloudWatch namespace the metrics go to. One per environment (`agentspace-staging`, ADR-040), so
     staging's queue never scales production's workers."""
@@ -249,7 +249,11 @@ class Settings(BaseSettings):
     @property
     def database_connections(self) -> int:
         """The most connections this process opens to `database_url`: the pool and as many again in overflow
-        (`create_engine`) unless they go to the transaction pooler, and the heartbeat's (`create_heartbeat_engine`)."""
+        (`create_engine`) unless they go to the transaction pooler, and the heartbeat's (`create_heartbeat_engine`).
+
+        An API server that leaves runs to workers opens no heartbeat connection (ADR-082); it is counted anyway, so
+        its check errs on the safe side, and Terraform gives every task a budget of at least one (`database.tf`).
+        """
         pool = 0 if self.database_transaction_pooler_port is not None else 2 * self.database_pool_size
         return pool + 1
 

@@ -383,7 +383,8 @@ class TaskManager:
             await asyncio.sleep(self.runs.heartbeat_seconds)
 
     async def beat(self) -> None:
-        """One check-in and sweep, on the heartbeat's own connection (ADR-079)."""
+        """One check-in and sweep, on the heartbeat's own connection (ADR-079), or the pool in a server that drives
+        no runs (ADR-082)."""
         before = dict(self.live)
         async with self.runs.beat_db() as db:
             alive: set[str] = set()
