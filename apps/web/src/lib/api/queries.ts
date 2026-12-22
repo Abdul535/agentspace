@@ -31,12 +31,15 @@ import {
   type ScheduleStatus,
   type SessionDetail,
   type ApprovalMode,
+  type ImageInput,
   type ThinkingLevel,
 } from "./client";
 import { mcpAdminHeaders } from "./mcp-admin-token";
+import { catchUpTranscript } from "./transcript";
 
 export const queryKeys = {
-  // The start of every chat's own queries: its transcript, undo points and tasks.
+  // The start of every chat's own queries: the chat, its undo points and tasks. Its transcript is under a root of its
+  // own, `transcriptKey` (ADR-077), so refetching the chat never reloads every page of it.
   sessions: ["sessions"] as const,
   session: (id: string) => ["sessions", id] as const,
   // The chat list, one per search (ADR-076). Under a root of its own, so refetching chats never reloads its pages.
@@ -222,7 +225,10 @@ export function useArchiveSession() {
   });
 }
 
+// The chat and what its page shows besides the transcript, which comes a page at a time (ADR-077). When the chat holds
+// more messages than the loaded transcript (another tab, a schedule, a switch's notice), the transcript catches up.
 export function useSession(id: string) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: queryKeys.session(id),
     queryFn: async () => {
@@ -230,6 +236,8 @@ export function useSession(id: string) {
         params: { path: { session_id: id } },
       });
       if (error) throw new Error(errorMessage(error));
+      // An API older than ADR-077 says no length: its transcript came whole.
+      catchUpTranscript(queryClient, id, data.length ?? 0);
       return data;
     },
   });
@@ -311,7 +319,7 @@ export type SessionChange = {
   agent_id?: string | null;
 };
 
-// Switches a session's model, thinking level or always-allowed tools; the cached session keeps its transcript and takes the change.
+// Switches a session's model, thinking level or always-allowed tools; the cached session keeps what it had and takes the change.
 export function useUpdateSession(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -325,8 +333,8 @@ export function useUpdateSession(id: string) {
     },
     onSuccess: (session) => {
       queryClient.setQueryData<SessionDetail>(queryKeys.session(id), (old) => old && { ...old, ...session });
-      // Refetched too: a switch adds a notice to the transcript, which the PATCH response doesn't carry. That notice
-      // is activity, so the chat may move up the list: the status says whether it did.
+      // Refetched too: a switch adds a notice to the transcript, which the PATCH response doesn't carry; the chat's new
+      // length brings it in (ADR-077). That notice is activity, so the chat may move up the list: the status says so.
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.session(id) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
@@ -804,7 +812,7 @@ export function useTurnSnapshots(sessionId: string) {
 }
 
 /** Where a branch starts (ADR-054): how many messages to copy, and for "edit and resend" the message to send. */
-export type BranchRequest = { keep: number; prompt?: { content: string; images: { data: string }[] } };
+export type BranchRequest = { keep: number; prompt?: { content: string; images: ImageInput[] } };
 
 // Makes a new chat from this one's first `keep` messages; the caller opens it, where the file copy (and any resent prompt) runs.
 export function useCreateBranch(sessionId: string) {

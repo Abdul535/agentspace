@@ -8,6 +8,7 @@ import pg
 import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
+from transcript import transcript
 
 from agentspace.agent.compaction import (
     SUMMARIZE_PROMPT,
@@ -282,7 +283,7 @@ def used(tokens: int, text: str = BIG) -> AssistantMessage:
 
 
 def roles(client: TestClient, session_id: str) -> list[str]:
-    return [m["role"] for m in client.get(f"/sessions/{session_id}").json()["messages"]]
+    return [m["role"] for m in transcript(client, session_id)]
 
 
 def overflow() -> AssistantMessage:
@@ -321,5 +322,5 @@ def test_manual_compaction_saves_one_summary(client: TestClient, fake: FakeProvi
     ]
     assert roles(client, session_id)[-1] == "compaction_summary"
     # The summary carries what it replaced, so the chat can say how big it was.
-    saved = client.get(f"/sessions/{session_id}").json()["messages"][-1]
+    saved = transcript(client, session_id)[-1]
     assert saved["kept"] >= 1 and saved["tokens_before"] > 0

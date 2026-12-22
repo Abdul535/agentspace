@@ -18,6 +18,7 @@ LIST_SESSIONS = "GET /sessions"
 SESSION_STATUS = "GET /sessions/status"
 CREATE_SESSION = "POST /sessions"
 GET_SESSION = "GET /sessions/{id}"
+GET_MESSAGES = "GET /sessions/{id}/messages"
 LIST_SNAPSHOTS = "GET /sessions/{id}/snapshots"
 LIST_TASKS = "GET /sessions/{id}/tasks"
 SEND = "POST /sessions/{id}/messages"
@@ -26,6 +27,8 @@ ABORT = "POST /sessions/{id}/abort"
 
 LIST_PAGE_SIZE = 50
 """Chats in a page of the sidebar's list: `CHAT_PAGE_SIZE` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
+MESSAGE_PAGE = 50
+"""Messages in a page of a transcript: `TRANSCRIPT_PAGE_SIZE` in `apps/web/src/lib/api/transcript.ts`; keep in step."""
 REQUEST_SECONDS = 60.0
 """The longest a plain request may take before it counts as a `timeout`."""
 RUN_SECONDS = 300.0
@@ -59,14 +62,18 @@ class Api:
         body = await self._json(self.recorder.begin(SESSION_STATUS), "GET", "/sessions/status")
         return body if isinstance(body, dict) else None
 
-    async def load_chat(self, session_id: str) -> None:
-        """What the chat page fetches when it opens and again when a run ends: transcript, undo points, tasks."""
+    async def load_chat(self, session_id: str) -> int | None:
+        """What the chat page fetches when it opens: the chat, its newest page of messages (ADR-077), undo points and
+        tasks. The position of the newest message, which a stream then follows from; None for an empty chat."""
         path = f"/sessions/{session_id}"
-        await asyncio.gather(  # TS: Promise.all
+        _, page, _, _ = await asyncio.gather(  # TS: Promise.all
             self._json(self.recorder.begin(GET_SESSION), "GET", path),
+            self._json(self.recorder.begin(GET_MESSAGES), "GET", f"{path}/messages?limit={MESSAGE_PAGE}"),
             self._json(self.recorder.begin(LIST_SNAPSHOTS), "GET", f"{path}/snapshots"),
             self._json(self.recorder.begin(LIST_TASKS), "GET", f"{path}/tasks"),
         )
+        # Newest first.
+        return page[0]["seq"] if page else None
 
     async def send(
         self,
@@ -102,6 +109,18 @@ class Api:
         call = self.recorder.begin(WATCH)
         path = f"/sessions/{session_id}/events"
         await self._stream(call, "GET", path, None, stop_at=None, deadline=until, hold=True)
+        return call
+
+    async def follow(self, session_id: str, *, after: int | None = None) -> Call:
+        """Open the stream (`GET .../events`) of a chat with no run going, as the chat page attaches to a run, and read
+        it to its end. `after`: the newest message the page has, so the snapshot carries only those after it.
+
+        It works when the stream sends the idle snapshot and closes; a run going makes it a `timeout`.
+        """
+        call = self.recorder.begin(WATCH)
+        deadline = asyncio.get_running_loop().time() + REQUEST_SECONDS
+        path = f"/sessions/{session_id}/events" + (f"?after={after}" if after is not None else "")
+        await self._stream(call, "GET", path, None, stop_at=None, expect="idle", deadline=deadline)
         return call
 
     async def stop(self, session_id: str) -> Call:
@@ -193,13 +212,17 @@ async def read_events(
 ) -> str | None:
     """Mark `call`'s milestones as SSE events arrive, until `stop_at` or the stream's end; how the run ended.
 
+    `call.size` counts the characters of the events' data, so a route's size is what its streams carried.
+
     A run ends with its `agent_end` reason, or `idle` for a snapshot that finds nothing running; None if it didn't.
     """
     ended: str | None = None
     data: list[str] = []
+    call.size = 0
     async for line in response.aiter_lines():  # TS: for await (const line of response.aiterLines())
         if line.startswith("data:"):
             data.append(line.removeprefix("data:").removeprefix(" "))
+            call.size += len(data[-1])
             continue
         # A blank line ends an event; `id:` lines and `: ping` keep-alives carry nothing we time.
         if line or not data:

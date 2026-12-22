@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertCircle, Bot, Check, ChevronRight, CircleSlash, LoaderCircle, User, X } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { ToolIcon } from "@/components/chat/tool-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -18,15 +19,18 @@ type Entry =
   | { kind: "tool"; call: ToolCall; status: ToolStatus }
   | { kind: "stopped" | "error"; text: string };
 
-/** Right-hand timeline of every message exchanged and tool call made in the chat. */
+/** Right-hand timeline of every message exchanged and tool call made in the chat, or in its loaded part (ADR-077). */
 export function ActivityPanel({
   messages,
   draft,
   pendingTools,
+  loadedPart,
 }: {
   messages: Message[];
   draft: string | null;
   pendingTools: Set<string>;
+  /** Says how much of the chat the loaded messages are, while older ones aren't loaded. */
+  loadedPart?: ReactNode;
 }) {
   const entries = buildEntries(messages, draft, pendingTools);
   const toolCount = entries.filter((entry) => entry.kind === "tool").length;
@@ -41,12 +45,14 @@ export function ActivityPanel({
           {toolCount === 1 ? "tool call" : "tool calls"}
         </span>
       </header>
+      {loadedPart}
       {entries.length === 0 ? (
         <p className="p-4 text-sm text-pretty text-muted-foreground">Messages and tool calls will show up here.</p>
       ) : (
         <ol className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
           {entries.map((entry, index) => (
-            <EntryRow key={index} entry={entry} />
+            // A tool call, the one row that opens, keeps its own key, so earlier messages loading above leave it as it was.
+            <EntryRow key={entry.kind === "tool" ? entry.call.id : index} entry={entry} />
           ))}
         </ol>
       )}

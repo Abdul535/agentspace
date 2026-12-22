@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from test_compaction import BIG, FakeCatalog, used
 from test_schedules import no_key
 from test_undo import app_client, bash, new_session, snapshots, turn, undo, write
+from transcript import transcript
 
 import agentspace.agent.run_recipe
 from agentspace.ai.providers.fake import FakeProvider, text_reply
@@ -44,10 +45,10 @@ def chat(client: TestClient, fake: FakeProvider, session_id: str, prompt: str, r
 
 
 def detail(client: TestClient, session_id: str) -> dict:
-    """The session with its transcript."""
+    """The session, with its transcript read a page at a time as `messages`."""
     response = client.get(f"/sessions/{session_id}")
     assert response.status_code == 200, response.text
-    return response.json()
+    return {**response.json(), "messages": transcript(client, session_id)}
 
 
 def branch(client: TestClient, session_id: str, keep: int, **body: object) -> dict:
@@ -96,7 +97,7 @@ def test_branching_from_a_middle_message_copies_the_messages_up_to_it(client: Te
     assert made["id"] in [s["id"] for s in client.get("/sessions").json()]
     chat(client, fake, made["id"], "q3 again", "other a3")
     assert texts(detail(client, made["id"]))[-2:] == ["user:q3 again", "assistant:other a3"]
-    assert len(detail(client, source_id)["messages"]) == 6
+    assert len(transcript(client, source_id)) == 6
 
 
 def test_branching_from_the_first_and_the_last_message(client: TestClient, fake: FakeProvider) -> None:
@@ -177,7 +178,7 @@ def test_a_branch_gets_the_files_of_the_message_it_came_from(
 ) -> None:
     source_id = new_session(client)
     turn(client, fake, source_id, write("a.txt", "one"), write("b.txt", "b", call_id="c2"))
-    after_first = len(detail(client, source_id)["messages"])
+    after_first = len(transcript(client, source_id))
     turn(client, fake, source_id, write("a.txt", "two"), bash("rm b.txt", call_id="c2"))
     source_files = tmp_path / "workspaces" / source_id
 
@@ -204,7 +205,7 @@ def test_a_branch_from_a_tool_call_keeps_its_result_and_the_files_of_that_turn(
     source_id = new_session(client)
     # One turn: prompt, call 1, result 1, call 2, result 2, "Done.".
     turn(client, fake, source_id, write("a.txt", "a"), write("b.txt", "b", call_id="c2"))
-    roles = [m["role"] for m in detail(client, source_id)["messages"]]
+    roles = [m["role"] for m in transcript(client, source_id)]
     assert roles == ["user", "assistant", "tool_result", "assistant", "tool_result", "assistant"]
 
     made = branch(client, source_id, 2)  # from the first tool call
@@ -229,7 +230,7 @@ def test_a_branch_after_an_undo_gets_the_files_the_undo_put_back(
     second = snapshots(client, source_id)[1]
     undo(client, source_id, second["id"])
     chat(client, fake, source_id, "and now?", "ok")
-    messages = detail(client, source_id)["messages"]
+    messages = transcript(client, source_id)
     undo_at = [m["role"] for m in messages].index("file_undo")
 
     before_undo = branch(client, source_id, undo_at)
@@ -249,7 +250,7 @@ def test_a_turn_without_a_snapshot_leaves_the_branch_empty_and_says_why(
     source_id = new_session(client)
     turn(client, fake, source_id, write("a.txt", "a"))
 
-    made = branch(client, source_id, len(detail(client, source_id)["messages"]))
+    made = branch(client, source_id, len(transcript(client, source_id)))
 
     assert made["running"] is False
     assert notices(detail(client, made["id"])) == [f"This branch starts with no files. {NOT_SAVED}"]
@@ -259,7 +260,7 @@ def test_a_turn_without_a_snapshot_leaves_the_branch_empty_and_says_why(
 def test_a_deleted_source_leaves_the_branch_whole(client: TestClient, fake: FakeProvider, tmp_path: Path) -> None:
     source_id = new_session(client)
     turn(client, fake, source_id, write("a.txt", "a"))
-    made = branch(client, source_id, len(detail(client, source_id)["messages"]))
+    made = branch(client, source_id, len(transcript(client, source_id)))
     settle(client, made["id"])
     second = branch(client, source_id, 1)  # nothing to copy
     pg.db_rows("DELETE FROM sessions WHERE id = $1", source_id)
@@ -276,7 +277,7 @@ def test_a_copy_whose_source_was_deleted_says_so(fake: FakeProvider, tmp_path: P
     with app_client(tmp_path, fake) as client:
         source_id = new_session(client)
         turn(client, fake, source_id, write("a.txt", "a"))
-        keep = len(detail(client, source_id)["messages"])
+        keep = len(transcript(client, source_id))
     # An API with no worker queues the copy; the source is gone before any worker takes it.
     with app_client(tmp_path, fake, embedded_worker=False) as api:
         made_id = branch(api, source_id, keep)["id"]
@@ -336,7 +337,7 @@ def test_branching_across_a_compaction(fake: FakeProvider, tmp_path: Path) -> No
         client.post(f"/sessions/{source_id}/messages", json={"content": BIG})
         fake.replies = [text_reply("S")]
         client.post(f"/sessions/{source_id}/compact")
-        roles = [m["role"] for m in detail(client, source_id)["messages"]]
+        roles = [m["role"] for m in transcript(client, source_id)]
         assert roles == ["user", "assistant", "user", "assistant", "compaction_summary"]
 
         before = branch(client, source_id, 4)

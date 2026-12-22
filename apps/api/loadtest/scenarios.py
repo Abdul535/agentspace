@@ -5,6 +5,8 @@
 - `open_streams`: many chat streams held open while a few runs start and stop, the cliff of item #2 (one Redis
   connection per open stream).
 - `steady`: people using the app for a while: the sidebar polling, chats opened, prompts sent and replies read.
+- `long_chat`: one chat with thousands of messages opened again and again, the cost of item #5 (the whole transcript
+  read for every open).
 """
 
 import asyncio
@@ -22,6 +24,7 @@ from loadtest.client import SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
 from loadtest.report import Call, Recorder, error_summary
 from loadtest.sampler import Sampler
+from loadtest.seed import seed_transcript
 
 SETUP_AT_ONCE = 4
 """Setup calls in flight at once: few enough that setting up never trips the limits a scenario measures."""
@@ -55,6 +58,8 @@ class Bench:
     """Signs a token for each new user; None on a no-login API, where every simulated user is the one local user."""
     measure: Callable[[], Sampler]
     """A new sampler, for `async with bench.measure() as sampler:` around the load."""
+    database_url: str
+    """The database under test, for a scenario that writes its chats' history straight into it."""
 
     def user(self) -> Api:
         """A new simulated user: a fresh user id with its own token, or the local user on a no-login API."""
@@ -293,6 +298,32 @@ async def visit(
             sidebar.refresh()
             await user.load_chat(chat)
     return replies
+
+
+async def long_chat(bench: Bench, *, messages: int, images: int, opens: int) -> Outcome:
+    """One chat of `messages` messages, opened `opens` times one after another as the chat page opens it.
+
+    Each open loads what the page loads (the chat, its newest page of messages, undo points and tasks), then follows
+    the chat's stream from the newest message, as the page attaches to a run going. The chat is the one local user's on
+    a no-login API, a fresh user's otherwise; its transcript is written straight into the database.
+    """
+    user = bench.user()
+    chat = await user.create_chat(MODEL)
+    if chat is None:
+        raise ScenarioError(f"couldn't make the chat: {error_summary(bench.recorder.calls)}")
+    await seed_transcript(bench.database_url, chat, messages=messages, images=images)
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler:
+        before = sampler.cpu_seconds("api")
+        for _ in range(opens):
+            newest = await user.load_chat(chat)
+            await user.follow(chat, after=newest)
+        after = sampler.cpu_seconds("api")
+    title = f"long-chat: a chat of {messages:,} messages with {images} pictures, opened {opens} times"
+    notes = [f"Chat {chat}."]
+    if before is not None and after is not None:
+        notes.append(f"The API used {(after - before) / opens * 1000:.0f} ms of CPU per open (loading and following).")
+    return Outcome(title, notes, sampler, runs=None)
 
 
 class Sidebar:

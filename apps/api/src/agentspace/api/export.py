@@ -10,6 +10,7 @@ from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep
 from agentspace.outputs.store import owned_bytes
 from agentspace.session.db import release
 from agentspace.session.export import ExportFormat, export_session, shown_images
+from agentspace.session.images import load_image_bytes
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -32,6 +33,8 @@ async def export_session_file(
 ) -> Response:
     """The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress."""
     messages = await store.messages(session.id)
+    # Stored images are ids in their messages (ADR-077): the file shows them, so their bytes are read back in.
+    await load_image_bytes(store.db, store.user_id, messages)
     # The bytes of the images the model showed (ADR-056), for the HTML page to embed.
     outputs = await owned_bytes(store.db, store.user_id, shown_images(messages)) if format == "html" else {}
     running = await runs.active(store.db, session.id) is not None

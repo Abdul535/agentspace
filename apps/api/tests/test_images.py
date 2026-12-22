@@ -9,6 +9,7 @@ import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
 from PIL import Image
+from transcript import transcript
 
 from agentspace.agent.compaction import IMAGE_CHARS, estimate_tokens, serialize
 from agentspace.agent.tool import ToolContext
@@ -185,7 +186,7 @@ def test_a_prompt_with_an_image_is_saved_shrunk_and_sent(client: TestClient, fak
     )
     assert response.status_code == 200
 
-    [prompt, _] = client.get(f"/sessions/{session_id}").json()["messages"]
+    [prompt, _] = transcript(client, session_id)
     assert prompt["content"][0] == {"type": "text", "text": "what is it?"}
     assert prompt["content"][1]["mime_type"] == "image/png"
     sent = fake.contexts[0].messages[0]
@@ -223,5 +224,5 @@ def test_a_model_that_cant_see_images_gets_a_note_instead(client: TestClient, fa
     sent = fake.contexts[0].messages[0]
     assert isinstance(sent, UserMessage) and joined_text(sent.content) == "look" + IMAGE_NOT_SHOWN
     # The transcript keeps the image for a model that can see it.
-    saved = client.get(f"/sessions/{session_id}").json()["messages"][0]
+    saved = transcript(client, session_id)[0]
     assert saved["content"][1]["type"] == "image"

@@ -284,7 +284,7 @@ class Subagents:
         """
         mentioned = {
             block.name.casefold(): block.agent_id
-            for message in parent.messages
+            for message in [*parent.earlier, *parent.messages]  # a mention from before a summary still counts
             if isinstance(message, UserMessage)
             for block in mentions_of(message.content)
             if block.kind == "agent" and block.agent_id

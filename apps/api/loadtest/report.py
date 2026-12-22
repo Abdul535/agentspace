@@ -112,7 +112,7 @@ class RouteStats:
     """Each milestone's timing over the calls that reached it. `response` is the latency: a call that failed after an
     answer (a 500 after 10 s) counts, since its user waited that long; one that never got an answer doesn't."""
     size: float | None = None
-    """The mean size of its plain answers in bytes; None for a streaming route."""
+    """The mean size of its answers in bytes (a stream's: the data its events carried); None when none had one."""
 
 
 def route_stats(calls: Iterable[Call]) -> list[RouteStats]:
@@ -340,7 +340,7 @@ def route_lines(routes: list[RouteStats]) -> list[str]:
     header = f"  {'route':<40}{'calls':>7}{'ok':>7}{'p50':>10}{'p95':>10}{'p99':>10}{'max':>10}{'size':>11}"
     lines = [
         "Latency is the time to the answer's status line (a stream's opening); milestones are times since the request;",
-        "size is the mean body of a plain answer.",
+        "size is the mean body of an answer (a stream's: the data its events carried).",
         header,
     ]
     for route in routes:

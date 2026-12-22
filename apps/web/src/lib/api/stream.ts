@@ -106,15 +106,18 @@ export async function* streamUndo(sessionId: string, snapshotId: string, signal:
  * Attach to a session's run: a `run_snapshot` first, then live events until the run ends.
  *
  * With `lastEventId`, the server sends only the events after it instead of a snapshot,
- * or a snapshot if it can no longer replay them (ADR-028).
+ * or a snapshot if it can no longer replay them (ADR-028). `after` is the position of the newest message the chat
+ * has loaded: a snapshot then carries only the messages after it (ADR-077).
  */
 export async function* watchRun(
   sessionId: string,
   signal: AbortSignal,
   lastEventId?: string,
+  after?: number,
 ): AsyncGenerator<RunStreamItem> {
+  const query = after !== undefined && after >= 0 ? `?after=${after}` : "";
   yield* readEvents(
-    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`, {
+    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events${query}`, {
       headers: {
         ...(await authHeaders()),
         accept: "text/event-stream",

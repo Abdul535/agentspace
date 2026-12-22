@@ -20,6 +20,7 @@ from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
+from transcript import transcript
 
 import agentspace.runs
 import agentspace.stream_hub
@@ -202,7 +203,7 @@ def test_a_late_client_gets_a_snapshot_with_the_partial_reply_then_live_events(
     # The POST client saw the whole run too, and the transcript was saved.
     assert sse_events(post["result"].text)[-1]["reason"] == "done"
     detail = client.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
+    assert [m["role"] for m in transcript(client, session_id)] == ["user", "assistant"] and detail["running"] is False
     assert run_statuses(session_id) == ["done"]
 
 
@@ -212,6 +213,7 @@ def test_watching_an_idle_session_returns_one_snapshot_of_the_transcript(client:
     empty = {
         "type": "run_snapshot",
         "running": False,
+        "start": 0,
         "messages": [],
         "streaming": None,
         "pending_tools": [],
@@ -239,7 +241,7 @@ def test_abort_stops_the_run_keeps_finished_messages_and_frees_the_slot(
     # The prompt was saved when the run was queued (ADR-037), so the run itself added nothing.
     assert end["new_messages"] == []
     detail = client.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user"] and detail["running"] is False
+    assert [m["role"] for m in transcript(client, session_id)] == ["user"] and detail["running"] is False
     assert run_statuses(session_id) == ["aborted"]
 
 
@@ -275,7 +277,7 @@ def test_closing_a_stream_does_not_stop_the_run(bare: TestClient) -> None:
 
     portal(client).call(scenario)
     detail = client.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
+    assert [m["role"] for m in transcript(client, session_id)] == ["user", "assistant"] and detail["running"] is False
 
 
 def test_a_crashed_loop_ends_its_streams_with_an_error_and_frees_the_slot(bare: TestClient) -> None:
@@ -313,7 +315,7 @@ def test_a_message_steered_in_mid_run_gets_its_own_reply(client: TestClient, pro
 
     events = sse_events(post["result"].text)
     assert events[-1]["reason"] == "done"
-    saved = client.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(client, session_id)
     assert [(m["role"], m["content"] if m["role"] == "user" else "…") for m in saved] == [
         ("user", "hi"),
         ("assistant", "…"),
@@ -369,7 +371,7 @@ def test_continue_after_a_stop_answers_the_prompt_without_adding_one(
     assert events[-1]["reason"] == "done"
     assert [m["role"] for m in events[-1]["new_messages"]] == ["assistant"]  # no second "hi"
     detail = client.get(url).json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert [m["role"] for m in transcript(client, session_id)] == ["user", "assistant"]
     # Answered now: continuing again would have the model reply to itself.
     assert detail["can_continue"] is False
     assert client.post(f"{url}/continue").status_code == 422
@@ -429,7 +431,7 @@ def test_a_request_holding_the_only_connection_can_queue_steer_and_stop_a_run(
             await engine.dispose()
 
     assert portal(bare).call(scenario) == "stopped"
-    saved = bare.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(bare, session_id)
     assert [m["content"] for m in saved] == ["hi", "shorter please"]
     assert run_statuses(session_id) == ["aborted"]
 
@@ -452,7 +454,7 @@ def test_a_queueing_that_fails_partway_saves_neither_the_prompt_nor_the_run(
     with pytest.raises(RuntimeError, match="Redis went away"):
         bare.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
 
-    assert bare.get(f"/sessions/{session_id}").json()["messages"] == []
+    assert transcript(bare, session_id) == []
     assert run_statuses(session_id) == []
 
 
@@ -674,7 +676,7 @@ def test_another_server_can_watch_steer_and_report_a_run(
     # B's snapshot has A's reply in progress, rebuilt from Postgres and the Stream alone.
     assert events[0]["type"] == "run_snapshot" and events[0]["streaming"]["content"][0]["text"] == "Hel"
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "done"
-    saved = b.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(b, session_id)
     assert [m["content"] for m in saved if m["role"] == "user"] == ["hi", "shorter please"]
     assert b.get(f"/sessions/{session_id}").json()["running"] is False
 

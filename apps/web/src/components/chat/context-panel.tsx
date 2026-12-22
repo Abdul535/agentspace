@@ -38,10 +38,11 @@ export function windowSummary(messages: Message[], limit: number | null | undefi
 /**
  * The right-hand Context panel (ADR-064): what this chat put in front of the model and what the agent did with it:
  * the window's fill, the files it showed, the files it read and wrote, the tools it used and the skills it loaded.
- * Derived from the transcript (saved plus live), so it updates with every event of a run.
+ * Derived from the loaded transcript (saved plus live), so it updates with every event of a run.
  */
 export function ContextPanel({
   messages,
+  loadedPart,
   pendingTools,
   model,
   loading,
@@ -49,6 +50,8 @@ export function ContextPanel({
   onOpenFile,
 }: {
   messages: Message[];
+  /** Says how much of the chat the loaded messages are, while older ones aren't loaded (ADR-077). */
+  loadedPart?: ReactNode;
   pendingTools: Set<string>;
   /** The chat's model id, for its window size from the catalog. */
   model: string | null;
@@ -95,6 +98,7 @@ export function ContextPanel({
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
+          {loadedPart}
           <WindowMeter use={context.window} model={model} />
           <Section title="Outputs" count={context.outputs.length} empty="Charts, documents and other files the agent shows you collect here.">
             {context.outputs.map((file) => (

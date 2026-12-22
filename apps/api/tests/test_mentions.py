@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from test_agents import ALICE, BOB, READER, call, create, server, tool_results
 from test_runs import sse_events
 from test_subagents import HoldingProvider, children
+from transcript import transcript
 
 import agentspace.api.sessions
 from agentspace.ai.messages import TextContent, UserMessage
@@ -79,7 +80,7 @@ def sent_prompt(provider: HoldingProvider) -> str:
 
 def saved_mentions(client: TestClient, session_id: str) -> list[dict]:
     """The mention blocks the chat saved on its first prompt, as the web app gets them."""
-    first = client.get(f"/sessions/{session_id}", headers=ALICE).json()["messages"][0]
+    first = transcript(client, session_id, headers=ALICE)[0]
     return [b for b in first["content"] if b["type"] == "mention"]
 
 
@@ -172,7 +173,7 @@ def test_a_path_outside_the_workspace_is_refused_and_nothing_runs(
 
     assert response.status_code == 400
     assert "outside this chat's workspace" in response.json()["detail"]
-    assert client.get(f"/sessions/{session_id}", headers=ALICE).json()["messages"] == []
+    assert transcript(client, session_id, headers=ALICE) == []
 
 
 def test_a_symlink_out_of_the_workspace_is_refused(client: TestClient, tmp_path: Path) -> None:

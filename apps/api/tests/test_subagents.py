@@ -13,6 +13,7 @@ import pg
 from fastapi.testclient import TestClient
 from test_runs import in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
 from test_worker import snapshot
+from transcript import transcript
 
 from agentspace.ai.messages import AssistantMessage, Cost, ToolCall, Usage
 from agentspace.ai.provider import AssistantEvent, Context
@@ -99,8 +100,9 @@ def test_a_subagent_answers_in_its_own_hidden_session_and_the_parent_gets_only_t
         assert [s["id"] for s in client.get("/sessions").json()] == [session_id]
         child = client.get(f"/sessions/{child_id}").json()
         assert (child["parent_session_id"], child["title"]) == (session_id, "Find primes")
-        assert [m["role"] for m in child["messages"]] == ["user", "assistant"]
-        assert "Name three primes." in str(child["messages"][0]["content"])
+        messages = transcript(client, child_id)
+        assert [m["role"] for m in messages] == ["user", "assistant"]
+        assert "Name three primes." in str(messages[0]["content"])
         assert run_statuses(child_id) == ["done"]
 
         # The parent's next request reads the answer, never the child's transcript.
@@ -121,8 +123,7 @@ def test_the_child_is_never_offered_subagent_and_a_call_to_it_is_refused(tmp_pat
         # One level deep: the child's own call failed and started nothing.
         child_id = children(session_id)[0]
         assert children(child_id) == []
-        child = client.get(f"/sessions/{child_id}").json()
-        deep = next(m for m in child["messages"] if m["role"] == "tool_result")
+        deep = next(m for m in transcript(client, child_id) if m["role"] == "tool_result")
         assert deep["is_error"]
 
 

@@ -11,9 +11,10 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Message, TurnSnapshot } from "@/lib/api/client";
+import type { TurnSnapshot } from "@/lib/api/client";
 import { FileGoneError, type WorkspaceEntry, filesKeys, refreshFiles, useFolder } from "@/lib/api/files";
 import { queryKeys } from "@/lib/api/queries";
+import type { ShownMessage } from "@/lib/api/transcript";
 import { cn } from "@/lib/utils";
 import { ResizableAside } from "@/components/resizable-aside";
 
@@ -30,7 +31,8 @@ export function FilesPanel({
   initialFile = null,
 }: {
   sessionId: string;
-  messages: Message[];
+  /** The loaded messages, with their places: each turn names the prompt it answered when that is among them. */
+  messages: ShownMessage[];
   snapshots: TurnSnapshot[];
   snapshotsLoading: boolean;
   running: boolean;

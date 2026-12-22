@@ -14,19 +14,23 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { FileChange, Message, TurnSnapshot } from "@/lib/api/client";
+import type { FileChange, TurnSnapshot } from "@/lib/api/client";
+import type { ShownMessage } from "@/lib/api/transcript";
 
 // What an undo does to each path, seen from before the turn: a file the turn made goes, the others come back.
 const UNDO_LABEL: Record<FileChange["change"], string> = { added: "Removed", modified: "Restored", deleted: "Brought back" };
 
-/** Where each turn's undo control goes: under the turn's last message, by transcript index (ADR-050). */
-export function undoPlacement(snapshots: TurnSnapshot[], messages: Message[]): Map<number, TurnSnapshot> {
+/** Where each turn's undo control goes: under the turn's last message, by its place in the transcript (ADR-050).
+ * Only turns that end among the `shown` messages get one; older ones show once the reader scrolls up to them. */
+export function undoPlacement(snapshots: TurnSnapshot[], shown: ShownMessage[]): Map<number, TurnSnapshot> {
   const placed = new Map<number, TurnSnapshot>();
+  const first = shown[0]?.seq ?? 0;
+  const length = (shown.at(-1)?.seq ?? -1) + 1;
   snapshots.forEach((snapshot, i) => {
     // A turn still going (or whose worker died) has no end yet: it runs to the next turn, or to the end.
-    const end = snapshot.end_index ?? snapshots[i + 1]?.start_index ?? messages.length;
-    const index = Math.min(end, messages.length) - 1;
-    if (index >= 0) placed.set(index, snapshot);
+    const end = snapshot.end_index ?? snapshots[i + 1]?.start_index ?? length;
+    const at = Math.min(end, length) - 1;
+    if (at >= first) placed.set(at, snapshot);
   });
   return placed;
 }

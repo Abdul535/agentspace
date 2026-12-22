@@ -6,6 +6,7 @@ import pg
 import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
+from transcript import transcript
 
 from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
@@ -45,7 +46,7 @@ def test_create_list_and_get_session(client: TestClient) -> None:
 
     assert [s["id"] for s in client.get("/sessions").json()] == [session["id"]]
     detail = client.get(f"/sessions/{session['id']}").json()
-    assert detail["messages"] == [] and detail["running"] is False
+    assert transcript(client, session["id"]) == [] and detail["length"] == 0 and detail["running"] is False
 
 
 def test_archiving_hides_a_session_but_not_while_it_runs(client: TestClient) -> None:
@@ -89,15 +90,15 @@ def test_send_message_streams_events_and_persists_the_transcript(
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "done"
 
     assert (tmp_path / "workspaces" / session_id / "notes.md").read_text() == "# Notes"
+    assert [m["role"] for m in transcript(client, session_id)] == ["user", "assistant", "tool_result", "assistant"]
     detail = client.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant", "tool_result", "assistant"]
-    assert detail["title"] == "Write notes"
+    assert detail["title"] == "Write notes" and detail["length"] == 4
 
     # The next prompt sends the stored transcript back to the model.
     fake.replies = [text_reply("Still here.")]
     client.post(f"/sessions/{session_id}/messages", json={"content": "Again"})
     assert [m.role for m in fake.contexts[-1].messages] == ["user", "assistant", "tool_result", "assistant", "user"]
-    assert len(client.get(f"/sessions/{session_id}").json()["messages"]) == 6
+    assert len(transcript(client, session_id)) == 6
 
 
 def test_a_running_session_refuses_a_second_prompt(client: TestClient) -> None:
@@ -161,7 +162,7 @@ def test_switching_model_applies_to_the_next_run(client: TestClient, fake: FakeP
 
     fake.replies = [text_reply("Hi.")]
     client.post(f"/sessions/{session_id}/messages", json={"content": "hi"})
-    reply = client.get(f"/sessions/{session_id}").json()["messages"][-1]
+    reply = transcript(client, session_id)[-1]
     assert reply["role"] == "assistant" and reply["model"] == "new/model"
 
 
@@ -186,7 +187,7 @@ def test_running_bash_streams_tool_execution_updates_over_sse(tmp_path: Path, fa
         # Allowed up front, as the user's "always": bash asks first otherwise (ADR-039).
         client.patch(f"/sessions/{session_id}", json={"allowed_tools": ["bash"]})
         events = sse_events(client.post(f"/sessions/{session_id}/messages", json={"content": "run it"}).text)
-        saved = client.get(f"/sessions/{session_id}").json()["messages"]
+        saved = transcript(client, session_id)
 
     updates = [e for e in events if e["type"] == "tool_execution_update"]
     assert updates and updates[0]["tool_call_id"] == "c1"
@@ -203,14 +204,14 @@ def test_a_model_switch_leaves_a_notice_the_model_never_sees(client: TestClient,
 
     client.patch(url, json={"model": "new/model"})
     client.patch(url, json={"model": "new/model"})  # not a switch: no second notice
-    detail = client.get(url).json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant", "notice"]
-    assert detail["messages"][-1]["text"] == "Switched model from old/model to new/model"
+    messages = transcript(client, session_id)
+    assert [m["role"] for m in messages] == ["user", "assistant", "notice"]
+    assert messages[-1]["text"] == "Switched model from old/model to new/model"
     # A notice is no reply owed: the agent already answered.
-    assert detail["can_continue"] is False
+    assert client.get(url).json()["can_continue"] is False
 
     fake.replies = [text_reply("Still here.")]
     client.post(f"{url}/messages", json={"content": "again"})
     assert [m.role for m in fake.contexts[-1].messages] == ["user", "assistant", "user"]
-    roles = [m["role"] for m in client.get(url).json()["messages"]]
+    roles = [m["role"] for m in transcript(client, session_id)]
     assert roles == ["user", "assistant", "notice", "user", "assistant"]

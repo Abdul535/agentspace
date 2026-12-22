@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { scrollParent } from "@/lib/motion";
 
-// How far below the visible part of its scroll container a list's end starts loading the next page, so neither a
+// How far beyond the visible part of its scroll container a list's end starts loading the next page, so neither a
 // scroll nor a Tab to the last row has to wait at the end.
 const AHEAD_PX = 160;
 
@@ -18,8 +18,11 @@ type Pages = {
 
 // A ref for the row at a list's end: when that row comes within reach of its scroll container's visible part, the
 // list's next page loads, one at a time. After a page fails, nothing loads until the user presses Retry, so a failing
-// API isn't asked again and again.
-export function useLoadMore({ hasNextPage, isFetching, isFetchNextPageError, fetchNextPage }: Pages) {
+// API isn't asked again and again. `at` is where the end is: the bottom of a list of chats, the top of a transcript.
+export function useLoadMore(
+  { hasNextPage, isFetching, isFetchNextPageError, fetchNextPage }: Pages,
+  at: "top" | "bottom" = "bottom",
+) {
   const [end, setEnd] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (!end || !hasNextPage || isFetching || isFetchNextPageError) return;
@@ -29,10 +32,13 @@ export function useLoadMore({ hasNextPage, isFetching, isFetchNextPageError, fet
       ([entry]) => {
         if (entry.isIntersecting) void fetchNextPage({ cancelRefetch: false });
       },
-      { root: scrollParent(end), rootMargin: `0px 0px ${AHEAD_PX}px 0px` },
+      {
+        root: scrollParent(end),
+        rootMargin: at === "top" ? `${AHEAD_PX}px 0px 0px 0px` : `0px 0px ${AHEAD_PX}px 0px`,
+      },
     );
     observer.observe(end);
     return () => observer.disconnect();
-  }, [end, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+  }, [end, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage, at]);
   return setEnd;
 }

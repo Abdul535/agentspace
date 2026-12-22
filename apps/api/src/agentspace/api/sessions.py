@@ -4,12 +4,12 @@ import base64
 import binascii
 from collections.abc import AsyncIterable, AsyncIterator
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 from asyncer import asyncify
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from agentspace.agent.approval import Answer, ApprovalMode
 from agentspace.agent.compaction import build_context, can_compact
@@ -21,6 +21,7 @@ from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.ai.images import MAX_INPUT_BYTES, ImageError, base64_size, process_image
 from agentspace.ai.messages import (
+    ImageContent,
     TextContent,
     ThinkingLevel,
     UserContent,
@@ -44,6 +45,7 @@ from agentspace.config import Settings
 from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
+from agentspace.session.images import read_image
 from agentspace.session.models import SessionRow
 from agentspace.session.store import BadCursorError, SessionStore
 from agentspace.skills.shelf import load_shelf
@@ -141,10 +143,43 @@ class BranchPublic(BaseModel):
 
 
 # TS: interface SessionDetail extends SessionPublic
-class SessionDetail(SessionPublic):
-    """A session with its full transcript."""
+class TranscriptEntry(BaseModel):
+    """One message of a chat's transcript, with its position (`seq`, from 0) for paging (ADR-077)."""
 
-    messages: list[AgentMessage]
+    seq: int
+    message: AgentMessage
+
+
+class SessionUsage(BaseModel):
+    """What the chat's replies cost so far (`SessionStore.usage`): the header's figure without loading every reply."""
+
+    through: int
+    """How many messages it sums: the transcript's length when read. Add the cost of messages from this position on."""
+    total: float
+    """Dollars, the subagents' included (ADR-052); in part a list-price estimate when `estimated`."""
+    replies: int
+    retried: int
+    """Failed tries that were tried again (ADR-049)."""
+    subagents: int
+    estimated: bool
+    cache_read: int
+    cache_write: int
+    cache_saved: float
+    """Dollars the prompt cache saved (ADR-053); negative when writing it cost more than reading it saved."""
+    inherited: int
+    """Replies a branch copied from its source, paid for there (ADR-054): counted here, in none of the sums."""
+
+
+# TS: interface SessionDetail extends SessionPublic
+class SessionDetail(SessionPublic):
+    """A session and what its page needs besides the transcript, which comes a page at a time (ADR-077)."""
+
+    length: int
+    """How many messages the transcript holds; `GET .../messages` pages them, newest first."""
+    anchors: list[TranscriptEntry] = []
+    """Messages the page reads wherever they are in the transcript: the agent's latest to-do list and its latest
+    accepted one, and the playbook being followed (its current step and the first, with the plan)."""
+    usage: SessionUsage
     can_continue: bool
     """Whether `POST .../continue` can run: the transcript ends with the model still owing a reply."""
     branched_from_title: str | None = None
@@ -193,10 +228,20 @@ MAX_IMAGE_BASE64 = base64_size(MAX_INPUT_BYTES) + 64
 
 
 class ImageInput(BaseModel):
-    """An image attached to a prompt, as base64; its type is read from the bytes, not trusted from the client."""
+    """An image attached to a prompt: new bytes as base64, whose type is read from the bytes, not trusted from the
+    client; or a stored image of the caller's, sent again by its id (ADR-077)."""
 
-    data: str = Field(max_length=MAX_IMAGE_BASE64)
+    data: str | None = Field(default=None, max_length=MAX_IMAGE_BASE64)
     """Base64 of the image file, with or without a `data:<type>;base64,` prefix."""
+    id: str | None = Field(default=None, max_length=64)
+    """A stored image's id (`ImageContent.id`), such as one from a prompt being edited and sent again."""
+
+    @model_validator(mode="after")
+    def _one_source(self) -> Self:
+        """Exactly one of the two."""
+        if (self.data is None) == (self.id is None):
+            raise ValueError("send an image's `data` or a stored image's `id`, not both")
+        return self
 
 
 class MessageCreate(BaseModel):
@@ -208,7 +253,7 @@ class MessageCreate(BaseModel):
     """Files, skills and agents the user `@`-mentioned; each is checked and resolved when the prompt is sent."""
 
 
-async def prompt_message(body: MessageCreate) -> UserMessage:
+async def prompt_message(body: MessageCreate, store: SessionStore) -> UserMessage:
     """The body as the user message to save: text first, then each image shrunk to send. 422 if it is unusable."""
     if not body.content.strip() and not body.images and not body.mentions:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Send some text or an image.")
@@ -216,6 +261,13 @@ async def prompt_message(body: MessageCreate) -> UserMessage:
         return UserMessage(content=body.content)
     blocks: list[UserContent] = [TextContent(text=body.content)] if body.content else []
     for i, image in enumerate(body.images, start=1):
+        if image.data is None:
+            # Sent again by id: checked and shrunk when it was first sent, so it is only looked up, bytes and all.
+            stored = await read_image(store.db, store.user_id, image.id or "")
+            if stored is None:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Image {i} no longer exists.")
+            blocks.append(ImageContent(id=image.id, mime_type=stored.mime_type))
+            continue
         # TS: str.partition is like split(",", 2) that always returns three parts; it drops a data-URL prefix.
         data = image.data.partition(",")[2] if image.data.startswith("data:") else image.data
         try:
@@ -298,21 +350,49 @@ async def session_status(db: DBDep, user_id: UserIdDep) -> SessionStatus:
 
 @router.get("/{session_id}")
 async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) -> SessionDetail:
-    """One session and its saved transcript; while it runs, `GET .../events` also has the reply in progress."""
-    # TS: `**dict` spreads keyword arguments: new SessionDetail({ ...public, messages }).
-    messages = await store.messages(session.id)
+    """One session, without its transcript (`GET .../messages` pages it); while it runs, `GET .../events` has the
+    reply in progress. Its cost doesn't grow with the transcript's length (ADR-077)."""
     row = await runs.active(store.db, session.id)
     out = public(session, row is not None, row is not None and row.awaiting_approval)
     source = await store.get(session.branched_from_session_id) if session.branched_from_session_id else None
     branches = [BranchPublic(id=b.id, title=b.title, at=b.branched_at or 0) for b in await store.branches(session.id)]
+    anchors = [TranscriptEntry(seq=seq, message=message) for seq, message in await store.anchors(session.id)]
+    usage = await store.usage(session.id, copied=session.branched_at or 0)
+    # TS: `**dict` spreads keyword arguments: new SessionDetail({ ...public, length, ... }).
     return SessionDetail(
         **out.model_dump(),
-        messages=messages,
-        can_continue=can_continue(build_context(messages)),
+        length=usage.through,
+        anchors=anchors,
+        usage=SessionUsage.model_validate(usage, from_attributes=True),
+        can_continue=await store.can_continue(session.id),
         branched_from_title=source.title if source else None,
         branches=branches,
         branch_has_files=session.branch_files_tree is not None,
     )
+
+
+MESSAGE_PAGE_SIZE = 50
+"""Messages per page of a transcript when the caller doesn't say: about a screen or two of chat."""
+MAX_MESSAGE_PAGE_SIZE = 100
+
+
+@router.get("/{session_id}/messages", response_model=list[TranscriptEntry])
+async def list_messages(
+    session: SessionRowDep,
+    store: StoreDep,
+    before: Annotated[int | None, Query(ge=0)] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_MESSAGE_PAGE_SIZE)] = MESSAGE_PAGE_SIZE,
+) -> Response:
+    """A page of the chat's saved transcript, newest message first (ADR-077).
+
+    `before`: the `seq` of the oldest message of the page before; left out, the newest page. A page shorter than
+    `limit` reaches the first message. The messages go out as they were saved, unparsed: a stored image is its id,
+    whose bytes `GET /images/{id}` serves.
+    """
+    rows = await store.page(session.id, before=before, limit=limit)
+    # Spliced together, not parsed and serialized again: the JSON was checked when it was saved.
+    body = ",".join(f'{{"seq":{seq},"message":{data}}}' for seq, data in rows)
+    return Response(content=f"[{body}]", media_type="application/json")
 
 
 @router.patch("/{session_id}")
@@ -405,7 +485,7 @@ async def queue_prompt(
     Its `@` mentions are resolved first (ADR-064), so a missing file or a skill the agent can't use is a 4xx and no
     run is queued.
     """
-    prompt = await prompt_message(body)
+    prompt = await prompt_message(body, store)
     if body.mentions:
         prompt = await with_mentions(prompt, body.mentions, session, store, settings, sandboxes)
     queued = await queue_run(runs, session, store, "continue", prompt=prompt)
@@ -584,6 +664,7 @@ async def watch_session(
     store: StoreDep,
     runs: RunsDep,
     last_event_id: Annotated[str | None, Header()] = None,
+    after: Annotated[int | None, Query(ge=0)] = None,
 ) -> AsyncIterable[ServerSentEvent]:
     """Attach to the session's run, on whichever server drives it: a `run_snapshot`, then live events until it ends.
 
@@ -592,6 +673,9 @@ async def watch_session(
     so a client cut off by a server that stopped still learns why. If they can't be replayed
     (another run, or too old), it falls back to a snapshot. With no run in progress, the
     stream is one snapshot of the saved transcript.
+
+    `after`: the `seq` of the newest message the client has; the snapshot then holds only the messages after it
+    (ADR-077). Without it, or when the client is far behind, it holds the newest ones, from its `start`.
     """
     row = await runs.active(store.db, session.id)
     # TS: `:=` assigns inside the condition, like `if (last && (resumed = await runOf(last)))`.
@@ -602,17 +686,20 @@ async def watch_session(
             async for event in stream(runs, session.id, resumed, last_event_id):
                 yield event
             return
-    if row is not None and (built := await runs.snapshot(session.id, row.id, lambda: store.messages(session.id))):
-        snapshot, after = built
-        # The snapshot covers every entry up to `after`, so resuming after it starts at the next one.
-        yield ServerSentEvent(data=snapshot, id=after)
+    if row is not None and (
+        built := await runs.snapshot(session.id, row.id, lambda end: store.since(session.id, after, end=end))
+    ):
+        snapshot, covered = built
+        # The snapshot covers every entry up to `covered`, so resuming after it starts at the next one.
+        yield ServerSentEvent(data=snapshot, id=covered)
         # The stream can last the whole run; its connection serves other requests meanwhile (ADR-027).
         await release(store.db)
-        async for event in stream(runs, session.id, row.id, after):
+        async for event in stream(runs, session.id, row.id, covered):
             yield event
         return
     # Nothing running, or it ended while we looked: the saved transcript is the whole story.
-    yield ServerSentEvent(data=RunSnapshot(running=False, messages=await store.messages(session.id)))
+    tail = await store.since(session.id, after)
+    yield ServerSentEvent(data=RunSnapshot(running=False, start=tail.start, messages=tail.messages))
 
 
 async def queue_message(

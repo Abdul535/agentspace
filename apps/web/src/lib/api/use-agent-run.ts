@@ -12,12 +12,12 @@ import {
   type ContextFileNote,
   errorMessage,
   type Mention,
-  type Message,
   UNREACHABLE,
   type UserMessage,
 } from "./client";
-import { textOf, typedPrompt } from "./content";
+import { imagesOf, textOf, typedPrompt } from "./content";
 import { mayHaveWritten, refreshFiles } from "./files";
+import { primeImages } from "./images";
 import { queryKeys } from "./queries";
 import {
   HttpError,
@@ -31,6 +31,7 @@ import {
   streamUndo,
   watchRun,
 } from "./stream";
+import { type LiveMessage, type RunBase, refreshTranscript, transcriptEnd } from "./transcript";
 
 /** The `details` of a tool's live update, as the tool sent them. */
 export type ToolDetails = Record<string, unknown>;
@@ -43,10 +44,11 @@ export type QueuedMessage = { kind: QueueKind; content: string };
 
 type RunState = {
   running: boolean;
-  /** The transcript a `run_snapshot` gave when attaching; shown instead of the fetched one until the run ends. */
-  base: Message[] | null;
-  /** Messages finished during this run, shown until the refetched transcript has them. */
-  messages: Message[];
+  /** The messages a `run_snapshot` gave when attaching, those the loaded transcript lacked; shown after it until the
+   * run ends and the transcript has them (ADR-077). */
+  base: RunBase | null;
+  /** Messages finished during this run, with their places, shown until the refreshed transcript has them. */
+  messages: LiveMessage[];
   /** The prompt just sent, shown at once; null once the server sends back its saved copy or refuses it. */
   sent: UserMessage | null;
   /** Text of the assistant message being streamed; null when none is streaming. */
@@ -141,7 +143,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
       const progress = Object.entries(event.tool_progress ?? {});
       return {
         ...s,
-        base: event.messages,
+        // An older API sends the whole transcript, from the first message.
+        base: { start: event.start ?? 0, messages: event.messages },
         messages: [],
         sent: null,
         draft,
@@ -165,7 +168,7 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
     case "message_end":
       return {
         ...s,
-        messages: [...s.messages, event.message],
+        messages: [...s.messages, { seq: event.seq ?? null, message: event.message }],
         // In the same update as the saved copy arrives, so the prompt never shows twice or blinks.
         sent: event.message.role === "user" ? null : s.sent,
         // The prompt's own copy comes before `run_queued`, so a message after it means a worker has the run.
@@ -225,7 +228,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
  * Run prompts against one session and show its live run.
  *
  * The server owns runs (ADR-007): leaving the page only stops listening, and
- * `serverRunning` (from the fetched session) reattaches to a run already going.
+ * `serverRunning` (from the fetched session) reattaches to a run already going; pass it once the chat's newest page of
+ * messages has loaded, so attaching asks only for the messages after it (ADR-077).
  * Messages queued during the run that it never picked up go back through `onUnsent`.
  */
 export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent: (texts: string[]) => void) {
@@ -236,6 +240,18 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   const [queued, setQueued] = useState<QueuedMessage[]>([]);
   // The connection this hook is listening on; null when not listening.
   const controller = useRef<AbortController | null>(null);
+
+  // The position of the newest message the loaded transcript holds, read when a stream opens: its snapshot then
+  // carries only the messages after it. None before the transcript has loaded, or while the chat is empty.
+  function newestLoaded(): number | undefined {
+    const end = transcriptEnd(queryClient, sessionId);
+    return end !== null && end > 0 ? end - 1 : undefined;
+  }
+
+  // Attaches to the session's run, asking only for what the loaded transcript lacks.
+  function attach(signal: AbortSignal, lastEventId?: string) {
+    return watchRun(sessionId, signal, lastEventId, newestLoaded());
+  }
 
   // Reads one run stream into state; when it ends, swaps the live copy for the saved transcript.
   // A stream that drops before the run ends is reopened after the last event seen (ADR-028).
@@ -269,6 +285,12 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         const content = event.message.content;
         const index = queuedRef.current.findIndex((q) => q.content === content);
         if (index !== -1) updateQueued(queuedRef.current.toSpliced(index, 1));
+        // The saved prompt's images come back as ids (ADR-077): show them from what was pasted, not fetched again.
+        if (sent) primeImages(queryClient, imagesOf(content), imagesOf(sent.content));
+      }
+      // The run saved more since the loaded transcript's end than a snapshot carries: fetch the messages between.
+      if (event.type === "run_snapshot" && (event.start ?? 0) > (transcriptEnd(queryClient, sessionId) ?? Infinity)) {
+        void refreshTranscript(queryClient, sessionId).catch(() => {});
       }
       // A call that started a background task (ADR-055): show it in the task panel now, not when the run ends.
       if (event.type === "tool_execution_end" && event.result.details?.task_id) {
@@ -323,13 +345,18 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
         await wait(RECONNECT_DELAYS_MS[attempt], abort.signal);
         attempt += 1;
         const after = lastId;
-        source = (signal) => watchRun(sessionId, signal, after);
+        source = (signal) => attach(signal, after);
       }
     } finally {
       // Stopped listening on purpose (unmounted): another listener may already own the state.
       if (controller.current === abort) {
         controller.current = null;
-        await Promise.all([
+        const [refreshed] = await Promise.all([
+          // The run's messages are saved now: the transcript takes them over from the live copy (ADR-077).
+          refreshTranscript(queryClient, sessionId).then(
+            () => true,
+            () => false,
+          ),
           queryClient.refetchQueries({ queryKey: queryKeys.session(sessionId) }),
           // The sidebar's spinner stops, and the list shows the chat's new place and name (ADR-076).
           queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
@@ -340,7 +367,13 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           // An undo or a branch's copy changes files without a tool call; any run may have (ADR-058).
           refreshFiles(queryClient, sessionId),
         ]);
-        setState({ ...idle, error, lostConnection: lost });
+        // Kept when the transcript couldn't take them, so the run's messages don't vanish; its next refresh does.
+        setState((s) => ({
+          ...idle,
+          error,
+          lostConnection: lost,
+          ...(refreshed ? {} : { base: s.base, messages: s.messages }),
+        }));
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.
         if (queuedRef.current.length > 0) onUnsent(queuedRef.current.map((q) => q.content));
         updateQueued([]);
@@ -352,7 +385,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   // An effect, not a query: it subscribes to a stream rather than fetching data.
   useEffect(() => {
     if (!serverRunning || controller.current) return;
-    void listen((signal) => watchRun(sessionId, signal));
+    void listen((signal) => attach(signal));
     // Set synchronously by `listen`; the cast undoes TS narrowing it to null from the check above.
     const mine = controller.current as AbortController | null;
     return () => {
@@ -386,7 +419,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
   // Attach again after reopening the stream gave up (`lostConnection`), e.g. once the network is back.
   function reattach() {
-    void listen((signal) => watchRun(sessionId, signal));
+    void listen((signal) => attach(signal));
   }
 
   // Have the agent answer the transcript as it stands, e.g. after an error, a stop or a server restart.

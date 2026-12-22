@@ -7,6 +7,7 @@ import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from transcript import transcript
 
 from agentspace.agent.tool import ToolContext
 from agentspace.ai.messages import ToolCall, joined_text
@@ -109,7 +110,7 @@ def test_a_run_saves_the_list_in_the_transcript_without_asking(client: TestClien
     client.post(f"/sessions/{session_id}/messages", json={"content": "Big job"})
 
     # A reload (or another server) reads the list back from the saved transcript (ADR-042).
-    saved = client.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(client, session_id)
     result = next(m for m in saved if m["role"] == "tool_result")
     assert result["tool_name"] == "todo" and result["is_error"] is False
     assert result["details"] == {"todos": todos}
@@ -121,6 +122,6 @@ def test_a_refused_list_reaches_the_model_as_an_error(client: TestClient, fake: 
     session_id = client.post("/sessions", json={}).json()["id"]
     client.post(f"/sessions/{session_id}/messages", json={"content": "Big job"})
 
-    result = next(m for m in client.get(f"/sessions/{session_id}").json()["messages"] if m["role"] == "tool_result")
+    result = next(m for m in transcript(client, session_id) if m["role"] == "tool_result")
     assert result["is_error"] is True
     assert "Invalid arguments for todo" in result["content"][0]["text"]

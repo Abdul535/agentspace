@@ -52,6 +52,8 @@ type Schemas = components["schemas"];
 export type SessionListItem = Schemas["SessionListItem"];
 export type SessionStatus = Schemas["SessionStatus"];
 export type SessionDetail = Schemas["SessionDetail"];
+/** What a chat's replies cost, summed by the server through `through` messages (ADR-077). */
+export type SessionUsage = Schemas["SessionUsage"];
 export type BranchPublic = Schemas["BranchPublic"];
 // A transcript message: the three the model reads plus the app's own, such as notices (ADR-008).
 export type Message = Schemas["AgentMessage"];
@@ -66,6 +68,8 @@ export type TaskResultMessage = Schemas["TaskResultMessage"];
 export type TurnSnapshot = Schemas["TurnSnapshotPublic"];
 export type FileChange = Schemas["FileChange"];
 export type UserMessage = Schemas["UserMessage"];
+/** An image going with a prompt: pasted bytes as a data URL, or the id of one the chat already stored (ADR-077). */
+export type ImageInput = Schemas["ImageInput"];
 export type AssistantMessage = Schemas["AssistantMessage"];
 export type ToolResultMessage = Schemas["ToolResultMessage"];
 export type ToolCall = Schemas["ToolCall"];

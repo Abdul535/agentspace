@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
+from transcript import transcript
 
 from agentspace.agent.prompt import build_system_prompt
 from agentspace.agent.skills import Skill, load_skills
@@ -144,7 +145,7 @@ def test_a_run_lists_skills_and_the_model_reads_one(tmp_path: Path) -> None:
         client.post(f"/sessions/{session_id}/messages", json={"content": "Read my pdf"})
 
         assert f"<location>{location.resolve()}</location>" in fake.contexts[0].system_prompt
-        tool_result = client.get(f"/sessions/{session_id}").json()["messages"][2]
+        tool_result = transcript(client, session_id)[2]
         assert tool_result["is_error"] is False and "Use pdftotext." in tool_result["content"][0]["text"]
 
 

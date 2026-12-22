@@ -4,18 +4,25 @@ import base64
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import ColumnElement, cast, delete, func, text, tuple_, update
+from sqlalchemy import Boolean, ColumnElement, Integer, Text, cast, delete, func, or_, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.approval import ApprovalMode
-from agentspace.agent.messages import AgentMessage
+from agentspace.agent.compaction import build_context
+from agentspace.agent.loop import can_continue
+from agentspace.agent.messages import AgentMessage, PlaybookStepMessage, convert_to_llm
+from agentspace.agent.tool_search import TOOL_SEARCH
 from agentspace.agents.models import AgentRow
-from agentspace.ai.messages import ThinkingLevel
+from agentspace.ai.messages import AssistantMessage, ThinkingLevel, UserMessage
+from agentspace.ai.provider import prepare_transcript
+from agentspace.session.images import save_images
 from agentspace.session.models import ACTIVE_STATUSES, MessageRow, RunRow, SessionRow, utcnow
+from agentspace.tools.todo import TodoTool
 
 # Turns a stored JSON message back into the right message class by its `role` (app messages included, ADR-008).
 # TS: like a zod schema for a union type (z.discriminatedUnion); .validate_python() is .parse().
@@ -24,6 +31,112 @@ message_adapter: TypeAdapter[AgentMessage] = TypeAdapter(AgentMessage)
 UNTITLED = "Untitled chat"
 """What the web app shows for a chat with no title. Searching it finds those chats, as when the sidebar searched the
 chats it had loaded."""
+
+
+READ_BATCH = 500
+"""Messages read in one query when reading many, so no single result holds a whole long chat."""
+TAIL = 50
+"""Messages a stream's snapshot sends a browser that has none, or has fallen too far behind: one page's worth."""
+CATCH_UP = 200
+"""The most messages a snapshot sends to bring a browser up to date; further behind, it gets the newest `TAIL`."""
+TAIL_TRIES = (20, 200)
+"""How many of the newest messages `can_continue` reads before it reads the model's whole context."""
+AGENT_MENTION = {"content": [{"type": "mention", "kind": "agent"}]}
+"""JSON containment pattern of a prompt that `@`-mentions an agent (ADR-064)."""
+# Sums the costs `sessionCost` in the web app shows (ADR-052, ADR-053) over the transcript's first `through` messages.
+# Messages saved before a figure existed load it as its default (0, or false), as the message models do.
+USAGE = text(
+    """
+    SELECT
+      coalesce(sum(CASE WHEN role = 'assistant' THEN coalesce((data #>> '{usage,cost,total}')::float, 0)
+                   ELSE (data #>> '{details,cost,total}')::float END) FILTER (WHERE seq >= :copied), 0) AS total,
+      count(*) FILTER (WHERE role = 'assistant' AND seq >= :copied AND NOT coalesce((data ->> 'retried')::boolean,
+        false)) AS replies,
+      count(*) FILTER (WHERE role = 'assistant' AND seq >= :copied AND coalesce((data ->> 'retried')::boolean, false))
+        AS retried,
+      count(*) FILTER (WHERE role = 'tool_result' AND seq >= :copied) AS subagents,
+      coalesce(bool_or(CASE WHEN role = 'assistant'
+                       THEN NOT coalesce((data #>> '{usage,cost,from_provider}')::boolean, false)
+                       ELSE coalesce((data #>> '{details,cost,estimated}')::boolean, true) END)
+                FILTER (WHERE seq >= :copied), false) AS estimated,
+      coalesce(sum(coalesce((data #>> '{usage,cache_read}')::bigint, 0)) FILTER (WHERE role = 'assistant'
+        AND seq >= :copied), 0) AS cache_read,
+      coalesce(sum(coalesce((data #>> '{usage,cache_write}')::bigint, 0)) FILTER (WHERE role = 'assistant'
+        AND seq >= :copied), 0) AS cache_write,
+      coalesce(sum(coalesce((data #>> '{usage,cost,cache_saved}')::float, 0)) FILTER (WHERE role = 'assistant'
+        AND seq >= :copied), 0) AS cache_saved,
+      count(*) FILTER (WHERE role = 'assistant' AND seq < :copied AND NOT coalesce((data ->> 'retried')::boolean,
+        false)) AS inherited
+    FROM messages
+    WHERE session_id = :session AND seq < :through AND (
+      role = 'assistant'
+      OR (role = 'tool_result' AND data ->> 'tool_name' = 'subagent'
+          AND jsonb_typeof(data #> '{details,cost,total}') = 'number')
+    )
+    """
+)
+
+
+def _as_text(column: Any) -> Any:
+    """A JSON column read as its text, for Pydantic to parse and check in one pass, or to send as it is."""
+    return cast(column, Text)
+
+
+def _field(name: str) -> ColumnElement[Any]:
+    """A top-level field of a message's JSON, as text (`data ->> name`)."""
+    return col(MessageRow.data).op("->>")(name)
+
+
+def _role(role: str) -> ColumnElement[bool]:
+    """Matches messages with this role."""
+    return col(MessageRow.role) == role
+
+
+def _first_step_of(run: str) -> ColumnElement[bool]:
+    """Matches the first step of playbook run `run` (ADR-057)."""
+    return (_field("run") == run) & (_field("index") == "0")
+
+
+# TS: frozen=True makes instances read-only, like Readonly<T>.
+@dataclass(frozen=True)
+class Tail:
+    """The newest part of a transcript: its messages and the position of the first."""
+
+    start: int
+    messages: list[AgentMessage]
+
+
+@dataclass(frozen=True)
+class RunHistory:
+    """What a run reads of its chat's transcript (ADR-077), by `SessionStore.history`."""
+
+    start: int
+    """The transcript position of `messages[0]`."""
+    messages: list[AgentMessage]
+    """The transcript from `start` on: the model's context, from the messages the latest summary keeps, and on."""
+    earlier: list[AgentMessage]
+    """Messages before `start` the run still reads, oldest first: the tools `tool_search` loaded (ADR-048), prompts
+    mentioning an agent (ADR-064), and the first step of the playbook it follows (ADR-057)."""
+
+
+@dataclass(frozen=True)
+class Usage:
+    """What a chat's replies cost, as the chat page shows it (`sessionCost` in the web app), summed by the database."""
+
+    through: int
+    """How many messages it sums, the transcript's length then: the page adds the cost of those after."""
+    total: float
+    """Dollars, its subagents' included (ADR-052); estimated in part when `estimated`."""
+    replies: int
+    retried: int
+    """Failed tries that were tried again (ADR-049)."""
+    subagents: int
+    estimated: bool
+    cache_read: int
+    cache_write: int
+    cache_saved: float
+    inherited: int
+    """Replies copied into a branch, paid for in the chat it came from (ADR-054); not in the sums above."""
 
 
 class BadCursorError(ValueError):
@@ -280,32 +393,224 @@ class SessionStore:
         await self.db.commit()
         return session
 
-    async def messages(self, session_id: str) -> list[AgentMessage]:
-        """A session's transcript, oldest message first; only called with the id of a session `get` found."""
-        result = await self.db.exec(
-            select(MessageRow).where(MessageRow.session_id == session_id).order_by(col(MessageRow.seq))
+    # Every read of messages below takes only the session id of a session `get` found: the caller checked the owner.
+
+    async def length(self, session_id: str) -> int:
+        """How many messages the transcript holds, which is also the position the next one gets: one index lookup."""
+        last = (await self.db.exec(select(func.max(MessageRow.seq)).where(MessageRow.session_id == session_id))).one()
+        return last + 1 if last is not None else 0
+
+    async def messages(self, session_id: str, *, start: int = 0, end: int | None = None) -> list[AgentMessage]:
+        """The transcript from position `start` up to `end` (to its end by default), oldest first.
+
+        Read `READ_BATCH` rows at a time. All of it only for rare work over a whole chat, such as an export; the
+        chat page and runs read `page`, `since` and `history`, whose cost doesn't grow with the chat (ADR-077).
+        """
+        messages: list[AgentMessage] = []
+        position = start
+        while end is None or position < end:
+            query = select(MessageRow.seq, _as_text(MessageRow.data)).where(
+                MessageRow.session_id == session_id, col(MessageRow.seq) >= position
+            )
+            if end is not None:
+                query = query.where(col(MessageRow.seq) < end)
+            rows = (await self.db.exec(query.order_by(col(MessageRow.seq)).limit(READ_BATCH))).all()
+            # TS: rows.map(([, json]) => AgentMessage.parse(JSON.parse(json))), parsed and checked in one pass.
+            messages.extend(message_adapter.validate_json(data) for _, data in rows)
+            if len(rows) < READ_BATCH:
+                break
+            position = rows[-1][0] + 1
+        return messages
+
+    async def page(self, session_id: str, *, before: int | None, limit: int) -> list[tuple[int, str]]:
+        """Up to `limit` messages before position `before` (the newest when None), newest first: each position and
+        its JSON as stored.
+
+        Not parsed: it was checked when it was saved, so a page goes to the browser as it is (ADR-077).
+        """
+        query = select(MessageRow.seq, _as_text(MessageRow.data)).where(MessageRow.session_id == session_id)
+        if before is not None:
+            query = query.where(col(MessageRow.seq) < before)
+        rows = await self.db.exec(query.order_by(col(MessageRow.seq).desc()).limit(limit))
+        return [(seq, data) for seq, data in rows.all()]
+
+    async def since(self, session_id: str, after: int | None, *, end: int | None = None) -> Tail:
+        """The messages a browser that has the transcript up to position `after` lacks, up to `end` (by default the
+        transcript's end), for a stream's snapshot (ADR-077).
+
+        Without `after`, or with one more than `CATCH_UP` messages behind, only the newest `TAIL` messages: the
+        snapshot's `start` tells the browser it lacks those before them.
+        """
+        if end is None:
+            end = await self.length(session_id)
+        start = after + 1 if after is not None else 0
+        if after is None or end - start > CATCH_UP:
+            start = max(0, end - TAIL)
+        messages = await self.messages(session_id, start=start, end=end) if start < end else []
+        return Tail(start=start, messages=messages)
+
+    async def history(self, session_id: str, *, playbook: bool = False) -> RunHistory:
+        """What a run of the session reads (ADR-077): the model's context and everything after it (ADR-009), and the
+        older messages it still looks at; never the whole transcript of a compacted chat.
+
+        `playbook`: the run follows a playbook (ADR-057), so it reads from the latest step on, even when a summary
+        came after it, and the step that holds the plan.
+        """
+        start = await self._context_start(session_id)
+        step = await self._latest_seq(session_id, "playbook_step") if playbook else None
+        if step is not None:
+            start = min(start, step)
+        messages = await self.messages(session_id, start=start)
+        run: str | None = None
+        if step is not None and isinstance(latest := messages[step - start], PlaybookStepMessage):
+            run = latest.run
+        earlier = await self._earlier(session_id, start, run) if start > 0 else []
+        return RunHistory(start=start, messages=messages, earlier=earlier)
+
+    async def can_continue(self, session_id: str) -> bool:
+        """`agent.loop.can_continue` on what the model would read of the transcript, from its newest messages.
+
+        What the model is sent ends with the last prompt or reply and what follows it, so the newest messages from
+        such a message on answer it. Only when they hold none, or reach back to the latest summary, is the model's
+        whole context read.
+        """
+        summary = await self._latest_seq(session_id, "compaction_summary")
+        for size in TAIL_TRIES:
+            rows = list(reversed(await self.page(session_id, before=None, limit=size)))
+            if not rows or (summary is not None and rows[0][0] <= summary):
+                break
+            tail = [message_adapter.validate_json(data) for _, data in rows]
+            # A prompt or a reply starts the model's next round of tool calls, so nothing before it changes the end.
+            first = next((i for i, m in enumerate(tail) if isinstance(m, UserMessage | AssistantMessage)), None)
+            if first is not None and (sent := prepare_transcript(convert_to_llm(tail[first:]))):
+                return not isinstance(sent[-1], AssistantMessage)
+            if len(rows) < size:
+                break
+        history = await self.history(session_id)
+        return can_continue(build_context(history.messages))
+
+    async def anchors(self, session_id: str) -> list[tuple[int, AgentMessage]]:
+        """The messages the chat page reads whichever part of the transcript it shows (ADR-077), with their positions,
+        oldest first: the agent's latest to-do list and its latest accepted one, and the playbook still being
+        followed (its current step and the first, which holds the plan)."""
+        found: dict[int, str] = {}
+        todo = TodoTool.name
+        for accepted in (False, True):
+            if (row := await self._latest_tool_result(session_id, todo, accepted=accepted)) is not None:
+                found[row[0]] = row[1]
+        step = await self._latest_row(session_id, "playbook_step")
+        user = await self._latest_seq(session_id, "user")
+        if step is not None and (user is None or user < step[0]):
+            found[step[0]] = step[1]
+            current = message_adapter.validate_json(step[1])
+            if isinstance(current, PlaybookStepMessage) and (first := await self._first_step(session_id, current.run)):
+                found[first[0]] = first[1]
+        return [(seq, message_adapter.validate_json(found[seq])) for seq in sorted(found)]
+
+    async def usage(self, session_id: str, *, copied: int) -> Usage:
+        """What the chat's replies cost so far, summed by the database: the chat page shows it without loading them.
+
+        `copied`: the branch's messages copied from the chat it came from (ADR-054), paid for there, so only counted.
+        """
+        through = await self.length(session_id)
+        connection = await self.db.connection()
+        result = await connection.execute(USAGE, {"session": session_id, "copied": copied, "through": through})
+        return Usage(through=through, **result.one()._asdict())
+
+    async def _context_start(self, session_id: str) -> int:
+        """Where the model's context starts: the first message the latest summary keeps, or 0 with no summary."""
+        kept_from = col(MessageRow.seq) - func.coalesce(cast(_field("kept"), Integer), 0)
+        start = (
+            await self.db.exec(
+                select(kept_from)
+                .where(MessageRow.session_id == session_id, _role("compaction_summary"))
+                .order_by(col(MessageRow.seq).desc())
+                .limit(1)
+            )
+        ).first()
+        return max(0, start) if start is not None else 0
+
+    async def _latest_row(self, session_id: str, role: str) -> tuple[int, str] | None:
+        """The position and JSON of the newest message with this role."""
+        row = (
+            await self.db.exec(
+                select(MessageRow.seq, _as_text(MessageRow.data))
+                .where(MessageRow.session_id == session_id, _role(role))
+                .order_by(col(MessageRow.seq).desc())
+                .limit(1)
+            )
+        ).first()
+        return (row[0], row[1]) if row is not None else None
+
+    async def _latest_seq(self, session_id: str, role: str) -> int | None:
+        """The position of the newest message with this role."""
+        return (
+            await self.db.exec(
+                select(MessageRow.seq)
+                .where(MessageRow.session_id == session_id, _role(role))
+                .order_by(col(MessageRow.seq).desc())
+                .limit(1)
+            )
+        ).first()
+
+    async def _latest_tool_result(self, session_id: str, tool: str, *, accepted: bool) -> tuple[int, str] | None:
+        """The position and JSON of the tool's newest result; with `accepted`, its newest that isn't an error."""
+        query = select(MessageRow.seq, _as_text(MessageRow.data)).where(
+            MessageRow.session_id == session_id, _role("tool_result"), _field("tool_name") == tool
         )
-        # TS: rows.map((row) => AgentMessage.parse(row.data))
-        return [message_adapter.validate_python(row.data) for row in result.all()]
+        if accepted:
+            query = query.where(func.coalesce(cast(_field("is_error"), Boolean), False).is_(False))
+        row = (await self.db.exec(query.order_by(col(MessageRow.seq).desc()).limit(1))).first()
+        return (row[0], row[1]) if row is not None else None
+
+    async def _first_step(self, session_id: str, run: str) -> tuple[int, str] | None:
+        """The position and JSON of the first step of playbook run `run`, which holds its plan (ADR-057)."""
+        row = (
+            await self.db.exec(
+                select(MessageRow.seq, _as_text(MessageRow.data))
+                .where(MessageRow.session_id == session_id, _role("playbook_step"), _first_step_of(run))
+                .order_by(col(MessageRow.seq))
+                .limit(1)
+            )
+        ).first()
+        return (row[0], row[1]) if row is not None else None
+
+    async def _earlier(self, session_id: str, start: int, run: str | None) -> list[AgentMessage]:
+        """The messages before position `start` a run still reads: what `tool_search` loaded (ADR-048), prompts
+        that mention an agent (ADR-064), and the first step of playbook run `run` (ADR-057)."""
+        wanted = [
+            _role("tool_result") & (_field("tool_name") == TOOL_SEARCH),
+            _role("user") & col(MessageRow.data).contains(AGENT_MENTION),
+        ]
+        if run is not None:
+            wanted.append(_role("playbook_step") & _first_step_of(run))
+        rows = await self.db.exec(
+            select(_as_text(MessageRow.data))
+            .where(MessageRow.session_id == session_id, col(MessageRow.seq) < start, or_(*wanted))
+            .order_by(col(MessageRow.seq))
+        )
+        return [message_adapter.validate_json(data) for data in rows.all()]
 
     async def append(self, session: SessionRow, message: AgentMessage, *, commit: bool = True) -> MessageRow:
         """Save a message after the session's last one and bump the session's `updated_at`.
 
-        With `commit=False` it is only flushed: the caller's transaction commits it with the rest of its work, or
-        rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
+        Its inline images are stored apart first (ADR-077): the row holds their ids, the message in memory keeps the
+        bytes too. With `commit=False` it is only flushed: the caller's transaction commits it with the rest of its
+        work, or rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
         """
         last = (
             await self.db.exec(
-                select(MessageRow)
+                select(MessageRow.id, MessageRow.seq)
                 .where(MessageRow.session_id == session.id)
                 .order_by(col(MessageRow.seq).desc())
                 .limit(1)
             )
         ).first()
+        save_images(self.db, user_id=session.user_id, session_id=session.id, message=message)
         row = MessageRow(
             session_id=session.id,
-            parent_id=last.id if last else None,  # TS: last ? last.id : null
-            seq=last.seq + 1 if last else 0,
+            parent_id=last[0] if last else None,  # TS: last ? last[0] : null
+            seq=last[1] + 1 if last else 0,
             role=message.role,
             data=message.model_dump(mode="json"),
         )
@@ -323,7 +628,8 @@ class SessionStore:
         """Save a new session with the source's settings and a copy of its first `keep` messages (ADR-054).
 
         The copies are new rows with a fresh `parent_id` chain and the same positions and JSON, so the branch
-        never depends on the source again. One commit: the branch appears whole or not at all.
+        never depends on the source again, except for stored images: the copies share them by id (ADR-077). One
+        commit: the branch appears whole or not at all.
         """
         rows = (
             await self.db.exec(

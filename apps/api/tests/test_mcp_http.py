@@ -14,6 +14,7 @@ from pg import db_rows
 from test_egress import FakeDns
 from test_mcp import ADMIN_TOKEN
 from test_sandboxes import FakeSandboxes
+from transcript import transcript
 
 from agentspace.ai.messages import ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
@@ -347,7 +348,7 @@ def test_a_run_offers_remote_tools_and_calls_them(client: TestClient, fake: Fake
         text_reply("Done."),
     ]
     client.post(f"/sessions/{session_id}/messages", json={"content": "echo"})
-    saved = client.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(client, session_id)
     result = next(m for m in saved if m["role"] == "tool_result")
     assert result["content"][0]["text"] == "from afar" and not result["is_error"]
 

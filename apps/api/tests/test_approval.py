@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 from test_runs import in_background, make_client, sse_events, wait_for
 from test_worker import snapshot
+from transcript import transcript
 
 from agentspace.agent.approval import Answer, ApprovalGate
 from agentspace.agent.events import (
@@ -398,7 +399,7 @@ def test_full_access_is_saved_and_the_next_run_does_not_ask_until_it_is_turned_b
         assert not any(e["type"] == "tool_approval_request" for e in events)
         assert "ran-a" in results(events)["a"]["content"][0]["text"]
         # The switch is in the transcript, so a later reader sees when the agent stopped asking.
-        notices = [m["text"] for m in client.get(f"/sessions/{session_id}").json()["messages"] if m["role"] == "notice"]
+        notices = [m["text"] for m in transcript(client, session_id) if m["role"] == "notice"]
         assert notices == ["Switched approvals from Ask first to Full access"]
 
         # Back to asking: the next bash call waits for the user again.
@@ -418,4 +419,4 @@ def test_an_unknown_approval_mode_is_refused(tmp_path: Path) -> None:
         assert client.patch(f"/sessions/{session_id}", json={"approval_mode": "yolo"}).status_code == 422
         # Sending the mode it already has changes nothing and leaves no notice.
         client.patch(f"/sessions/{session_id}", json={"approval_mode": "ask"})
-        assert client.get(f"/sessions/{session_id}").json()["messages"] == []
+        assert transcript(client, session_id) == []

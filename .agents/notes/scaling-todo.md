@@ -25,7 +25,7 @@ them).
 - [x] 2. About 100 open chat streams use up one server's Redis connections (**proven**)
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
 - [x] 4. The sidebar downloads every chat, unpaged, every 2 seconds
-- [ ] 5. The whole chat history is reloaded and re-checked on every open, send and run
+- [x] 5. The whole chat history is reloaded and re-checked on every open, send and run
 - [ ] 6. One Redis write for every streamed piece of text
 - [ ] 7. A slow database can get healthy runs marked dead
 - [ ] 8. Terminals break once there is more than one API server
@@ -246,6 +246,8 @@ grows with chat length, and parsing a big chat on the API's single CPU pauses ev
   re-serializing it on every read is wasted CPU.
 
 **Done when:** opening a 5,000-message chat sends one page, and API CPU per open doesn't grow with chat length.
+
+**Fixed:** `GET /sessions/{id}/messages?before=<seq>` pages the transcript newest first, straight from the stored JSON; the chat opens on the newest 50 and loads older pages as the reader scrolls up without moving what they read, the stream's snapshot sends only what the browser lacks (`?after=`), sends and runs read only the last rows and the model's context since the latest summary, and pasted or tool images go to their own table behind `session/images.py`, served to their owner by `GET /images/{id}` (ADR-077). `long-chat` at 5,000 messages with 20 pictures: opening sends 937 B of chat and a 393 KB first page (before: 12.4 MB, twice), and costs the API 11 ms of CPU at 500 and at 5,000 messages (before: 27 and 220 ms). Left out: older messages keep their pictures inline (read as they are, not migrated), and a reader who scrolls through every page loads it all, since the list isn't virtualized.
 
 ## 6. One Redis write for every streamed piece of text
 

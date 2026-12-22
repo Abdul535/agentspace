@@ -34,6 +34,7 @@ import {
 } from "@/components/chat/branching";
 import { Composer } from "@/components/chat/composer";
 import { ContextFilesNote } from "@/components/chat/context-files-note";
+import { LoadedPart, TranscriptTop } from "@/components/chat/earlier-messages";
 import { ContextPanel, windowSummary } from "@/components/chat/context-panel";
 import type { MentionRules } from "@/components/chat/mention-menu";
 import { modelNameFor } from "@/components/chat/model-list";
@@ -41,7 +42,7 @@ import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
 import { RetryCue } from "@/components/chat/retry-cue";
-import { SessionCost } from "@/components/chat/session-cost";
+import { NO_USAGE, SessionCost } from "@/components/chat/session-cost";
 import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
@@ -56,10 +57,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { BranchPublic } from "@/lib/api/client";
+import type { BranchPublic, ImageInput } from "@/lib/api/client";
 import type { PreviewApp } from "@/lib/api/previews";
-import { imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import { imagesOf, resendable, textOf } from "@/lib/api/content";
 import { useAgents, useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
+import { shownMessages, useTranscript } from "@/lib/api/transcript";
 import { useAgentRun } from "@/lib/api/use-agent-run";
 import { type MentionPick, toMention } from "@/lib/mentions";
 import { playbookProgress } from "@/lib/playbooks";
@@ -77,23 +79,36 @@ const TerminalPanel = dynamic(() => import("@/components/terminal/terminal-panel
 // One chat's page: its header and panel toggles, the transcript, the notes above the message box, and the box itself.
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
+  // The transcript, its newest page first and older ones as the reader scrolls up (ADR-077).
+  const transcript = useTranscript(sessionId);
   const [input, setInput] = useState("");
   // The `@` picks and images going with the next prompt (ADR-064, ADR-015); here, so a refused send can put them back
   // with the text.
   const [mentions, setMentions] = useState<MentionPick[]>([]);
   const [images, setImages] = useState<string[]>([]);
+  // Attaches to a run going once the newest page is in, so the run's snapshot carries only what came after it.
   // Queued messages the run never reached go back into the input, ahead of anything typed since.
-  const run = useAgentRun(sessionId, session.data?.running ?? false, (texts) =>
+  const run = useAgentRun(sessionId, (session.data?.running ?? false) && transcript.data !== undefined, (texts) =>
     setInput((current) => [...texts, current].filter(Boolean).join("\n\n")),
   );
-  // While attached to a run, its snapshot is the transcript; the fetched one may be missing what it saved since.
-  // The prompt just sent goes last until its saved copy arrives, so sending never leaves the chat blank.
-  const messages = [...(run.base ?? session.data?.messages ?? []), ...run.messages, ...(run.sent ? [run.sent] : [])];
+  // The loaded transcript, then what the live run has that it doesn't yet, then the prompt just sent (so sending never
+  // leaves the chat blank), each with its place in the transcript.
+  const shown = shownMessages(transcript.data ?? [], run);
+  const messages = shown.map((entry) => entry.message);
+  const oldest = shown[0]?.seq ?? null;
+  // How many messages the chat holds, loaded or not.
+  const length = Math.max(session.data?.length ?? 0, (shown.at(-1)?.seq ?? -1) + 1);
+  // The to-do list and playbook read the latest of their messages wherever they are: those older than the loaded part
+  // come with the chat (ADR-077).
+  const anchored = [
+    ...(session.data?.anchors ?? []).filter((entry) => oldest === null || entry.seq < oldest).map((entry) => entry.message),
+    ...messages,
+  ];
   // Each turn that wrote files gets an undo control under it (ADR-050); `undoTarget` is the one being undone.
   const snapshots = useTurnSnapshots(sessionId);
   const [undoTarget, setUndoTarget] = useState<string | null>(null);
   const undoControls = new Map(
-    [...undoPlacement(snapshots.data ?? [], messages)].map(([index, snapshot]) => [
+    [...undoPlacement(snapshots.data ?? [], shown)].map(([index, snapshot]) => [
       index,
       <TurnUndo
         key={snapshot.id}
@@ -151,12 +166,13 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const busy = run.running || (session.data?.running ?? false);
   // Its agent was deleted (ADR-059 §2): readable, but the server refuses to run it.
   const agentDeleted = session.data?.agent_deleted ?? false;
-  const progress = playbookProgress(messages, busy);
+  const progress = playbookProgress(anchored, busy);
   const [runningPlaybook, setRunningPlaybook] = useState(false);
   const keyBlock = missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null;
   const playbookBlock = keyBlock ?? (busy ? "Wait for the agent to finish, or stop it first." : null);
 
   // Branching (ADR-054): which message is being branched from or edited, and where a branch's own messages start.
+  // Messages are named by their place in the transcript, which stays the same however much of it is loaded.
   const router = useRouter();
   const makeBranch = useCreateBranch(sessionId);
   const [branchingAt, setBranchingAt] = useState<number | null>(null);
@@ -164,13 +180,13 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const branchedAt = session.data?.branched_at ?? null;
   const sourceId = session.data?.branched_from_session_id ?? null;
   const sourceTitle = session.data?.branched_from_title ?? null;
-  const branchError = (index: number) => (makeBranch.isError && branchingAt === index ? makeBranch.error.message : null);
+  const branchError = (seq: number) => (makeBranch.isError && branchingAt === seq ? makeBranch.error.message : null);
   const blocked = branchBlocked(run.running || (session.data?.running ?? false), makeBranch.isPending);
 
-  function branchFrom(index: number, prompt?: { content: string; images: { data: string }[] }) {
-    setBranchingAt(index);
+  function branchFrom(seq: number, prompt?: { content: string; images: ImageInput[] }) {
+    setBranchingAt(seq);
     // Branching from message i keeps it; resending an edit of prompt i keeps only what came before it.
-    const keep = prompt ? index : index + 1;
+    const keep = prompt ? seq : seq + 1;
     makeBranch.mutate(
       { keep, prompt },
       {
@@ -188,7 +204,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
     !run.waitingForWorker &&
     branchedAt !== null &&
     (session.data?.branch_has_files ?? false) &&
-    !messages.slice(branchedAt).some((m) => m.role === "notice");
+    !shown.some((entry) => entry.seq >= branchedAt && entry.message.role === "notice");
 
   // Between a send (or a finished step) and the next words nothing streams: say the agent is on it.
   // Left out when something else on screen already says what the run is doing or waiting for.
@@ -205,25 +221,27 @@ export function Chat({ sessionId }: { sessionId: string }) {
     !run.undoing &&
     !copyingFiles;
 
-  // After a message: its turn's undo, "Branched here" on a branch, and links to the branches made from it.
+  // After a message: its turn's undo, "Branched here" on a branch, and links to the branches made from it. Each shows
+  // once its message is loaded.
   const afterMessage = new Map<number, ReactNode>(undoControls);
-  function addAfter(index: number, node: ReactNode) {
-    afterMessage.set(index, [afterMessage.get(index), node]);
+  function addAfter(seq: number, node: ReactNode) {
+    afterMessage.set(seq, [afterMessage.get(seq), node]);
   }
-  if (branchedAt !== null && branchedAt > 0 && branchedAt <= messages.length) {
+  if (branchedAt !== null && branchedAt > 0 && branchedAt <= length) {
     addAfter(branchedAt - 1, <BranchDivider key="branched-here" sourceId={sourceId} sourceTitle={sourceTitle} />);
   }
   const branchesAt = new Map<number, BranchPublic[]>();
   for (const b of session.data?.branches ?? []) branchesAt.set(b.at, [...(branchesAt.get(b.at) ?? []), b]);
   for (const [at, branches] of branchesAt) {
-    if (at > 0 && at <= messages.length) addAfter(at - 1, <BranchLinks key={`branches-${at}`} branches={branches} />);
+    if (at > 0 && at <= length) addAfter(at - 1, <BranchLinks key={`branches-${at}`} branches={branches} />);
   }
 
-  // "Edit and resend": the prompt being edited shows as an editor in its place.
+  // "Edit and resend": the prompt being edited shows as an editor in its place. Its images go again as they are: a
+  // stored one by its id, so the branch doesn't upload it twice (ADR-077).
   const replaced = new Map<number, ReactNode>();
-  const original = editing !== null ? messages[editing] : undefined;
+  const original = editing !== null ? shown.find((entry) => entry.seq === editing)?.message : undefined;
   if (editing !== null && original?.role === "user") {
-    const images = imagesOf(original.content).map(imageSrc);
+    const images = imagesOf(original.content).map(resendable);
     replaced.set(
       editing,
       <EditAndResend
@@ -233,30 +251,31 @@ export function Chat({ sessionId }: { sessionId: string }) {
         busy={makeBranch.isPending && branchingAt === editing}
         blocked={(missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null) ?? blocked}
         error={branchError(editing)}
-        onSend={(text) => branchFrom(editing, { content: text, images: images.map((data) => ({ data })) })}
+        onSend={(text) => branchFrom(editing, { content: text, images })}
         onCancel={() => setEditing(null)}
       />,
     );
   }
-  const actionsFor = (index: number, role: "user" | "assistant") => (
+  const actionsFor = (seq: number, role: "user" | "assistant") => (
     <MessageActions
       align={role === "user" ? "end" : "start"}
       blocked={blocked}
-      busy={makeBranch.isPending && branchingAt === index && editing === null}
-      error={editing === null ? branchError(index) : null}
-      onBranch={() => branchFrom(index)}
+      busy={makeBranch.isPending && branchingAt === seq && editing === null}
+      error={editing === null ? branchError(seq) : null}
+      onBranch={() => branchFrom(seq)}
       onEdit={
         role === "user"
           ? () => {
               makeBranch.reset();
-              setEditing(index);
+              setEditing(seq);
             }
           : undefined
       }
     />
   );
 
-  // Keep the newest output in view while it streams, unless the reader scrolled up; then offer a way back down.
+  // Keep the newest output in view while it streams, unless the reader scrolled up; then offer a way back down. When
+  // older messages load above, the reader's place stays put.
   const { scrollerRef, contentRef, atBottom, jumpToLatest } = useStickToBottom();
   // The tab names the chat once it has loaded, and a question waiting in a background tab says so first (ADR-039).
   // Rendered as a <title> (React 19 hoists it into the head), so a rename mid-question can't leave a stale title.
@@ -279,8 +298,15 @@ export function Chat({ sessionId }: { sessionId: string }) {
     );
   }
 
-  // The context window's fill, said on the Context button's tooltip so it is one hover away (ADR-064).
+  // The context window's fill, said on the Context button's tooltip so it is one hover away (ADR-064). The newest page
+  // holds the latest reply, whose usage it starts from.
   const windowNote = windowSummary(messages, contextLimit);
+  // The server sums the cost of replies through `usage.through`; those shown after it are added. An API older than
+  // ADR-077 sends no usage: then every reply after the copied ones is summed here.
+  const usage = session.data?.usage ?? { ...NO_USAGE, through: branchedAt ?? 0 };
+  const costAfter = shown.filter((entry) => entry.saved && entry.seq >= usage.through).map((entry) => entry.message);
+  // Side panels read the loaded messages; while older ones aren't, they say how much of the chat that is.
+  const loadedPart = <LoadedPart transcript={transcript} total={length} />;
   // With a side panel open the header is short of room, so its buttons drop their labels below 1800px.
   const labelClass = sidePanel !== null ? "sr-only min-[1800px]:not-sr-only" : undefined;
 
@@ -318,7 +344,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               {/* Pushes cost and the actions to the right, which the model picker used to do. */}
               <div className="flex-1" />
               <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
-                <SessionCost messages={messages} copied={branchedAt ?? 0} />
+                <SessionCost usage={usage} after={costAfter} />
               </span>
             </>
           ) : (
@@ -329,7 +355,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             {session.data && (
               <ExportSession
                 sessionId={sessionId}
-                empty={messages.length === 0}
+                empty={length === 0}
                 running={run.running}
                 iconOnly={sidePanel !== null}
               />
@@ -462,14 +488,22 @@ export function Chat({ sessionId }: { sessionId: string }) {
           <BranchOrigin sourceId={sourceId} sourceTitle={sourceTitle} at={branchedAt} />
         )}
         <div className="relative flex min-h-0 flex-1 flex-col">
-          <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
             <div ref={contentRef} className="mx-auto w-full max-w-3xl px-6 py-8">
-              {session.isPending ? (
+              {transcript.isError && !transcript.data ? (
+                // The chat loaded but its messages didn't: say so where they'd be, with a way to try again.
+                <LoadError
+                  what="this chat's messages"
+                  error={transcript.error}
+                  onRetry={() => void transcript.refetch()}
+                  retrying={transcript.isFetching}
+                />
+              ) : session.isPending || transcript.isPending ? (
                 <div className="flex flex-col gap-4">
                   <Skeleton className="h-10 w-1/2 self-end" />
                   <Skeleton className="h-20 w-full" />
                 </div>
-              ) : messages.length === 0 && !run.running ? (
+              ) : shown.length === 0 && !run.running ? (
                 // Without a Daytona key the chat has no computer, and the note above the message box says so.
                 <p className="pt-16 text-center text-balance text-muted-foreground">
                   {missingSandbox
@@ -477,20 +511,23 @@ export function Chat({ sessionId }: { sessionId: string }) {
                     : "Ask the agent anything. In this chat it has its own computer: it can run commands, and the files it writes show in Files."}
                 </p>
               ) : (
-                <MessageList
-                  messages={messages}
-                  draft={run.draft}
-                  draftThinking={run.draftThinking}
-                  pendingTools={run.pendingTools}
-                  toolOutput={run.toolOutput}
-                  toolDetails={run.toolDetails}
-                  running={run.running}
-                  working={working}
-                  approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
-                  afterMessage={afterMessage}
-                  actionsFor={parentId ? undefined : actionsFor}
-                  replaced={replaced}
-                />
+                <>
+                  <TranscriptTop transcript={transcript} />
+                  <MessageList
+                    entries={shown}
+                    draft={run.draft}
+                    draftThinking={run.draftThinking}
+                    pendingTools={run.pendingTools}
+                    toolOutput={run.toolOutput}
+                    toolDetails={run.toolDetails}
+                    running={run.running}
+                    working={working}
+                    approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
+                    afterMessage={afterMessage}
+                    actionsFor={parentId ? undefined : actionsFor}
+                    replaced={replaced}
+                  />
+                </>
               )}
             </div>
           </div>
@@ -600,7 +637,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
           {progress && !parentId && (
             <PlaybookProgressStrip progress={progress} blockedReason={keyBlock} onResume={run.resumePlaybook} />
           )}
-          <TodoPanel messages={messages} running={run.running} />
+          <TodoPanel messages={anchored} running={run.running} />
           {!parentId && <TaskPanel sessionId={sessionId} />}
           {!parentId && (
             <PreviewList
@@ -614,7 +651,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             />
           )}
           {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
-          {session.data && !parentId && !agentDeleted && messages.length === 0 && !run.running && (
+          {session.data && !parentId && !agentDeleted && length === 0 && !run.running && (
             <AgentPicker
               sessionId={sessionId}
               agentId={session.data.agent_id ?? null}
@@ -693,9 +730,10 @@ export function Chat({ sessionId }: { sessionId: string }) {
       {contextOpen && (
         <ContextPanel
           messages={messages}
+          loadedPart={loadedPart}
           pendingTools={run.pendingTools}
           model={session.data?.model ?? null}
-          loading={session.isPending}
+          loading={session.isPending || transcript.isPending}
           running={busy}
           onOpenFile={(path) => {
             setFilesFocus(path);
@@ -703,13 +741,15 @@ export function Chat({ sessionId }: { sessionId: string }) {
           }}
         />
       )}
-      {activityOpen && <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} />}
+      {activityOpen && (
+        <ActivityPanel messages={messages} draft={run.draft} pendingTools={run.pendingTools} loadedPart={loadedPart} />
+      )}
       {filesOpen && (
         <FilesPanel
           key={filesFocus ?? "files"}
           initialFile={filesFocus}
           sessionId={sessionId}
-          messages={messages}
+          messages={shown}
           snapshots={snapshots.data ?? []}
           snapshotsLoading={snapshots.isPending}
           running={busy}

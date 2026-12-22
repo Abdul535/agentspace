@@ -112,7 +112,9 @@ def recipe_builder(services: Services) -> BuildLoop:
                         emit=emit,
                     )
                     # Only a resent prompt is answered: a branch from a tool call waits for the user's Continue.
-                    resent = any(isinstance(m, UserMessage) for m in run.messages[session.branched_at or 0 :])
+                    # `branched_at` is a transcript position; the run's history starts at `run.start` (ADR-077).
+                    after_copy = max(0, (session.branched_at or 0) - run.start)
+                    resent = any(isinstance(m, UserMessage) for m in run.messages[after_copy:])
                     if not (resent and can_continue(build_context(run.messages))):
                         reason = "done" if copied else "error"
                         await emit(AgentEndEvent(reason=reason, new_messages=run.messages[run.history_size :]))

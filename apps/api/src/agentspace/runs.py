@@ -61,8 +61,9 @@ from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingConten
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
 from agentspace.run_log import Control, Entry, RunLog
 from agentspace.session.db import release
+from agentspace.session.images import load_image_bytes
 from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
-from agentspace.session.store import SessionStore
+from agentspace.session.store import RunHistory, SessionStore, Tail
 from agentspace.stream_hub import FeedCut, StreamHub
 from agentspace.tasks.store import mark_delivered, pending_results
 from agentspace.tracing import RunTrace, Tracer
@@ -89,8 +90,11 @@ class RunSnapshot(BaseModel):
 
     type: Literal["run_snapshot"] = "run_snapshot"
     running: bool
+    start: int = 0
+    """The transcript position of `messages[0]`: the client has, or pages in, the messages before it (ADR-077)."""
     messages: list[AgentMessage]
-    """The whole transcript so far, saved messages included."""
+    """The transcript from `start` on, the run's finished messages included: what the client asked for (only what it
+    lacks, `GET .../events?after=`), or the newest messages."""
     streaming: AssistantMessage | None = None
     """The assistant reply being written right now, as far as it got."""
     pending_tools: list[str] = []
@@ -109,8 +113,8 @@ class RunSnapshot(BaseModel):
 # TS: type LoopFn = (emit: Emit) => Promise<void>
 type LoopFn = Callable[[Emit], Awaitable[None]]
 
-# Loads a session's saved transcript, oldest message first.
-type LoadMessages = Callable[[], Awaitable[list[AgentMessage]]]
+# Loads the saved messages a snapshot sends, up to a transcript length (None: all saved so far), oldest first.
+type LoadMessages = Callable[[int | None], Awaitable[Tail]]
 
 
 # Reads the session's background results not yet in the transcript (ADR-055).
@@ -190,8 +194,12 @@ class ActiveRun:
 
     session_id: str
     messages: list[AgentMessage]
-    """History at start plus every message the run has finished."""
+    """The history the run read at its start (`SessionStore.history`), plus every message the run has finished."""
     history_size: int
+    start: int = 0
+    """The transcript position of `messages[0]`: a run reads from where the model's context starts (ADR-077)."""
+    earlier: list[AgentMessage] = field(default_factory=list)
+    """Messages before `start` the run still reads (`RunHistory.earlier`), oldest first."""
     user_id: str = LOCAL_USER_ID
     """Who owns the session; their runs at once are capped (ADR-026)."""
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -262,6 +270,7 @@ class ActiveRun:
         """The run's state now; copied, because the run keeps changing it after this returns."""
         return RunSnapshot(
             running=True,
+            start=self.start,
             messages=list(self.messages),
             streaming=self.streaming.model_copy(deep=True) if self.streaming else None,
             pending_tools=list(self.pending_tools),
@@ -461,25 +470,28 @@ class RunManager:
             except IntegrityError as exc:
                 # The unique index on active rows: a claim we couldn't see yet got there first.
                 raise SessionBusyError(session_id) from exc
-            # No other run can append now, so this is the full transcript, and it stays so until we commit.
-            history = await store.messages(session_id)
+            # No other run can append now, so the transcript stays this long until we commit. Its messages aren't
+            # read: whatever the chat's length, a prompt costs the same (ADR-077).
+            length = await store.length(session_id)
             # A model run reads the background results that ended before it, ahead of any new prompt (ADR-055).
             results = await pending_results(db, session_id) if kind in ("continue", "playbook") else []
-            if refuse is not None and (reason := refuse([*history, *results])):
-                raise RunRefusedError(reason)
+            if refuse is not None:
+                # Judged on what the run would read, never the whole transcript of a compacted chat.
+                history = await store.history(session_id, playbook=kind == "playbook")
+                if reason := refuse([*history.earlier, *history.messages, *results]):
+                    raise RunRefusedError(reason)
             if claim is not None and (reason := await claim(db, run_id)):
                 raise RunRefusedError(reason)
             # Written before the commit: once committed, a worker may append, and `begin` clears the Stream.
-            start_id = await self.log.begin(session_id, run_id, len(history))
-            saved = len(history)
+            start_id = await self.log.begin(session_id, run_id, length)
             for message in [*results, *([prompt] if prompt is not None else [])]:
                 if isinstance(message, TaskResultMessage):
                     await mark_delivered(db, message.task_id)
                 # Committed with the run's row below, never before it: a refused or failed queueing saves nothing.
-                await store.append(session, message, commit=False)
-                saved += 1
+                row = await store.append(session, message, commit=False)
                 await self.log.append(session_id, run_id, MessageStartEvent(message=message))
-                await self.log.append(session_id, run_id, MessageEndEvent(message=message), saved=saved)
+                ended = MessageEndEvent(message=message, seq=row.seq)
+                await self.log.append(session_id, run_id, ended, saved=row.seq + 1)
             await self.log.append(session_id, run_id, RunQueuedEvent())
         # After the commit, so the worker it wakes finds the row.
         await self.log.ring()
@@ -527,7 +539,7 @@ class RunManager:
             await self.log.begin(child.id, run_id, 0)
             await SessionStore(db, user_id).append(child, task)  # commits the session, the run and the task
         await self.log.append(child.id, run_id, MessageStartEvent(message=task))
-        await self.log.append(child.id, run_id, MessageEndEvent(message=task), saved=1)
+        await self.log.append(child.id, run_id, MessageEndEvent(message=task, seq=0), saved=1)
         run = ActiveRun(session_id=child.id, messages=[task], history_size=1, user_id=user_id, run_id=run_id)
         self.runs[child.id] = run
         return run
@@ -564,12 +576,21 @@ class RunManager:
             # Registered before anything can fail, so a failure below ends it like any run of ours.
             self.runs[session_id] = run
             try:
-                history = await SessionStore(db, user_id).messages(session_id)
+                store = SessionStore(db, user_id)
+                if kind == "undo":
+                    # It only puts files back (ADR-050): it reads no message, it only adds its own after the last.
+                    history = RunHistory(start=await store.length(session_id), messages=[], earlier=[])
+                else:
+                    history = await store.history(session_id, playbook=kind == "playbook")
+                    # Stored images are only ids in a saved message (ADR-077): the model request needs their bytes.
+                    await load_image_bytes(db, user_id, history.messages)
             except BaseException:
                 await self.fail(run)
                 raise
-        run.messages = list(history)
-        run.history_size = len(history)
+        run.messages = history.messages
+        run.history_size = len(history.messages)
+        run.start = history.start
+        run.earlier = history.earlier
         return run
 
     async def fail(self, run: ActiveRun) -> None:
@@ -602,25 +623,22 @@ class RunManager:
 
             async def emit(event: AgentEvent) -> None:
                 """Save, track and trace, then write: a client never sees a message that isn't saved."""
-                saved = isinstance(event, MessageEndEvent)
-                if saved:
+                saved: int | None = None
+                if isinstance(event, MessageEndEvent):
                     if isinstance(event.message, TaskResultMessage):
                         # In the same transaction as the message, so a result is delivered exactly once (ADR-055).
                         await mark_delivered(store.db, event.message.task_id)
-                    await store.append(session, event.message)
+                    row = await store.append(session, event.message)
+                    # Its place in the transcript, so a client paging it (ADR-077) puts it in the right spot.
+                    event = event.model_copy(update={"seq": row.seq})
+                    saved = row.seq + 1
                 # TS: isinstance with a tuple is `a instanceof X || a instanceof Y`.
                 if isinstance(event, (ToolApprovalRequestEvent, ToolApprovalEndEvent)):
                     await self.mark_awaiting(run.run_id, isinstance(event, ToolApprovalRequestEvent))
                 run.track(event)
                 run.trace.observe(event)
                 # A finished message is a checkpoint: a snapshot starts from Postgres up to it, then replays the rest.
-                await self.log.append(
-                    run.session_id,
-                    run.run_id,
-                    event,
-                    saved=len(run.messages) if saved else None,
-                    pending=run.pending_tools,
-                )
+                await self.log.append(run.session_id, run.run_id, event, saved=saved, pending=run.pending_tools)
 
             await loop(emit)
 
@@ -678,22 +696,21 @@ class RunManager:
     async def snapshot(self, session_id: str, run_id: str, load: LoadMessages) -> tuple[RunSnapshot, str] | None:
         """The run so far and the id of the last Stream entry it covers; None if the run is over.
 
-        Built by any server, from the run's newest checkpoint: the transcript Postgres held then,
-        plus the entries after it replayed, which gives the reply being written and the tools running.
+        Built by any server, from the run's newest checkpoint: the transcript Postgres held then (as much of it as
+        `load` gives), plus the entries after it replayed, which gives the reply being written and the tools running.
         """
         entries = await self.log.since_checkpoint(session_id, run_id)
         if not entries or any(entry.end for entry in entries):
             return None
         checkpoint, *rest = entries  # TS: const [checkpoint, ...rest] = entries
-        messages = await load()
-        state = ActiveRun(session_id=session_id, messages=messages, history_size=len(messages))
+        # Messages are append-only, so the first `saved` ones are the transcript at the checkpoint, its own message
+        # included. Without one, trimming took every checkpoint (one reply of over `REPLAY_SIZE` events): all saved
+        # so far, and every entry left replayed.
+        tail = await load(checkpoint.saved)
+        state = ActiveRun(session_id=session_id, messages=tail.messages, history_size=0, start=tail.start)
         if checkpoint.saved is not None:
-            # Messages are append-only, so the first `saved` ones are the transcript at the checkpoint,
-            # its own message included.
-            del state.messages[checkpoint.saved :]  # TS: messages.splice(saved)
             state.pending_tools = list(checkpoint.pending)
         else:
-            # Trimming took every checkpoint (one reply of over `REPLAY_SIZE` events): replay what's left.
             rest = entries
         for entry in rest:
             if entry.event is not None:
@@ -750,7 +767,8 @@ class RunManager:
             # Streamed before the commit, as `enqueue` does (ADR-037 §3): the commit ends the row lock, and a worker
             # that took the run then would already be streaming its reply.
             await self.log.append(session.id, run_id, MessageStartEvent(message=message))
-            await self.log.append(session.id, run_id, MessageEndEvent(message=message), saved=saved.seq + 1)
+            ended = MessageEndEvent(message=message, seq=saved.seq)
+            await self.log.append(session.id, run_id, ended, saved=saved.seq + 1)
             await db.commit()
         except Exception:
             await db.rollback()

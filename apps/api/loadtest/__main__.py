@@ -27,7 +27,7 @@ from loadtest.fake_model import LIMITS, ReplyShape
 from loadtest.launch import API_DIR, OWNED, LaunchError, Servers, launch
 from loadtest.report import Recorder, Report, error_summary, route_stats
 from loadtest.sampler import Probe, Sampler
-from loadtest.scenarios import Bench, Outcome, ScenarioError, burst_send, open_streams, steady
+from loadtest.scenarios import Bench, Outcome, ScenarioError, burst_send, long_chat, open_streams, steady
 
 RUNS_DIR = Path(__file__).resolve().parent / ".runs"
 """Each run's folder: the servers' logs and the report as text and JSON. Ignored by git."""
@@ -114,6 +114,12 @@ def parse_args() -> argparse.Namespace:
         help="chats each person already has, made before the load, so their chat list is long (0)",
     )
     add_shape(steady_parser, pieces=40, piece_ms=50)
+    long = scenarios.add_parser(
+        "long-chat", parents=[servers], help="one chat of thousands of messages, opened again and again (item #5)"
+    )
+    long.add_argument("--messages", type=int, default=5000, help="messages in the chat (5000)")
+    long.add_argument("--images", type=int, default=20, help="prompts among them with a pasted picture (20)")
+    long.add_argument("--opens", type=int, default=20, help="times the chat is opened, one after another (20)")
 
     args = parser.parse_args()
     check(parser, args)
@@ -128,10 +134,12 @@ def add_shape(parser: argparse.ArgumentParser, *, pieces: int, piece_ms: int) ->
 
 def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Stop with a usage error for a size out of range or flags that don't go together."""
-    sizes = {name: getattr(args, name, None) for name in ("sends", "streams", "chats", "churn", "users")}
+    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens")
+    sizes = {name: getattr(args, name, None) for name in names}
     for name, value in sizes.items():
-        if value is not None and value < (0 if name == "churn" else 1):
-            parser.error(f"--{name} must be at least {0 if name == 'churn' else 1}")
+        least = 0 if name in ("churn", "images") else 1
+        if value is not None and value < least:
+            parser.error(f"--{name} must be at least {least}")
     if args.scenario == "open-streams" and args.chats is not None and args.chats > args.streams:
         parser.error("--chats can't be more than --streams: each chat is followed by at least one stream")
     for name in ("pieces", "piece_ms"):
@@ -191,7 +199,8 @@ async def run(args: argparse.Namespace) -> int:
             )
             probe = Probe(servers.database_url, servers.redis_url, servers.processes, servers.logs)
             # TS: partial(Sampler, probe, every) is `() => new Sampler(probe, every)`: a new sampler on each call.
-            bench = Bench(http, recorder, servers.signin, measure=partial(Sampler, probe, args.sample_ms / 1000))
+            measure = partial(Sampler, probe, args.sample_ms / 1000)
+            bench = Bench(http, recorder, servers.signin, measure, servers.database_url)
             outcome = await scenario(args)(bench)
     except (LaunchError, ScenarioError) as exc:
         print(f"The scenario couldn't run: {exc}\nLogs: {run_dir}", file=sys.stderr)
@@ -231,6 +240,8 @@ def scenario(args: argparse.Namespace) -> Scenario:
             return partial(
                 open_streams, streams=args.streams, chats=chats, hold=args.hold, ramp=args.ramp, churn=args.churn
             )
+        case "long-chat":
+            return partial(long_chat, messages=args.messages, images=args.images, opens=args.opens)
         case _:
             shape = ReplyShape(args.pieces, args.piece_ms)
             think = (args.think[0], args.think[1])
@@ -254,6 +265,8 @@ def worker_slots(args: argparse.Namespace) -> int:
             return args.sends
         case "open-streams":
             return (args.chats or args.streams) + args.churn
+        case "long-chat":
+            return 1  # it starts no runs
         case _:
             return args.users
 

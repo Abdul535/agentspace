@@ -83,7 +83,8 @@ export interface paths {
         };
         /**
          * Get Session
-         * @description One session and its saved transcript; while it runs, `GET .../events` also has the reply in progress.
+         * @description One session, without its transcript (`GET .../messages` pages it); while it runs, `GET .../events` has the
+         *     reply in progress. Its cost doesn't grow with the transcript's length (ADR-077).
          */
         get: operations["get_session_sessions__session_id__get"];
         put?: never;
@@ -100,6 +101,41 @@ export interface paths {
         patch: operations["update_session_sessions__session_id__patch"];
         trace?: never;
     };
+    "/sessions/{session_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Messages
+         * @description A page of the chat's saved transcript, newest message first (ADR-077).
+         *
+         *     `before`: the `seq` of the oldest message of the page before; left out, the newest page. A page shorter than
+         *     `limit` reaches the first message. The messages go out as they were saved, unparsed: a stored image is its id,
+         *     whose bytes `GET /images/{id}` serves.
+         */
+        get: operations["list_messages_sessions__session_id__messages_get"];
+        put?: never;
+        /**
+         * Send Message
+         * @description Queue a run on a new user message for a worker (ADR-037), and stream its events as SSE.
+         *
+         *     Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event. The prompt's own
+         *     `message_end` comes first, then `run_queued` until a worker takes the run and sends `agent_start`.
+         *     Its `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one
+         *     as `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.
+         *     The server owns the run (ADR-007): closing this stream only stops listening.
+         *     Reattach with `GET .../events`; stop the run with `POST .../abort`.
+         */
+        post: operations["send_message_sessions__session_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/archive": {
         parameters: {
             query?: never;
@@ -114,33 +150,6 @@ export interface paths {
          * @description Hide the session from the list; its transcript is kept. 409 while a run is in progress.
          */
         post: operations["archive_session_sessions__session_id__archive_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/sessions/{session_id}/messages": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Send Message
-         * @description Queue a run on a new user message for a worker (ADR-037), and stream its events as SSE.
-         *
-         *     Each SSE `data` field is one `AgentEvent` as JSON; its `type` names the event. The prompt's own
-         *     `message_end` comes first, then `run_queued` until a worker takes the run and sends `agent_start`.
-         *     Its `id` is the event's entry in the session's Redis Stream (ADR-029): send the last one
-         *     as `Last-Event-ID` to `GET .../events` after a dropped connection to get only what was missed.
-         *     The server owns the run (ADR-007): closing this stream only stops listening.
-         *     Reattach with `GET .../events`; stop the run with `POST .../abort`.
-         */
-        post: operations["send_message_sessions__session_id__messages_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -208,6 +217,9 @@ export interface paths {
          *     so a client cut off by a server that stopped still learns why. If they can't be replayed
          *     (another run, or too old), it falls back to a snapshot. With no run in progress, the
          *     stream is one snapshot of the saved transcript.
+         *
+         *     `after`: the `seq` of the newest message the client has; the snapshot then holds only the messages after it
+         *     (ADR-077). Without it, or when the client is far behind, it holds the newest ones, from its `start`.
          */
         get: operations["watch_session_sessions__session_id__events_get"];
         put?: never;
@@ -335,6 +347,29 @@ export interface paths {
          * @description The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.
          */
         get: operations["download_output_outputs__output_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/images/{image_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Image
+         * @description The stored image's bytes; 404 unless it's the caller's.
+         *
+         *     A stored image never changes, so the browser may keep it for a year without asking again. `private` keeps shared
+         *     caches out, and `Vary: Authorization` keeps one signed-in user's copy from being served to another.
+         */
+        get: operations["get_image_images__image_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2088,7 +2123,8 @@ export interface components {
         };
         /**
          * ImageContent
-         * @description An image in a user message or tool result, inline as base64 (ADR-015).
+         * @description An image in a user message or tool result (ADR-015): its bytes inline until its message is saved, then the
+         *     id of the stored copy (ADR-077).
          */
         ImageContent: {
             /**
@@ -2097,17 +2133,22 @@ export interface components {
              */
             type: "image";
             /** Data */
-            data: string;
+            data?: string;
             /** Mime Type */
             mime_type: string;
+            /** Id */
+            id?: string | null;
         };
         /**
          * ImageInput
-         * @description An image attached to a prompt, as base64; its type is read from the bytes, not trusted from the client.
+         * @description An image attached to a prompt: new bytes as base64, whose type is read from the bytes, not trusted from the
+         *     client; or a stored image of the caller's, sent again by its id (ADR-077).
          */
         ImageInput: {
             /** Data */
-            data: string;
+            data?: string | null;
+            /** Id */
+            id?: string | null;
         };
         Instructions: string;
         /**
@@ -2445,6 +2486,8 @@ export interface components {
              */
             type: "message_end";
             message: components["schemas"]["AgentMessage"];
+            /** Seq */
+            seq?: number | null;
         };
         /**
          * MessageStartEvent
@@ -2896,6 +2939,11 @@ export interface components {
             type: "run_snapshot";
             /** Running */
             running: boolean;
+            /**
+             * Start
+             * @default 0
+             */
+            start: number;
             /** Messages */
             messages: components["schemas"]["AgentMessage"][];
             streaming?: components["schemas"]["AssistantMessage"] | null;
@@ -3010,7 +3058,7 @@ export interface components {
         };
         /**
          * SessionDetail
-         * @description A session with its full transcript.
+         * @description A session and what its page needs besides the transcript, which comes a page at a time (ADR-077).
          */
         SessionDetail: {
             /** Id */
@@ -3068,8 +3116,14 @@ export interface components {
              * @default false
              */
             agent_deleted: boolean;
-            /** Messages */
-            messages: components["schemas"]["AgentMessage"][];
+            /** Length */
+            length: number;
+            /**
+             * Anchors
+             * @default []
+             */
+            anchors: components["schemas"]["TranscriptEntry"][];
+            usage: components["schemas"]["SessionUsage"];
             /** Can Continue */
             can_continue: boolean;
             /** Branched From Title */
@@ -3190,6 +3244,32 @@ export interface components {
             approval_mode?: components["schemas"]["ApprovalMode"] | null;
             /** Agent Id */
             agent_id?: string | null;
+        };
+        /**
+         * SessionUsage
+         * @description What the chat's replies cost so far (`SessionStore.usage`): the header's figure without loading every reply.
+         */
+        SessionUsage: {
+            /** Through */
+            through: number;
+            /** Total */
+            total: number;
+            /** Replies */
+            replies: number;
+            /** Retried */
+            retried: number;
+            /** Subagents */
+            subagents: number;
+            /** Estimated */
+            estimated: boolean;
+            /** Cache Read */
+            cache_read: number;
+            /** Cache Write */
+            cache_write: number;
+            /** Cache Saved */
+            cache_saved: number;
+            /** Inherited */
+            inherited: number;
         };
         /**
          * SignInStart
@@ -3767,6 +3847,15 @@ export interface components {
         /** @enum {string} */
         ToolSetName: "all" | "coding" | "read_only";
         /**
+         * TranscriptEntry
+         * @description One message of a chat's transcript, with its position (`seq`, from 0) for paging (ADR-077).
+         */
+        TranscriptEntry: {
+            /** Seq */
+            seq: number;
+            message: components["schemas"]["AgentMessage"];
+        };
+        /**
          * TurnEndEvent
          * @description A turn finished: the reply and the results of its tool calls.
          */
@@ -4175,9 +4264,12 @@ export interface operations {
             };
         };
     };
-    archive_session_sessions__session_id__archive_post: {
+    list_messages_sessions__session_id__messages_get: {
         parameters: {
-            query?: never;
+            query?: {
+                before?: number | null;
+                limit?: number;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -4187,11 +4279,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful Response */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["TranscriptEntry"][];
+                };
             };
             /** @description Validation Error */
             422: {
@@ -4227,6 +4321,35 @@ export interface operations {
                 content: {
                     "text/event-stream": components["schemas"]["AgentEvent"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archive_session_sessions__session_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -4303,7 +4426,9 @@ export interface operations {
     };
     watch_session_sessions__session_id__events_get: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number | null;
+            };
             header?: {
                 "last-event-id"?: string | null;
             };
@@ -4538,6 +4663,47 @@ export interface operations {
                 };
             };
             /** @description No such output, or it is someone else's. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_image_images__image_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                image_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The image's bytes, typed as it was saved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            /** @description No such image, or it is someone else's. */
             404: {
                 headers: {
                     [name: string]: unknown;

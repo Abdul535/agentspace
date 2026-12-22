@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
 from test_runs import in_background, run_statuses, sse_events, wait_for
 from test_subagents import HoldingProvider, tool_names
+from transcript import transcript
 
 from agentspace.ai.messages import AssistantMessage, ToolCall, UserMessage
 from agentspace.ai.provider import Context, ErrorEvent
@@ -62,7 +63,7 @@ def start(client: TestClient, playbook_id: str, inputs: dict[str, str] | None = 
 
 def steps_in(client: TestClient, session_id: str) -> list[tuple[int, str]]:
     """The playbook steps saved in the transcript: (index, title)."""
-    messages = client.get(f"/sessions/{session_id}", headers=ALICE).json()["messages"]
+    messages = transcript(client, session_id, headers=ALICE)
     return [(m["index"], m["title"]) for m in messages if m["role"] == "playbook_step"]
 
 
@@ -262,7 +263,7 @@ def test_a_step_that_uses_all_its_turns_stops_the_playbook_with_a_notice(tmp_pat
         playbook = create(client).json()
         session_id, events = start(client, playbook["id"])
         assert steps_in(client, session_id) == [(0, "Read")]
-        messages = client.get(f"/sessions/{session_id}", headers=ALICE).json()["messages"]
+        messages = transcript(client, session_id, headers=ALICE)
 
     assert len(provider.contexts) == 2
     assert messages[-1]["role"] == "notice" and "used all 2 of its turns" in messages[-1]["text"]

@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
 from test_skills import make_skill
+from transcript import transcript
 
 from agentspace.agent.skills import load_skills, read_skill_body
 from agentspace.ai.messages import ToolCall
@@ -182,7 +183,7 @@ def test_a_run_lists_your_skill_and_the_model_can_read_it(tmp_path: Path) -> Non
         client.post(f"/sessions/{session_id}/messages", json={"content": "Write up the meeting"})
 
         assert f"<location>{location}</location>" in fake.contexts[0].system_prompt
-        tool_result = client.get(f"/sessions/{session_id}").json()["messages"][2]
+        tool_result = transcript(client, session_id)[2]
         assert tool_result["is_error"] is False and "Status: DRAFT" in tool_result["content"][0]["text"]
 
 

@@ -12,6 +12,7 @@ import pg
 from fastapi.testclient import TestClient
 from test_runs import in_background, make_client, portal, run_statuses, sse_events, wait_for
 from test_subagents import HoldingProvider
+from transcript import transcript
 
 from agentspace.agent.messages import TaskResultMessage, task_note
 from agentspace.ai.messages import AssistantMessage, ToolCall
@@ -61,7 +62,7 @@ def tasks(client: TestClient, session_id: str) -> list[dict]:
 
 def roles(client: TestClient, session_id: str) -> list[str]:
     """The role of each saved message."""
-    return [m["role"] for m in client.get(f"/sessions/{session_id}").json()["messages"]]
+    return [m["role"] for m in transcript(client, session_id)]
 
 
 def idle(client: TestClient, session_id: str) -> bool:

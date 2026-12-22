@@ -11,7 +11,18 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import Boolean, CheckConstraint, Column, ForeignKey, Index, String, UniqueConstraint, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
@@ -141,15 +152,53 @@ class MessageRow(SQLModel, table=True):
     """One message of a session's transcript, stored as JSON."""
 
     __tablename__ = "messages"
-    __table_args__ = (UniqueConstraint("session_id", "seq"),)
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq"),
+        # The few messages a run or the chat page looks up without reading the transcript (ADR-077): the latest
+        # compaction summary, where the model's context starts; playbook steps; tool results by tool, such as the
+        # latest to-do list or the tools `tool_search` loaded.
+        Index("messages_summaries", "session_id", "seq", postgresql_where=text("role = 'compaction_summary'")),
+        Index("messages_playbook_steps", "session_id", "seq", postgresql_where=text("role = 'playbook_step'")),
+        Index(
+            "messages_tool_results",
+            "session_id",
+            text("(data ->> 'tool_name')"),
+            "seq",
+            postgresql_where=text("role = 'tool_result'"),
+        ),
+    )
 
     id: str = Field(default_factory=lambda: secrets.token_hex(8), primary_key=True)
-    session_id: str = Field(foreign_key="sessions.id", index=True, ondelete="CASCADE")
+    # No index of its own: the unique (session_id, seq) index serves lookups by chat, and the planner then always
+    # reads a page of a long chat from its end instead of sorting the whole chat (ADR-077).
+    session_id: str = Field(foreign_key="sessions.id", ondelete="CASCADE")
     parent_id: str | None = Field(default=None, foreign_key="messages.id")
     seq: int
     role: str
     data: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
     """The message itself (`agentspace.ai.messages.Message`), as JSON."""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ImageRow(SQLModel, table=True):
+    """The bytes of an image pasted into a prompt or returned by a tool (ADR-077), immutable once saved.
+
+    Its message keeps only its id (`ImageContent.id`), so reading a transcript never reads image bytes.
+    """
+
+    __tablename__ = "images"
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", ondelete="CASCADE")
+    """Who may read it; every read filters by it (ADR-025)."""
+    session_id: str = Field(foreign_key="sessions.id", index=True, ondelete="CASCADE")
+    """The chat it was saved in; a branch's copied messages still reach it by id and owner (ADR-054)."""
+    mime_type: str
+    """One of `image/png`, `image/jpeg`, `image/gif`, `image/webp` (ADR-015)."""
+    size: int
+    """Bytes."""
+    # shortcut: the bytes live in Postgres; object storage is scaling item #12, behind `agentspace.session.images`.
+    data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
     created_at: datetime = Field(default_factory=utcnow)
 
 

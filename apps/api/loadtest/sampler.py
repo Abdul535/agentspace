@@ -223,6 +223,18 @@ class Sampler:
                 self._warn_once(label, exc)
         return values
 
+    def cpu_seconds(self, label: str) -> float | None:
+        """The CPU time the process labelled `label` has used so far (user and system); None when it isn't watched."""
+        process = self._processes.get(label)
+        if process is None:
+            return None
+        try:
+            used = process.cpu_times()
+        except psutil.Error as exc:
+            self._warn_once(label, exc)
+            return None
+        return used.user + used.system
+
     def _warn_once(self, source: str, exc: Exception) -> None:
         """Say once that a source can't be read, instead of once per sample."""
         if source not in self._failed:

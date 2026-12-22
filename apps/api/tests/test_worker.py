@@ -25,6 +25,7 @@ from sqlalchemy import func, update
 from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
 from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
+from transcript import transcript
 
 import agentspace.scale_in
 import agentspace.worker
@@ -91,7 +92,8 @@ def snapshot(client: TestClient, session_id: str) -> RunSnapshot:
         async with runs.db_factory() as db:
             row = await runs.active(db, session_id)
             assert row is not None
-            built = await runs.snapshot(session_id, row.id, lambda: SessionStore(db, row.user_id).messages(session_id))
+            store = SessionStore(db, row.user_id)
+            built = await runs.snapshot(session_id, row.id, lambda end: store.since(session_id, None, end=end))
         assert built is not None
         return built[0]
 
@@ -125,7 +127,7 @@ def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
     assert types[:4] == ["message_start", "message_end", "run_queued", "agent_start"]
     assert types[-1] == "agent_end"
     detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "assistant"] and detail["running"] is False
     assert run_statuses(session_id) == ["done"]
 
 
@@ -255,7 +257,7 @@ def test_stopping_a_queued_run_ends_it_and_keeps_the_prompt(
         asyncio.run(asyncio.sleep(0.3))
         assert run_statuses(session_id) == ["aborted"] and provider.contexts == []
     detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user"] and detail["can_continue"] is True
+    assert [m["role"] for m in transcript(api, session_id)] == ["user"] and detail["can_continue"] is True
 
 
 def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
@@ -276,8 +278,7 @@ def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
     # Its `message_end` reached the open stream too, so the web app takes it off its queued list.
     users = [e["message"]["content"] for e in sse_events(post["result"].text) if e["type"] == "message_end"]
     assert users[:2] == ["hi", "in French"]
-    detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "user", "assistant"]
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "user", "assistant"]
 
 
 def test_a_message_for_a_queued_run_that_fails_to_stream_is_not_saved(
@@ -298,7 +299,7 @@ def test_a_message_for_a_queued_run_that_fails_to_stream_is_not_saved(
             api.post(f"/sessions/{session_id}/steer", json={"content": "in French"})
 
     # Saved only with its entries, in one transaction: the user sends it again, and it shows once.
-    assert [m["content"] for m in api.get(f"/sessions/{session_id}").json()["messages"]] == ["hi"]
+    assert [m["content"] for m in transcript(api, session_id)] == ["hi"]
     assert api.post(f"/sessions/{session_id}/abort").status_code == 204
     post["thread"].join(5)
 
@@ -329,7 +330,7 @@ def test_a_message_for_a_run_taken_as_it_was_sent_goes_to_the_worker_that_took_i
     entries = cast(list[tuple[str, dict[str, str]]], control.xrange(runs.log.control_key("elsewhere")))
     [(_, request)] = entries
     assert (request["kind"], request["content"]) == ("steer", "in French")
-    assert [m["content"] for m in api.get(f"/sessions/{session_id}").json()["messages"]] == ["hi"]
+    assert [m["content"] for m in transcript(api, session_id)] == ["hi"]
     pg.db_rows("UPDATE runs SET status = 'done', ended_at = now() WHERE session_id = $1", session_id)
     post["thread"].join(10)
 
@@ -387,8 +388,7 @@ def test_a_run_whose_key_went_missing_after_queueing_ends_with_a_message_saying_
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "error"
     reply = events[-2]["message"]
     assert reply["role"] == "assistant" and "Add your OpenRouter API key" in reply["error_message"]
-    detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "assistant"]
     assert run_statuses(session_id) == ["error"]
 
 

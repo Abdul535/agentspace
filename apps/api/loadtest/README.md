@@ -93,14 +93,20 @@ servers and drop the database when done.
   chat (a new one a fifth of the time), send a prompt, read the reply, reload the chat and wait `--think` seconds.
   `--existing-chats` gives each person that many chats before the load, so their list is as long as a regular's;
   `--seed` repeats the choices.
+- `long-chat`: one chat of `--messages` messages (5,000), written straight into the database as exchanges of a
+  prompt, a tool call, its result and an answer, with `--images` of the prompts (20) carrying a 250 KB picture inline,
+  as chats saved them before images had a table of their own. It is then opened `--opens` times (20) one after another
+  as the chat page opens it: the chat, its newest page of messages, undo points and tasks, then the chat's stream from
+  the newest message. Measures item #5: what opening a long chat costs, in time, bytes and API CPU per open. With
+  `--api-url`, the chat is written into the database `AGENTSPACE_DATABASE_URL` names, which must be that API's.
 
 ## Reading the report
 
 - Notes: the scenario's own result in a sentence, such as how many streams stayed open to the end.
 - Per route: calls, how many worked, latency, the time to the answer's status line (a stream's opening), as
-  p50/p95/p99/max, and the mean size of a plain answer's body. Under a streaming route come its milestones, each
-  timed from the request: `first event` (time to the first stream event), `run queued`, `run started` (a worker took
-  it), `first piece of the reply` and `run ended`.
+  p50/p95/p99/max, and the mean size of an answer's body (a stream's: the data its events carried). Under a
+  streaming route come its milestones, each timed from the request: `first event` (time to the first stream event),
+  `run queued`, `run started` (a worker took it), `first piece of the reply` and `run ended`.
 - Errors by kind, with what the first one said: `http 500`, `stream cut` (the server ended a stream early), `timeout`,
   `run <reason>` (a run that ended other than expected, such as `run error`), or a network error's name, such as
   `ConnectError`.

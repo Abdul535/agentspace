@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from pg import db_rows, mark_done, mark_running
 from sqlmodel.ext.asyncio.session import AsyncSession
 from test_runs import GatedProvider, make_client, portal, wait_for
+from transcript import transcript
 
 from agentspace.ai.provider import Provider
 from agentspace.ai.providers import MissingApiKeyError
@@ -184,7 +185,7 @@ def test_a_due_schedule_queues_its_prompt_on_the_session_once(api: TestClient) -
     [(outcome, run_id)] = fires(schedule["id"])
     assert outcome == "queued" and runs_of_session(session_id) == [(run_id, "queued")]
     # The prompt is saved to the session like one the user typed, so the reply lands under it.
-    messages = api.get(f"/sessions/{session_id}").json()["messages"]
+    messages = transcript(api, session_id)
     assert [(m["role"], m["content"]) for m in messages] == [("user", "check X")]
     # It is no longer due: a second tick fires nothing.
     assert tick(api) == 0
@@ -363,5 +364,5 @@ def test_the_worker_inside_the_api_fires_due_schedules_on_its_own(tmp_path: Path
         wait_for(lambda: len(fires(schedule["id"])) == 1)
         portal(api).call(provider.gate.set)
         wait_for(lambda: [s for _, s in runs_of_session(session_id)] == ["done"])
-        replies = [m["role"] for m in api.get(f"/sessions/{session_id}").json()["messages"]]
+        replies = [m["role"] for m in transcript(api, session_id)]
         assert replies == ["user", "assistant"]
