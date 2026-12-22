@@ -1,6 +1,8 @@
 # ADR-072 — Sandboxes run on each user's own Daytona account
 
-- **Status:** Accepted; replaces ADR-035's one shared Daytona client and server key
+- **Status:** Accepted; replaces ADR-035's one shared Daytona client and server key; its one client per key kept
+  until the process ends superseded by ADR-083 (at most 100 unused clients kept, and a client closed only once nothing
+  uses it)
 - **Date:** 2026-12-19
 - **Deciders:** project owner
 

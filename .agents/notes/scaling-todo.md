@@ -29,7 +29,7 @@ them).
 - [x] 6. One Redis write for every streamed piece of text
 - [x] 7. A slow database can get healthy runs marked dead
 - [x] 8. Terminals break once there is more than one API server
-- [ ] 9. One Daytona client per user key, kept forever
+- [x] 9. One Daytona client per user key, kept forever
 - [ ] 10. Scheduled runs queue ahead of people typing
 - [ ] 11. No request rate limits
 - [ ] 12. Big files held in memory; output files stored in Postgres
@@ -336,6 +336,8 @@ with the number of users until the process restarts.
 - Key the cache by a hash of the key rather than the key itself.
 
 **Done when:** a soak test with 5,000 different keys keeps memory and open sockets flat.
+
+**Fixed:** `DaytonaAccounts` keeps one client per SHA-256 of a key and counts its live leases (the `DaytonaSandboxes` that `for_key` returns, which every box and terminal made through it holds), closes one only when nothing uses it and more than 100 are unused or it has been unused for 10 minutes, runs a garbage collection after every 50 closes (a closed client leaves 1.4 MB in the SDK's reference cycles), and still closes them all at shutdown (ADR-083). A soak with real SDK clients and 5,000 keys held malloc'd memory at 166 MB, TCP sockets at 100 and live clients at 100 (before: 1.42 MB more per key, 2.9 GB and up to 1,517 sockets at 2,000 keys). Left out: the load test never reaches Daytona, so the soak ran as a scratch script against a local stand-in for its API, and the committed test pushes 5,000 keys through fake clients; a new client still costs about 17 ms of CPU.
 
 ## 10. Scheduled runs queue ahead of people typing
 

@@ -218,7 +218,8 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
     # Sign-ins to remote MCP servers (ADR-047); through the manager's network, so a test's fake covers both.
     mcp_sign_in = McpSignIn(db_factory, box, make_transport=lambda: mcp.make_http_transport())
     mcp.auth_for = mcp_sign_in.auth_for
-    # A Daytona client per user's key (ADR-072); None keeps workspaces on this machine.
+    # A Daytona client per user's key, the unused ones closed past a bound (ADR-072, ADR-083); None keeps workspaces on
+    # this machine.
     daytona: DaytonaAccounts | None = None
     sandboxes: SandboxSource = local_workspaces
     if settings.workspace_backend == "daytona":
