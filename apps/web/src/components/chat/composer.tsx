@@ -13,6 +13,7 @@ import {
   mentionOptionId,
   useMentionOptions,
 } from "@/components/chat/mention-menu";
+import { SwapIcon } from "@/components/swap-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -531,21 +532,5 @@ export function Composer({
       </form>
       {controls && <div className="-mt-1 -ml-2 flex min-w-0 flex-wrap items-center gap-1">{controls}</div>}
     </div>
-  );
-}
-
-// One of the stacked icons in the Send/Stop button: the shown one sits in place, the others shrink, blur and fade
-// out, so the swap reads as one icon turning into the next. Reduced motion keeps only the fade.
-function SwapIcon({ shown, children }: { shown: boolean; children: ReactNode }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "absolute inset-0 flex items-center justify-center transition-[opacity,scale,filter] duration-150 ease-out motion-reduce:transition-opacity",
-        !shown && "scale-25 opacity-0 blur-[4px] motion-reduce:scale-100 motion-reduce:blur-none",
-      )}
-    >
-      {children}
-    </span>
   );
 }

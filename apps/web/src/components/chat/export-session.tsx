@@ -4,10 +4,12 @@ import { useMutation } from "@tanstack/react-query";
 import { Download, FileCode2, FileText, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 
+import { BusyCue } from "@/components/busy-cue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { api, errorMessage, type ExportFormat } from "@/lib/api/client";
+import { api, errorMessage, type ExportFormat, statusMessage } from "@/lib/api/client";
+import { BUSY_RETRY, transfer, waitingOn } from "@/lib/api/transfers";
 
 // The two file kinds the API renders (ADR-043), with what each one keeps.
 const FORMATS: { format: ExportFormat; label: string; hint: string; Icon: typeof FileText }[] = [
@@ -19,6 +21,12 @@ const FORMATS: { format: ExportFormat; label: string; hint: string; Icon: typeof
 function filenameOf(response: Response, format: ExportFormat): string {
   const match = /filename="([^"]+)"/.exec(response.headers.get("content-disposition") ?? "");
   return match?.[1] ?? `chat.${format === "markdown" ? "md" : "html"}`;
+}
+
+// A failure's message with what to do next, said once: most messages already end with "Try again".
+function withNextStep(message: string): string {
+  const said = message.replace(/\.$/, "");
+  return /try again/i.test(said) ? `${said}.` : `${said}. Try again.`;
 }
 
 // Hands the browser a file to save, through a temporary object URL.
@@ -47,18 +55,23 @@ export function ExportSession({
 }) {
   const [open, setOpen] = useState(false);
   const download = useMutation({
+    // A server busy sending other files is waited out a few times before the user is told (ADR-086).
+    ...BUSY_RETRY,
     mutationFn: async (format: ExportFormat) => {
-      const { data, error, response } = await api.GET("/sessions/{session_id}/export", {
-        params: { path: { session_id: sessionId }, query: { format } },
-        parseAs: "blob",
-      });
+      const { data, error, response } = await transfer(
+        api.GET("/sessions/{session_id}/export", {
+          params: { path: { session_id: sessionId }, query: { format } },
+          parseAs: "blob",
+        }),
+      );
       // A proxy or crash answers without our JSON `detail`; then the status code is all there is to say.
       const hasDetail = error !== null && typeof error === "object" && "detail" in error;
-      if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : `the server answered ${response.status}`);
+      if (!response.ok || !data) throw new Error(hasDetail ? errorMessage(error) : statusMessage(response.status));
       saveFile(data, filenameOf(response, format));
     },
     onSuccess: () => setOpen(false),
   });
+  const waiting = waitingOn(download.isPending, download.failureReason);
   const blocked = empty ? "Nothing to export yet: send a message first" : null;
 
   return (
@@ -110,7 +123,9 @@ export function ExportSession({
                     <Icon className="mt-0.5 size-4 shrink-0" strokeWidth={1.75} aria-hidden />
                   )}
                   <span className="flex flex-col">
-                    <span className="text-[12.5px] font-semibold">{busy ? "Preparing file…" : label}</span>
+                    <span className="text-[12.5px] font-semibold">
+                      {busy ? (waiting ? "Waiting for the server…" : "Preparing file…") : label}
+                    </span>
                     <span className="text-xs text-muted-foreground">{hint}</span>
                   </span>
                 </button>
@@ -118,9 +133,10 @@ export function ExportSession({
             );
           })}
         </ul>
+        {waiting && <BusyCue busy={waiting} className="border-t px-3 py-2" />}
         {download.isError && (
           <p role="alert" className="border-t px-3 py-2 text-xs text-pretty text-destructive">
-            Couldn&apos;t export: {download.error.message.replace(/\.$/, "")}. Try again.
+            Couldn&apos;t export: {withNextStep(download.error.message)}
           </p>
         )}
       </PopoverContent>

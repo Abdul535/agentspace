@@ -35,3 +35,6 @@ infra/vps/app.env
 
 # Eval runs: reports, logs and the eval API's workspaces (ADR-066)
 apps/api/evals/.runs/
+
+# Load-test runs: reports and the servers' logs (apps/api/loadtest/README.md)
+apps/api/loadtest/.runs/

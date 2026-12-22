@@ -1,6 +1,6 @@
 # ADR-043 — Session export: a Markdown or HTML file, rendered on the server
 
-- **Status:** Accepted (built 2026-12-14)
+- **Status:** Accepted (built 2026-12-14); §4 superseded by ADR-086 (the file is written and sent 100 messages at a time, each batch rendered off the event loop, not built whole in memory)
 - **Date:** 2026-12-14
 - **Deciders:** project owner
 

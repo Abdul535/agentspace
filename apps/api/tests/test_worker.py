@@ -11,29 +11,46 @@ import subprocess
 import sys
 import threading
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import asyncpg
 import pg
 import pytest
+import redis
 from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import func, update
+from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
-from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
+from test_runs import (
+    GatedProvider,
+    in_background,
+    make_client,
+    portal,
+    run_priorities,
+    run_statuses,
+    runs_of,
+    silence,
+    sse_events,
+    wait_for,
+)
+from transcript import transcript
 
-import agentspace.run_log
 import agentspace.scale_in
 import agentspace.worker
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.runs import QueueStats, RunManager, RunSnapshot
+from agentspace.run_log import RunLog
+from agentspace.runs import BACKGROUND_WAIT, QueueStats, RunManager, RunSnapshot
 from agentspace.services import ProviderLookup
+from agentspace.session.models import RunPriority, RunRow, SessionRow
 from agentspace.session.store import SessionStore
-from agentspace.worker import metric_record
+from agentspace.worker import background_slots, metric_record
 
 
 class RecordingProvider(GatedProvider):
@@ -62,6 +79,13 @@ def api(tmp_path: Path, provider: RecordingProvider) -> Iterator[TestClient]:
         yield client
 
 
+@pytest.fixture
+def quick_api(tmp_path: Path, provider: RecordingProvider) -> Iterator[TestClient]:
+    """Like `api`, but checking in every 50 ms, so its open streams soon learn of a run ended behind Redis's back."""
+    with make_client(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05) as client:
+        yield client
+
+
 def worker(tmp_path: Path, provider: GatedProvider, **settings: object) -> TestClient:
     """A process with a worker in it, on the API's database and Redis; it starts taking runs when entered."""
     return make_client(tmp_path, provider, **settings)
@@ -80,7 +104,8 @@ def snapshot(client: TestClient, session_id: str) -> RunSnapshot:
         async with runs.db_factory() as db:
             row = await runs.active(db, session_id)
             assert row is not None
-            built = await runs.snapshot(session_id, row.id, lambda: SessionStore(db, row.user_id).messages(session_id))
+            store = SessionStore(db, row.user_id)
+            built = await runs.snapshot(session_id, row.id, lambda end: store.since(session_id, None, end=end))
         assert built is not None
         return built[0]
 
@@ -88,13 +113,15 @@ def snapshot(client: TestClient, session_id: str) -> RunSnapshot:
 
 
 def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
-    api: TestClient, provider: RecordingProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    quick_api: TestClient, provider: RecordingProvider, tmp_path: Path
 ) -> None:
-    # Reads give up quickly, so the open stream asks whether its run is still alive while it waits in the queue.
-    monkeypatch.setattr(agentspace.run_log, "BLOCK_MS", 50)
+    # Quick beats, so the server checks many times whether the open stream's run is still going while it is queued.
+    api = quick_api
     session_id = api.post("/sessions", json={}).json()["id"]
     post = prompt(api, session_id)
     wait_for(lambda: run_statuses(session_id) == ["queued"])
+    # Someone typed it, so a worker takes it ahead of background work (ADR-084).
+    assert run_priorities(session_id) == [RunPriority.PERSON]
     asyncio.run(asyncio.sleep(0.3))
 
     # Before any worker: the session counts as running, the prompt is saved, and a watcher sees it waiting.
@@ -114,21 +141,36 @@ def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
     assert types[:4] == ["message_start", "message_end", "run_queued", "agent_start"]
     assert types[-1] == "agent_end"
     detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"] and detail["running"] is False
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "assistant"] and detail["running"] is False
     assert run_statuses(session_id) == ["done"]
 
 
-def queue_directly(session_id: str, queued_at: str) -> str:
+def queue_directly(session_id: str, queued_at: str, priority: RunPriority = RunPriority.PERSON) -> str:
     """A queued `runs` row for the session, put straight into the table; returns its id."""
     run_id = f"run-{session_id[:8]}"
     pg.db_rows(
-        "INSERT INTO runs (id, session_id, user_id, status, heartbeat_at, queued_at) "
-        "SELECT $1, id, user_id, 'queued', now(), ($2::text)::timestamptz FROM sessions WHERE id = $3",
+        "INSERT INTO runs (id, session_id, user_id, status, heartbeat_at, queued_at, priority) "
+        "SELECT $1, id, user_id, 'queued', now(), ($2::text)::timestamptz, $4 FROM sessions WHERE id = $3",
         run_id,
         queued_at,
         session_id,
+        int(priority),
     )
     return run_id
+
+
+def take_all(client: TestClient, *, people_only: bool = False) -> list[str]:
+    """Every run this process can take, in the order it takes them, from the app's event loop."""
+    runs = runs_of(client)
+
+    async def go() -> list[str]:
+        """Take until the queue is empty."""
+        taken = []
+        while (run := await runs.take(people_only=people_only)) is not None:
+            taken.append(run.run_id)
+        return taken
+
+    return portal(client).call(go)
 
 
 def test_a_take_skips_a_run_another_worker_is_taking(api: TestClient) -> None:
@@ -161,16 +203,35 @@ def test_runs_are_taken_oldest_first(api: TestClient) -> None:
     ids = {
         day: queue_directly(api.post("/sessions", json={}).json()["id"], f"2026-01-0{day}T00:00:00Z") for day in days
     }
-    runs = runs_of(api)
+    assert take_all(api) == [ids[1], ids[2], ids[3]]
 
-    async def take_all() -> list[str]:
-        """Every queued run, in the order this process takes them."""
-        taken = []
-        while (run := await runs.take()) is not None:
-            taken.append(run.run_id)
-        return taken
 
-    assert portal(api).call(take_all) == [ids[1], ids[2], ids[3]]
+def test_peoples_runs_go_ahead_of_background_ones_until_those_have_waited_their_extra_while(api: TestClient) -> None:
+    # A schedule's run at 09:00, then people's prompts around it; queued out of order on purpose.
+    nine = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    after = {
+        "soon": timedelta(minutes=1),
+        "tie": BACKGROUND_WAIT,
+        "long": BACKGROUND_WAIT + timedelta(minutes=1),
+    }
+    people = {
+        name: queue_directly(api.post("/sessions", json={}).json()["id"], (nine + wait).isoformat())
+        for name, wait in after.items()
+    }
+    background = queue_directly(api.post("/sessions", json={}).json()["id"], nine.isoformat(), RunPriority.BACKGROUND)
+
+    # The background run counts as queued `BACKGROUND_WAIT` later: people who came sooner go first, a person on
+    # that same moment too, and one who came after it waits behind it, so it can't be held back for ever.
+    assert take_all(api) == [people["soon"], people["tie"], background, people["long"]]
+
+
+def test_a_take_for_people_only_leaves_background_runs_queued(api: TestClient) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    queue_directly(session_id, "2026-01-01T09:00:00Z", RunPriority.BACKGROUND)
+    person = queue_directly(api.post("/sessions", json={}).json()["id"], "2026-01-01T10:00:00Z")
+    # What a worker whose background share is full asks for: the person's run, though it came an hour later.
+    assert take_all(api, people_only=True) == [person]
+    assert run_statuses(session_id) == ["queued"]
 
 
 def test_two_workers_taking_at_once_share_the_queue_without_overlap(
@@ -182,18 +243,6 @@ def test_two_workers_taking_at_once_share_the_queue_without_overlap(
         make_client(tmp_path, provider, embedded_worker=False) as a,
         make_client(tmp_path, provider, embedded_worker=False) as b,
     ):
-
-        def take_all(client: TestClient) -> list[str]:
-            """Take until the queue is empty, from this process's event loop."""
-
-            async def go() -> list[str]:
-                taken = []
-                while (run := await runs_of(client).take()) is not None:
-                    taken.append(run.run_id)
-                return taken
-
-            return portal(client).call(go)
-
         # TS: two threads, so the two processes' takes run at the same time against Postgres.
         first, second = in_background(lambda: take_all(a)), in_background(lambda: take_all(b))
         first["thread"].join(10)
@@ -211,8 +260,8 @@ def test_a_worker_that_dies_mid_run_leaves_it_interrupted_never_run_again(
     with worker(tmp_path, provider) as a:
         assert provider.waiting.wait(5)
         owner = runs_of(a).owner
-        # A stops checking in, as a crashed or frozen worker would; its run stays parked at the gate.
-        portal(a).call(lambda: runs_of(a).background[0].cancel())
+        # A goes silent, as a crashed or frozen worker would; its run stays parked at the gate.
+        silence(a)
 
         # Another worker, checking often, notices the silence: the run ends, and nobody runs it again.
         with worker(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3):
@@ -244,7 +293,7 @@ def test_stopping_a_queued_run_ends_it_and_keeps_the_prompt(
         asyncio.run(asyncio.sleep(0.3))
         assert run_statuses(session_id) == ["aborted"] and provider.contexts == []
     detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user"] and detail["can_continue"] is True
+    assert [m["role"] for m in transcript(api, session_id)] == ["user"] and detail["can_continue"] is True
 
 
 def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
@@ -265,8 +314,61 @@ def test_a_message_sent_to_a_queued_run_is_read_in_its_first_turn(
     # Its `message_end` reached the open stream too, so the web app takes it off its queued list.
     users = [e["message"]["content"] for e in sse_events(post["result"].text) if e["type"] == "message_end"]
     assert users[:2] == ["hi", "in French"]
-    detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "user", "assistant"]
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "user", "assistant"]
+
+
+def test_a_message_for_a_queued_run_that_fails_to_stream_is_not_saved(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+
+    async def append(*args: Any, **kwargs: Any) -> str:
+        """Redis fails on the message's first entry."""
+        raise RuntimeError("Redis went away")
+
+    # TS: like a scoped mock: only what is patched inside the `with` is put back when it ends.
+    with monkeypatch.context() as patched:
+        patched.setattr(RunLog, "append", append)
+        with pytest.raises(RuntimeError, match="Redis went away"):
+            api.post(f"/sessions/{session_id}/steer", json={"content": "in French"})
+
+    # Saved only with its entries, in one transaction: the user sends it again, and it shows once.
+    assert [m["content"] for m in transcript(api, session_id)] == ["hi"]
+    assert api.post(f"/sessions/{session_id}/abort").status_code == 204
+    post["thread"].join(5)
+
+
+def test_a_message_for_a_run_taken_as_it_was_sent_goes_to_the_worker_that_took_it(
+    quick_api: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Quick beats, so the prompt's stream soon finds the run ended at the end of the test.
+    api = quick_api
+    session_id = api.post("/sessions", json={}).json()["id"]
+    post = prompt(api, session_id)
+    wait_for(lambda: run_statuses(session_id) == ["queued"])
+    runs = runs_of(api)
+    real_add_to_queued = runs.add_to_queued
+
+    async def add_to_queued(run_id: str, session: SessionRow, store: SessionStore, content: str) -> bool:
+        """Another server's worker takes the run after the API saw it queued, before it locks the row."""
+        taken = {"status": "running", "owner": "elsewhere", "started_at": func.now(), "heartbeat_at": func.now()}
+        await store.db.exec(update(RunRow).where(col(RunRow.id) == run_id).values(**taken))
+        await store.db.commit()
+        return await real_add_to_queued(run_id, session, store, content)
+
+    monkeypatch.setattr(runs, "add_to_queued", add_to_queued)
+    assert api.post(f"/sessions/{session_id}/steer", json={"content": "in French"}).status_code == 202
+
+    # The running path took it: the request waits in that worker's control Stream, nothing was saved here.
+    control = redis.Redis.from_url(os.environ["AGENTSPACE_REDIS_URL"], decode_responses=True)
+    entries = cast(list[tuple[str, dict[str, str]]], control.xrange(runs.log.control_key("elsewhere")))
+    [(_, request)] = entries
+    assert (request["kind"], request["content"]) == ("steer", "in French")
+    assert [m["content"] for m in transcript(api, session_id)] == ["hi"]
+    pg.db_rows("UPDATE runs SET status = 'done', ended_at = now() WHERE session_id = $1", session_id)
+    post["thread"].join(10)
 
 
 def test_a_full_worker_leaves_the_next_run_queued_and_a_closing_one_drains(
@@ -322,33 +424,49 @@ def test_a_run_whose_key_went_missing_after_queueing_ends_with_a_message_saying_
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "error"
     reply = events[-2]["message"]
     assert reply["role"] == "assistant" and "Add your OpenRouter API key" in reply["error_message"]
-    detail = api.get(f"/sessions/{session_id}").json()
-    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert [m["role"] for m in transcript(api, session_id)] == ["user", "assistant"]
     assert run_statuses(session_id) == ["error"]
 
 
 def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> None:
     runs: RunManager = runs_of(api)
-    assert portal(api).call(runs.queue_stats) == QueueStats(queued=0, oldest_seconds=0)
+    assert portal(api).call(runs.queue_stats) == QueueStats(queued=0, oldest_seconds=0, oldest_background_seconds=0)
     for _ in range(2):
         session_id = api.post("/sessions", json={}).json()["id"]
         prompt(api, session_id)
         wait_for(lambda session_id=session_id: run_statuses(session_id) == ["queued"])
     pg.db_rows("UPDATE runs SET queued_at = now() - interval '90 seconds' WHERE session_id = $1", session_id)
+    # A schedule's run that has waited far longer: background work, so it isn't what people feel (ADR-084).
+    background = api.post("/sessions", json={}).json()["id"]
+    queue_directly(background, "2026-01-01T09:00:00Z", RunPriority.BACKGROUND)
 
     stats = portal(api).call(runs.queue_stats)
-    assert stats.queued == 2 and 89 < stats.oldest_seconds < 120
+    assert stats.queued == 3 and 89 < stats.oldest_seconds < 120 and stats.oldest_background_seconds > 3600
     record = metric_record(stats, in_flight=3, slots=8, namespace="agentspace-staging")
     assert {k: record[k] for k in ("QueuedRuns", "RunsInFlight", "WorkerSlots")} == {
-        "QueuedRuns": 2,
+        "QueuedRuns": 3,
         "RunsInFlight": 3,
         "WorkerSlots": 8,
     }
+    assert 89 < cast(float, record["OldestQueuedSeconds"]) < 120
+    assert cast(float, record["OldestBackgroundSeconds"]) > 3600
     # The `_aws` block is what makes CloudWatch read the other fields as metrics.
     declared = cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Metrics"]
     # Each environment reports to its own namespace, so staging's queue never scales production (ADR-040).
     assert cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Namespace"] == "agentspace-staging"
-    assert {m["Name"] for m in declared} == {"QueuedRuns", "OldestQueuedSeconds", "RunsInFlight", "WorkerSlots"}
+    assert {m["Name"] for m in declared} == {
+        "QueuedRuns",
+        "OldestQueuedSeconds",
+        "OldestBackgroundSeconds",
+        "RunsInFlight",
+        "WorkerSlots",
+    }
+
+
+def test_background_runs_get_their_share_of_a_workers_slots_and_always_at_least_one() -> None:
+    # Half of each worker's slots by default; one even on the smallest worker, or its scheduled runs would never start.
+    assert [background_slots(slots, 0.5) for slots in (1, 2, 3, 4, 8)] == [1, 1, 1, 2, 4]
+    assert background_slots(8, 1) == 8
 
 
 class RecordingAgent:

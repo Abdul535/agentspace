@@ -29,7 +29,7 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.tool import ToolError
-from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, SandboxesDep, SecretBoxDep, SettingsDep, UserDep, spends
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
 from agentspace.mcp.client import McpClient, McpError, StdioClient
@@ -38,6 +38,7 @@ from agentspace.mcp.egress import BlockedAddressError
 from agentspace.mcp.http import HttpClient, SignInRequiredError
 from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioServer
 from agentspace.mcp.sign_in import PENDING_TTL, McpSignIn, SignInError
+from agentspace.session.db import release
 from agentspace.session.models import McpServerRow, SignInStatus, UserRow, utcnow
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
@@ -527,8 +528,15 @@ async def test_remote(config: HttpServer, mcp: McpManager) -> McpServerTest:
 
 
 @router.post("/{server_id}/test", dependencies=AdminOnly)
+@spends("sandbox")
 async def test_server(
-    row: ServerRowDep, settings: SettingsDep, box: SecretBoxDep, user: UserDep, sandboxes: SandboxesDep, mcp: McpDep
+    row: ServerRowDep,
+    settings: SettingsDep,
+    box: SecretBoxDep,
+    user: UserDep,
+    sandboxes: SandboxesDep,
+    mcp: McpDep,
+    db: DBDep,
 ) -> McpServerTest:
     """Connect to the server once, list its tools and stop. A failure is a result with `ok: false`, not an HTTP error.
 
@@ -537,6 +545,9 @@ async def test_server(
     """
     if not settings.mcp_on:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "MCP is off. Set AGENTSPACE_ENABLE_MCP=true to start servers.")
+    # The test waits on the server or a sandbox, and reads its sign-in on a connection of its own: none is held
+    # meanwhile (ADR-074).
+    await release(db)
     config = server_config(row, box)
     if isinstance(config, HttpServer):
         return await test_remote(config, mcp)
@@ -585,6 +596,7 @@ BROWSER_COOKIE = "mcp_oauth_browser"
 
 
 @router.post("/{server_id}/sign-in")
+@spends("sandbox")
 async def start_sign_in(
     row: ServerRowDep,
     request: Request,
@@ -592,6 +604,7 @@ async def start_sign_in(
     settings: SettingsDep,
     box: SecretBoxDep,
     sign_in: SignInDep,
+    db: DBDep,
 ) -> SignInStart:
     """Start an OAuth sign-in to a remote server: the provider's page to send the browser to (ADR-047 §1).
 
@@ -603,6 +616,8 @@ async def start_sign_in(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Only a remote (URL) server can be signed in to.")
     web_url = web_url_for(request, settings)
     browser = request.cookies.get(BROWSER_COOKIE) or secrets.token_urlsafe(32)
+    # The sign-in asks the server's provider over the network, and keeps its state on connections of its own.
+    await release(db)
     try:
         authorization_url = await sign_in.start(row.user_id, row.id, url, web_url, browser)
     except SignInError as exc:
@@ -620,8 +635,11 @@ async def start_sign_in(
 
 
 @router.delete("/{server_id}/sign-in", status_code=status.HTTP_204_NO_CONTENT)
-async def disconnect(row: ServerRowDep, sign_in: SignInDep, mcp: McpDep) -> None:
+@spends("sandbox")
+async def disconnect(row: ServerRowDep, sign_in: SignInDep, mcp: McpDep, db: DBDep) -> None:
     """Sign out of a remote server: its tokens are revoked (best effort) and forgotten; it needs a sign-in again."""
+    # Revoking calls the provider, and the sign-out keeps its state on a connection of its own.
+    await release(db)
     await sign_in.disconnect(row.user_id, row.id)
     await mcp.close_server(row.id)
 

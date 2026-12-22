@@ -7,9 +7,12 @@ a read that waits for output that never comes ends with an `idle` ending instead
 
 import asyncio
 import json
+import os
+import re
 import time
-from collections.abc import AsyncIterator, Callable, Generator, Iterator, MutableMapping
-from contextlib import contextmanager
+import uuid
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Generator, Iterator, MutableMapping
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +20,9 @@ import anyio
 import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
+from host_box import HostBox, HostTerminal
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from starlette.testclient import WebSocketTestSession
 from starlette.websockets import WebSocketDisconnect
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
@@ -28,9 +33,15 @@ from agentspace.ai.providers.fake import FakeProvider
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.terminal.hub import Ended, Output, OutputRing, TerminalHub
-from agentspace.terminal.store import TerminalStore, Ticket
-from agentspace.workspace.sandbox import TerminalSize
+from agentspace.services import blocking_client, command_client
+from agentspace.stream_hub import StreamHub
+from agentspace.terminal import hub as hub_module
+from agentspace.terminal import relay
+from agentspace.terminal.attachment import Attachment, Ended, Output, Ready
+from agentspace.terminal.computer import Computer, FindComputer, NoComputer, OpenShell
+from agentspace.terminal.hub import OutputRing, TerminalHub
+from agentspace.terminal.store import LOG_BYTES, Lifetimes, Piece, TerminalStore, Ticket, Write, Written
+from agentspace.workspace.sandbox import OnBytes, TerminalSize
 from agentspace.workspace.sandboxes import sandbox_name
 
 PROTOCOL = "agentspace.terminal.v1"
@@ -408,6 +419,7 @@ class FakeShell:
         self.sent: list[bytes] = []
         self.pings = 0
         self.killed = False
+        self.detached = False
         self.result: asyncio.Future[int | None] = asyncio.get_running_loop().create_future()
 
     async def send(self, data: bytes) -> None:
@@ -427,11 +439,48 @@ class FakeShell:
         if not self.result.done():
             self.result.set_result(None)
 
+    async def detach(self) -> None:
+        """Leave it running for another connection, which for this fake means it is over."""
+        self.detached = True
+        if not self.result.done():
+            self.result.set_result(None)
 
-def a_ticket(terminal_id: str = "term_aaaaaaaaaaaa", user_id: str = "u1") -> Ticket:
-    return Ticket(
-        user_id=user_id, session_id="s1", workspace_id="s1", terminal_id=terminal_id, mode="new", cols=80, rows=24
+
+def a_ticket(terminal_id: str = "term_aaaaaaaaaaaa", user_id: str = "u1", **changes: Any) -> Ticket:
+    """A ticket for a new terminal of user `u1`; `changes` change it (`mode="resume"` to come back to it)."""
+    ticket = Ticket(
+        user_id=user_id,
+        session_id="s1",
+        workspace_id="s1",
+        terminal_id=terminal_id,
+        mode="new",
+        cols=80,
+        rows=24,
     )
+    # TS: like `{ ...ticket, ...changes }`, still a Ticket.
+    return ticket.model_copy(update=changes)
+
+
+def on_this_machine(open_shell: OpenShell) -> FindComputer:
+    """Every user's computer: shells opened with `open_shell`, which no other server can reach."""
+
+    async def find(user_id: str, workspace_id: str) -> Computer:
+        """The same computer for everyone."""
+        return Computer(open_shell)
+
+    return find
+
+
+def fake_shell(shell: FakeShell, fed: list[OnBytes] | None = None) -> FindComputer:
+    """Computers whose one shell is `shell`; what it prints is fed through the callbacks put in `fed`."""
+
+    async def open_shell(name: str, size: TerminalSize, on_output: OnBytes) -> FakeShell:
+        """`shell`, its output callback kept for the test."""
+        if fed is not None:
+            fed.append(on_output)
+        return shell
+
+    return on_this_machine(open_shell)
 
 
 @pytest.fixture
@@ -440,6 +489,36 @@ async def store(redis_prefix: str) -> AsyncIterator[TerminalStore]:
     redis = Redis.from_url(Settings(_env_file=None).redis_url, decode_responses=True)
     yield TerminalStore(redis, redis_prefix, max_per_user=1)
     await redis.aclose()
+
+
+# TS: a generator as a context manager: the code before `yield` is the setup, after it the cleanup (`await using`).
+@asynccontextmanager
+async def server(
+    store: TerminalStore, find: FindComputer, *, idle_seconds: float = 60, reconnect_seconds: float = 60, **options: Any
+) -> AsyncGenerator[TerminalHub]:
+    """One API server's terminals: a hub with a stream hub of its own on the test Redis, like `main.py` makes."""
+    url = Settings(_env_file=None).redis_url
+    commands, reader = command_client(url, max_connections=3), blocking_client(url)
+    wake = f"{os.environ['AGENTSPACE_REDIS_PREFIX']}wake:{uuid.uuid4().hex}"
+    try:
+        async with (
+            StreamHub(reader, commands, wake_key=wake) as streams,
+            TerminalHub(
+                store, streams, find=find, idle_seconds=idle_seconds, reconnect_seconds=reconnect_seconds, **options
+            ) as hub,
+        ):
+            yield hub
+    finally:
+        await reader.aclose()
+        await commands.aclose()
+
+
+async def opened(hub: TerminalHub, ticket: Ticket) -> Attachment:
+    """A new terminal's attachment, past its `ready`."""
+    attachment = await hub.open(ticket)
+    assert not isinstance(attachment, NoComputer)
+    assert await attachment.next() == Ready(resumed=False)
+    return attachment
 
 
 @pytest.mark.anyio
@@ -452,12 +531,8 @@ async def test_two_servers_racing_for_the_last_slot_get_one_between_them(store: 
 @pytest.mark.anyio
 async def test_a_lost_sandbox_connection_ends_the_terminal_as_lost(store: TerminalStore) -> None:
     shell = FakeShell()
-
-    async def opener(size: TerminalSize, on_output: object) -> FakeShell:
-        return shell
-
-    async with TerminalHub(store, idle_seconds=60, reconnect_seconds=60) as hub:
-        attachment = await hub.open(a_ticket(), opener)
+    async with server(store, fake_shell(shell)) as hub:
+        attachment = await opened(hub, a_ticket())
         shell.result.set_result(None)  # the socket to the sandbox closed with no exit code
         assert await attachment.next() == Ended("lost")
         assert await store.count("u1") == 0
@@ -467,12 +542,8 @@ async def test_a_lost_sandbox_connection_ends_the_terminal_as_lost(store: Termin
 async def test_typing_pings_the_sandbox_at_most_once_a_minute(store: TerminalStore) -> None:
     shell = FakeShell()
     now = [0.0]
-
-    async def opener(size: TerminalSize, on_output: object) -> FakeShell:
-        return shell
-
-    async with TerminalHub(store, idle_seconds=600, reconnect_seconds=60, clock=lambda: now[0]) as hub:
-        attachment = await hub.open(a_ticket(), opener)
+    async with server(store, fake_shell(shell), idle_seconds=600, clock=lambda: now[0]) as hub:
+        attachment = await opened(hub, a_ticket())
         for t in (10.0, 30.0, 61.0, 62.0, 125.0):
             now[0] = t
             await attachment.send(b"x")
@@ -482,13 +553,14 @@ async def test_typing_pings_the_sandbox_at_most_once_a_minute(store: TerminalSto
 
 @pytest.mark.anyio
 async def test_a_failed_shell_start_gives_the_slot_back(store: TerminalStore) -> None:
-    async def broken(size: TerminalSize, on_output: object) -> FakeShell:
+    async def broken(name: str, size: TerminalSize, on_output: OnBytes) -> FakeShell:
         raise RuntimeError("the sandbox refused the terminal")
 
-    async with TerminalHub(store, idle_seconds=60, reconnect_seconds=60) as hub:
+    async with server(store, on_this_machine(broken)) as hub:
         with pytest.raises(RuntimeError):
-            await hub.open(a_ticket(), broken)
+            await hub.open(a_ticket())
         assert await store.count("u1") == 0 and hub.count() == 0
+        assert await store.load("term_aaaaaaaaaaaa") is None  # no other server finds a terminal that never was
 
 
 def test_output_older_than_the_buffer_is_dropped_and_reported() -> None:
@@ -504,16 +576,356 @@ def test_output_older_than_the_buffer_is_dropped_and_reported() -> None:
 @pytest.mark.anyio
 async def test_a_watcher_reads_output_in_order_then_the_ending(store: TerminalStore) -> None:
     shell = FakeShell()
-    fed: list = []
-
-    async def opener(size: TerminalSize, on_output: object) -> FakeShell:
-        fed.append(on_output)
-        return shell
-
-    async with TerminalHub(store, idle_seconds=60, reconnect_seconds=60) as hub:
-        attachment = await hub.open(a_ticket(), opener)
+    fed: list[OnBytes] = []
+    async with server(store, fake_shell(shell, fed)) as hub:
+        attachment = await opened(hub, a_ticket())
         fed[0](b"hello ")
         fed[0](b"world")
         shell.result.set_result(0)
         assert await attachment.next() == Output(b"hello world", skipped=False)
         assert await attachment.next() == Ended("exited", 0)
+
+
+# Several servers: any of them serves any terminal, whichever one runs its shell (ADR-080).
+
+
+@contextmanager
+def two_servers(tmp_path: Path, fake: FakeProvider, **settings: object) -> Generator[tuple[TestClient, TestClient]]:
+    """Two API servers on the same database and Redis, like two tasks behind the load balancer."""
+    options: dict[str, object] = {"enable_bash": True, "terminal_idle_seconds": IDLE_SECONDS, **settings}
+    with app_client(tmp_path, fake, **options) as one, app_client(tmp_path, fake, **options) as two:
+        yield one, two
+
+
+def shell_pid(screen: Screen) -> str:
+    """Ask the shell for its process id, which says which shell this is."""
+    screen.type("echo PID=$$\n")
+    screen.read_until(lambda s: re.search(rb"PID=(\d+)", s.output) is not None)
+    found = re.search(rb"PID=(\d+)", screen.output)
+    assert found, (screen.output, screen.messages, screen.close_code)
+    return found.group(1).decode()
+
+
+def resume_on(server: TestClient, session_id: str, terminal_id: str, cursor: int = 0) -> dict:
+    """A ticket to reattach, as a reloaded page asks for one (it starts from byte 0)."""
+    return ticket_for(server, session_id, resume={"terminal_id": terminal_id, "cursor": cursor})
+
+
+def until_ready(screen: Screen) -> dict:
+    """Read until the server says the socket is attached; its `ready` message."""
+    screen.read_until(lambda s: any(m["type"] == "ready" for m in s.messages))
+    ready = [m for m in screen.messages if m["type"] == "ready"]
+    assert ready, (screen.output, screen.messages, screen.close_code)
+    return ready[0]
+
+
+def test_reloading_gets_back_the_same_shell_whichever_server_the_page_lands_on(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    with two_servers(tmp_path, fake) as (one, two):
+        session_id = new_chat(one)
+        with open_shell(one, session_id) as (screen, terminal_id):
+            pid = shell_pid(screen)
+
+        for reload in range(20):
+            server = (two, one)[reload % 2]
+            with connect(server, resume_on(server, session_id, terminal_id)["ticket"]) as ws:
+                page = Screen(ws)
+                assert until_ready(page) == {"type": "ready", "terminal_id": terminal_id, "resumed": True}
+                page.type(f"echo again-{reload}-$$\n")
+                page.wait_for(f"again-{reload}-{pid}")
+                # A reloaded page starts empty: it gets the shell's earlier output back too.
+                assert f"PID={pid}".encode() in page.output
+
+
+def test_a_page_on_another_server_takes_the_terminal_and_the_page_it_replaced_is_told(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    with two_servers(tmp_path, fake) as (one, two):
+        session_id = new_chat(one)
+        with open_shell(one, session_id) as (first, terminal_id):
+            with connect(two, resume_on(two, session_id, terminal_id, len(first.output))["ticket"]) as ws:
+                second = Screen(ws)
+                until_ready(second)
+                assert first.ending()["reason"] == "superseded" and first.close_code == 4409
+                # And back: a page on the server that runs the shell takes it from the page on the other one.
+                with connect(one, resume_on(one, session_id, terminal_id, len(second.output))["ticket"]) as ws:
+                    third = Screen(ws)
+                    until_ready(third)
+                    assert second.ending()["reason"] == "superseded" and second.close_code == 4409
+                    third.type("echo still-$((2+3))\n")
+                    third.wait_for("still-5")
+
+
+def test_a_page_on_another_server_gets_what_it_missed_types_resizes_and_hears_the_exit(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    with two_servers(tmp_path, fake) as (one, two):
+        session_id = new_chat(one)
+        with open_shell(one, session_id) as (screen, terminal_id):
+            screen.type("echo first-$((40+2))\n")
+            screen.wait_for("first-42")
+            cursor = len(screen.output)
+            # Output that lands while nobody is connected.
+            screen.type("sleep 0.5; echo after-$((1+1))\n")
+        time.sleep(1.0)
+
+        resume = {"terminal_id": terminal_id, "cursor": cursor}
+        with connect(two, ticket_for(two, session_id, resume=resume, cols=100, rows=30)["ticket"]) as ws:
+            page = Screen(ws)
+            page.wait_for("after-2")
+            assert until_ready(page) == {"type": "ready", "terminal_id": terminal_id, "resumed": True}
+            assert b"first-42" not in page.output  # only what it hadn't seen
+            page.type("stty size\n")  # the size it came back with, through the other server
+            page.wait_for("30 100")
+            page.type("exit 3\n")
+            assert page.ending()["reason"] == "exited" and page.close_code == 4000
+            assert page.messages[-1]["code"] == 3
+
+
+def test_closing_the_panel_on_another_server_ends_the_shell_and_frees_the_slot(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    with two_servers(tmp_path, fake, max_terminals_per_user=1) as (one, two):
+        session_id = new_chat(one)
+        with open_shell(one, session_id) as (_, terminal_id):
+            pass
+        with connect(two, resume_on(two, session_id, terminal_id)["ticket"]) as ws:
+            page = Screen(ws)
+            until_ready(page)
+            page.ws.send_text(json.dumps({"type": "close"}))
+            assert page.ending()["reason"] == "closed" and page.close_code == 1000
+        assert open_terminals(one) == 0
+        assert ticket_for(two, session_id)["status"] == "ready"
+
+
+def test_a_server_that_stops_ends_the_shells_on_its_own_machine_and_another_server_says_so(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    options: dict[str, object] = {"enable_bash": True, "terminal_idle_seconds": IDLE_SECONDS}
+    with app_client(tmp_path, fake, max_terminals_per_user=1, **options) as two:
+        with app_client(tmp_path, fake, max_terminals_per_user=1, **options) as one:
+            session_id = new_chat(one)
+            with open_shell(one, session_id) as (screen, terminal_id):
+                screen.type("echo before-$((6*7))\n")
+                screen.wait_for("before-42")
+        # Server one stopped (a deploy): its shell, a process on its machine, ended with it.
+        with connect(two, resume_on(two, session_id, terminal_id)["ticket"]) as ws:
+            page = Screen(ws)
+            assert page.ending()["reason"] == "shutdown" and page.close_code == 1012
+            assert b"before-42" in page.output  # what it printed is still there to read
+        assert ticket_for(two, session_id)["status"] == "ready"  # and its slot was given back
+
+
+def test_a_sandbox_shell_outlives_its_server_and_the_next_server_takes_it_over(
+    tmp_path: Path, fake: FakeProvider
+) -> None:
+    vendor = FakeSandboxes(str(tmp_path / "box"))
+    options: dict[str, object] = {"workspace_backend": "daytona", "terminal_idle_seconds": IDLE_SECONDS}
+    one, two = app_client(tmp_path, fake, **options), app_client(tmp_path, fake, **options)
+    for each in (one, two):
+        use_fakes(each, sandboxes=vendor)
+    with two:
+        session_id = new_chat(two)
+        name = sandbox_name(Settings(_env_file=None).sandbox_prefix, session_id)
+        vendor._add(name, {}, running=True)
+        (tmp_path / "box" / "workspace").mkdir(parents=True)
+        try:
+            with one, open_shell(one, session_id) as (screen, terminal_id):
+                pid = shell_pid(screen)
+            # Server one stopped (a deploy) and left the shell running in the sandbox.
+            with connect(two, resume_on(two, session_id, terminal_id)["ticket"]) as ws:
+                page = Screen(ws)
+                assert until_ready(page)["resumed"] is True
+                page.wait_for("Reconnected to this shell")
+                page.type("echo again-$$\n")
+                page.wait_for(f"again-{pid}")
+                assert f"PID={pid}".encode() in page.output  # and what it printed before
+        finally:
+            vendor.boxes[name].kill_shells()
+
+
+# The same, a server at a time, for what is hard to provoke through sockets: a server that dies or stalls.
+
+TERMINAL = "term_aaaaaaaaaaaa"
+
+
+@pytest.fixture
+def sweeps_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hubs (with timers of an hour) renew their leases only when the test calls `sweep()`."""
+    # TS: like jest.replaceProperty: the constant is swapped for this test only.
+    monkeypatch.setattr(hub_module, "SWEEP_SECONDS", 3600.0)
+
+
+def in_sandbox(box: HostBox, folder: Path) -> FindComputer:
+    """Every user's computer: a sandbox (`box`), whose shells any server can connect to again by name."""
+
+    async def find(user_id: str, workspace_id: str) -> Computer:
+        """The sandbox, for everyone."""
+
+        async def open_shell(name: str, size: TerminalSize, on_output: OnBytes) -> HostTerminal:
+            """A new shell in the box, under `name`."""
+            return await box.terminal(cwd=str(folder), env={}, on_output=on_output, size=size, name=name)
+
+        async def attach_shell(name: str, on_output: OnBytes) -> HostTerminal:
+            """The box's running shell `name`, from now on."""
+            return await box.attach_terminal(name, on_output=on_output)
+
+        return Computer(open_shell, attach_shell)
+
+    return find
+
+
+async def lapse(store: TerminalStore, terminal_id: str) -> None:
+    """The terminal's lease lapses, as when its server dies or stalls past it (without waiting for it)."""
+    await store._redis.delete(store._keys(terminal_id)[1])
+
+
+async def read_until(attachment: Attachment, pattern: bytes) -> re.Match[bytes]:
+    """Read an attachment's output until `pattern` (a regex) matches it; fails on an ending, or after `READ_SECONDS`."""
+    seen = b""
+    async with asyncio.timeout(READ_SECONDS):
+        while (found := re.search(pattern, seen)) is None:
+            item = await attachment.next()
+            assert not isinstance(item, Ended), (item, seen)
+            if isinstance(item, Output):
+                seen += item.data
+    return found
+
+
+async def ending_of(attachment: Attachment) -> Ended:
+    """How an attachment ends, skipping the output before; fails after `READ_SECONDS`."""
+    async with asyncio.timeout(READ_SECONDS):
+        while not isinstance(item := await attachment.next(), Ended):
+            pass
+    return item
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("sweeps_only_when_asked")
+async def test_a_sandbox_shell_whose_server_stopped_renewing_is_taken_over_and_that_server_lets_go(
+    store: TerminalStore, tmp_path: Path
+) -> None:
+    box = HostBox()
+    timers = {"idle_seconds": 3600, "reconnect_seconds": 3600}
+    try:
+        async with (
+            server(store, in_sandbox(box, tmp_path), **timers) as one,
+            server(store, in_sandbox(box, tmp_path), **timers) as two,
+        ):
+            first = await opened(one, a_ticket())
+            await first.send(b"echo PID=$$\n")
+            pid = (await read_until(first, rb"PID=(\d+)")).group(1)
+            await lapse(store, TERMINAL)
+
+            second = await two.attach(a_ticket(mode="resume"))
+            assert second is not None
+            await read_until(second, b"Reconnected to this shell")
+            await second.send(b"echo again-$$\n")
+            await read_until(second, b"again-" + pid)
+            # The server that stalled learns it at its next renewal: its page moves, the shell runs on.
+            await one.sweep()
+            assert await ending_of(first) == Ended("moved")
+            await second.send(b"echo still-here\n")
+            await read_until(second, b"still-here")
+    finally:
+        box.kill_shells()
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("sweeps_only_when_asked")
+async def test_a_shell_on_the_machine_of_a_server_that_died_ends_as_orphaned_and_frees_the_slot(
+    store: TerminalStore,
+) -> None:
+    shell = FakeShell()
+    timers = {"idle_seconds": 3600, "reconnect_seconds": 3600}
+    async with (
+        server(store, fake_shell(shell), **timers) as one,
+        server(store, fake_shell(FakeShell()), **timers) as two,
+    ):
+        first = await opened(one, a_ticket())
+        await lapse(store, TERMINAL)
+
+        second = await two.attach(a_ticket(mode="resume"))
+        assert second is not None
+        assert await ending_of(second) == Ended("orphaned")
+        assert await store.count("u1") == 0
+        # Had it only stalled, it learns at its next renewal and kills the shell nobody can reach.
+        await one.sweep()
+        assert await ending_of(first) == Ended("orphaned")
+        assert shell.killed
+
+
+@pytest.mark.anyio
+async def test_a_page_whose_shells_server_holds_its_lease_but_never_answers_gives_up_as_lost(
+    store: TerminalStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(relay, "STALL_SECONDS", 0.05)
+    # A server that took the terminal and hung: its lease lives on, and nothing reads the terminal's queue.
+    hung = Lifetimes(lease_ms=60_000, live_ms=60_000, ended_ms=60_000)
+    assert await store.create(a_ticket(), shell="agentspace-hung", server="hung", lifetimes=hung)
+    async with server(store, fake_shell(FakeShell()), idle_seconds=0.3, reconnect_seconds=0.3) as two:
+        page = await two.attach(a_ticket(mode="resume"))
+        assert page is not None
+        assert await ending_of(page) == Ended("lost")
+
+
+@pytest.mark.anyio
+async def test_a_page_on_another_server_gets_the_newest_output_and_hears_the_rest_was_skipped(
+    store: TerminalStore,
+) -> None:
+    shell = FakeShell()
+    fed: list[OnBytes] = []
+    async with server(store, fake_shell(shell, fed)) as one, server(store, fake_shell(FakeShell())) as two:
+        await opened(one, a_ticket())
+        flood = bytes(range(256)) * 1200  # 300 KB, every byte value
+        fed[0](flood)
+        shell.result.set_result(0)
+
+        page = await two.attach(a_ticket(mode="resume"))
+        assert page is not None
+        got: list[Output] = []
+        async with asyncio.timeout(READ_SECONDS):
+            while not isinstance(item := await page.next(), Ended):
+                if isinstance(item, Output):
+                    got.append(item)
+        assert item == Ended("exited", 0)
+        replayed = b"".join(output.data for output in got)
+        assert got[0].skipped and not any(output.skipped for output in got[1:])
+        assert len(replayed) == LOG_BYTES and flood.endswith(replayed)
+
+
+class LosesAnAnswer(TerminalStore):
+    """A store whose first output write reaches Redis, but whose answer is lost on the way back."""
+
+    lost = False
+
+    async def write(self, terminal_id: str, fence: int, writes: list[Write], *, lifetimes: Lifetimes) -> list[Written]:
+        """Write; the first time output is among the writes, lose the answer."""
+        answers = await super().write(terminal_id, fence, writes, lifetimes=lifetimes)
+        if not self.lost and any(isinstance(write, Piece) for write in writes):
+            self.lost = True
+            raise RedisError("Connection reset by peer")
+        return answers
+
+
+@pytest.mark.anyio
+async def test_output_written_again_after_a_lost_answer_is_logged_once(store: TerminalStore) -> None:
+    flaky = LosesAnAnswer(store._redis, store._prefix, max_per_user=1)
+    shell = FakeShell()
+    fed: list[OnBytes] = []
+    async with server(flaky, fake_shell(shell, fed)) as one, server(store, fake_shell(FakeShell())) as two:
+        await opened(one, a_ticket())
+        fed[0](b"hello ")
+        await asyncio.sleep(0.3)  # its round was sent again after the lost answer
+        fed[0](b"world")
+        shell.result.set_result(0)
+
+        page = await two.attach(a_ticket(mode="resume"))
+        assert page is not None
+        replayed = b""
+        async with asyncio.timeout(READ_SECONDS):
+            while not isinstance(item := await page.next(), Ended):
+                if isinstance(item, Output):
+                    replayed += item.data
+        assert flaky.lost and replayed == b"hello world"

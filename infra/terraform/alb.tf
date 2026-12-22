@@ -58,7 +58,7 @@ resource "aws_lb_target_group" "api" {
   protocol    = "HTTP"
   target_type = "ip"
   vpc_id      = data.aws_vpc.default.id
-  # An old task keeps its open streams this long after a deploy deregisters it (ADR-030 §3).
+  # A task keeps its open streams this long after a deploy or a scale-in deregisters it (ADR-030 §3, ADR-082).
   deregistration_delay = 120
 
   health_check {
@@ -68,6 +68,7 @@ resource "aws_lb_target_group" "api" {
     unhealthy_threshold = 3
   }
 
+  # Off: any task can serve any request, terminal sockets included (ADR-080).
   stickiness {
     type    = "lb_cookie"
     enabled = false

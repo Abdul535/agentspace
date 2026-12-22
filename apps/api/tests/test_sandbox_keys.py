@@ -21,11 +21,10 @@ from agentspace.api.provider_keys import key_checker
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.workspace.daytona import DaytonaAccounts, DaytonaSandboxes, _vendor_call
-from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxKeyError, SandboxSpec
+from agentspace.workspace.daytona import DaytonaSandboxes, _vendor_call
+from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxKeyError
 
 KEY = "dtn_0123456789abcdef"
-SPEC = SandboxSpec(auto_stop_minutes=15, auto_archive_minutes=60, network="vendor_default")
 
 
 @pytest.fixture
@@ -132,14 +131,6 @@ def test_local_mode_seeds_the_env_key_once(tmp_path: Path, verdicts: Verdicts) -
         )
         with TestClient(create_app(settings)) as client:
             assert entry(client, {}, "daytona")["last4"] == "cdef"
-
-
-@pytest.mark.anyio
-async def test_one_client_per_key_shared_until_closed() -> None:
-    accounts = DaytonaAccounts(SPEC)
-    first, again, other = accounts.for_key("k1"), accounts.for_key("k1"), accounts.for_key("k2")
-    assert first._client is again._client and first._client is not other._client
-    await accounts.close()
 
 
 @pytest.mark.anyio

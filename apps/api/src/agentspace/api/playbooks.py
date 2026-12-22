@@ -20,7 +20,7 @@ from agentspace.agent.compaction import build_context
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, PlaybookStepMessage
 from agentspace.agent.prompt_templates import TEMPLATE_NAME_PATTERN
-from agentspace.api.deps import DBDep, RunnableSessionDep, RunsDep, SessionRowDep, StoreDep, UserDep, queue_run
+from agentspace.api.deps import DBDep, RunnableSessionDep, RunsDep, SessionRowDep, StoreDep, UserDep, queue_run, spends
 from agentspace.api.sessions import RUN_EVENTS, no_transform, stream
 from agentspace.playbooks.follow import Follower, first_step
 from agentspace.playbooks.models import PlaybookRow
@@ -291,7 +291,9 @@ async def queue_start(
 
 async def queue_resume(session: RunnableSessionDep, store: StoreDep, runs: RunsDep) -> QueuedRun:
     """Queue a playbook run from where the transcript stopped; 422 when there is nothing to resume."""
-    messages = await store.messages(session.id)
+    # What a playbook run would read (ADR-077): from the latest step on, and the first step with the plan.
+    history = await store.history(session.id, playbook=True)
+    messages = [*history.earlier, *history.messages]
     follower = Follower.resume(messages, max_turns=1)
     if follower is None:
         has_step = any(isinstance(m, PlaybookStepMessage) for m in messages)
@@ -302,7 +304,7 @@ async def queue_resume(session: RunnableSessionDep, store: StoreDep, runs: RunsD
         )
     if follower.finished:
         raise unprocessable("The playbook already finished. Start it again to run it once more.")
-    if can_continue(build_context(messages)):
+    if can_continue(build_context(history.messages)):
         # The stopped or failed step is asked again.
         return await queue_run(runs, session, store, "playbook", refuse=_still_resumable)
     # The step had answered when the run stopped: send the next one.
@@ -322,6 +324,7 @@ def _still_resumable(messages: list[AgentMessage]) -> str | None:
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def start_playbook(
     queued: Annotated[QueuedRun, Depends(queue_start)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
@@ -340,6 +343,7 @@ async def start_playbook(
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def resume_playbook(
     queued: Annotated[QueuedRun, Depends(queue_resume)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:

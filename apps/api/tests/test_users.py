@@ -46,6 +46,7 @@ def test_each_user_lists_only_their_own_sessions(client: TestClient) -> None:
         ("GET", "", None),
         ("PATCH", "", {"model": "other/model"}),
         ("POST", "/archive", None),
+        ("GET", "/messages", None),
         ("POST", "/messages", {"content": "hi"}),
         ("POST", "/continue", None),
         ("POST", "/compact", None),

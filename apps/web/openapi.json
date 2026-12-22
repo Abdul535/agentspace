@@ -32,35 +32,6 @@
       }
     },
     "/sessions": {
-      "get": {
-        "tags": [
-          "sessions"
-        ],
-        "summary": "List Sessions",
-        "description": "All sessions, most recently active first.",
-        "operationId": "list_sessions_sessions_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SessionPublic"
-                  },
-                  "type": "array",
-                  "title": "Response List Sessions Sessions Get"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      },
       "post": {
         "tags": [
           "sessions"
@@ -68,15 +39,20 @@
         "summary": "Create Session",
         "description": "Create a session; the provider must be registered.",
         "operationId": "create_session_sessions_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SessionCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "201": {
@@ -99,6 +75,109 @@
               }
             }
           }
+        }
+      },
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "List Sessions",
+        "description": "A page of the caller's chats, the most recently active first; archived and subagents' chats are left out.\n\n`cursor`: the last chat's `cursor` from the page before. A page shorter than `limit` is the last one. `search`\nkeeps the chats whose title holds it, in any case. Which chats run comes from `GET /sessions/status` (ADR-076).",
+        "operationId": "list_sessions_sessions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "default": "",
+              "title": "Search"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SessionListItem"
+                  },
+                  "title": "Response List Sessions Sessions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/status": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Session Status",
+        "description": "Which of the caller's chats run or wait for an answer, and the list's version: what the web app polls, every\nfew seconds while something runs and slowly otherwise, instead of the list (ADR-076).\n\nOne small indexed query and no user row read, whatever the number of chats.",
+        "operationId": "session_status_sessions_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatus"
+                }
+              }
+            }
+          }
         },
         "security": [
           {
@@ -113,7 +192,7 @@
           "sessions"
         ],
         "summary": "Get Session",
-        "description": "One session and its saved transcript; while it runs, `GET .../events` also has the reply in progress.",
+        "description": "One session, without its transcript (`GET .../messages` pages it); while it runs, `GET .../events` has the\nreply in progress. Its cost doesn't grow with the transcript's length (ADR-077).",
         "operationId": "get_session_sessions__session_id__get",
         "security": [
           {
@@ -211,14 +290,14 @@
         }
       }
     },
-    "/sessions/{session_id}/archive": {
-      "post": {
+    "/sessions/{session_id}/messages": {
+      "get": {
         "tags": [
           "sessions"
         ],
-        "summary": "Archive Session",
-        "description": "Hide the session from the list; its transcript is kept. 409 while a run is in progress.",
-        "operationId": "archive_session_sessions__session_id__archive_post",
+        "summary": "List Messages",
+        "description": "A page of the chat's saved transcript, newest message first (ADR-077).\n\n`before`: the `seq` of the oldest message of the page before; left out, the newest page. A page shorter than\n`limit` reaches the first message. The messages go out as they were saved, unparsed: a stored image is its id,\nwhose bytes `GET /images/{id}` serves.",
+        "operationId": "list_messages_sessions__session_id__messages_get",
         "security": [
           {
             "HTTPBearer": []
@@ -233,11 +312,51 @@
               "type": "string",
               "title": "Session Id"
             }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
           }
         ],
         "responses": {
-          "204": {
-            "description": "Successful Response"
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TranscriptEntry"
+                  },
+                  "title": "Response List Messages Sessions  Session Id  Messages Get"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -250,9 +369,7 @@
             }
           }
         }
-      }
-    },
-    "/sessions/{session_id}/messages": {
+      },
       "post": {
         "tags": [
           "sessions"
@@ -314,6 +431,47 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/archive": {
+      "post": {
+        "tags": [
+          "sessions"
+        ],
+        "summary": "Archive Session",
+        "description": "Hide the session from the list; its transcript is kept. 409 while a run is in progress.",
+        "operationId": "archive_session_sessions__session_id__archive_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -466,7 +624,7 @@
           "sessions"
         ],
         "summary": "Watch Session",
-        "description": "Attach to the session's run, on whichever server drives it: a `run_snapshot`, then live events until it ends.\n\nWith `Last-Event-ID` (ADR-028), the stream skips the snapshot and sends only the events\nafter that id, also when the run has ended since: then they finish with its `agent_end`,\nso a client cut off by a server that stopped still learns why. If they can't be replayed\n(another run, or too old), it falls back to a snapshot. With no run in progress, the\nstream is one snapshot of the saved transcript.",
+        "description": "Attach to the session's run, on whichever server drives it: a `run_snapshot`, then live events until it ends.\n\nWith `Last-Event-ID` (ADR-028), the stream skips the snapshot and sends only the events\nafter that id, also when the run has ended since: then they finish with its `agent_end`,\nso a client cut off by a server that stopped still learns why. If they can't be replayed\n(another run, or too old), it falls back to a snapshot. With no run in progress, the\nstream is one snapshot of the saved transcript.\n\n`after`: the `seq` of the newest message the client has; the snapshot then holds only the messages after it\n(ADR-077). Without it, or when the client is far behind, it holds the newest ones, from its `start`.",
         "operationId": "watch_session_sessions__session_id__events_get",
         "security": [
           {
@@ -481,6 +639,23 @@
             "schema": {
               "type": "string",
               "title": "Session Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
             }
           },
           {
@@ -780,7 +955,7 @@
           "sessions"
         ],
         "summary": "Export Session File",
-        "description": "The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress.",
+        "description": "The session's saved transcript as a file, sent as it is written; mid-run it says so and leaves out the reply in\nprogress.",
         "operationId": "export_session_file_sessions__session_id__export_get",
         "security": [
           {
@@ -809,7 +984,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The session as a file, sent as an attachment.",
+            "description": "The session as a file, sent as an attachment while it is written.",
             "content": {
               "text/markdown": {
                 "schema": {
@@ -822,6 +997,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
           },
           "422": {
             "description": "Validation Error",
@@ -842,7 +1020,7 @@
           "outputs"
         ],
         "summary": "Download Output",
-        "description": "The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.",
+        "description": "The output's bytes with its sniffed type, sandboxed and sent as a download a piece at a time, from the file\nstore or its row; 404 unless it's the caller's.",
         "operationId": "download_output_outputs__output_id__get",
         "security": [
           {
@@ -874,6 +1052,85 @@
           },
           "404": {
             "description": "No such output, or it is someone else's."
+          },
+          "502": {
+            "description": "The file store failed; try again."
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get Image",
+        "description": "The stored image's bytes; 404 unless it's the caller's.\n\nA stored image never changes, so the browser may keep it for a year without asking again. `private` keeps shared\ncaches out, and `Vary: Authorization` keeps one signed-in user's copy from being served to another.\n\nSent a piece at a time, from the file store or its row (ADR-086). Not a counted transfer: a chat page asks for\neach of its pictures, which are shrunk when saved (ADR-015), and they must show while big downloads wait.",
+        "operationId": "get_image_images__image_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image's bytes, typed as it was saved.",
+            "content": {
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such image, or it is someone else's."
+          },
+          "502": {
+            "description": "The file store failed; try again."
           },
           "422": {
             "description": "Validation Error",
@@ -1162,7 +1419,7 @@
           "files"
         ],
         "summary": "Read File",
-        "description": "A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.",
+        "description": "A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.\n\nSent a piece at a time as the workspace reads it, so a big file never sits whole in this server's memory; typed\nfrom its first bytes.",
         "operationId": "read_file_sessions__session_id__files_content_get",
         "security": [
           {
@@ -1230,6 +1487,9 @@
           },
           "502": {
             "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
           }
         }
       }
@@ -2686,7 +2946,7 @@
           "quicktest"
         ],
         "summary": "Follow Number Stream",
-        "description": "The Stream's numbers as SSE, from the start or after `Last-Event-ID`, live until the end marker.\n\nEach event's `id` is its Redis entry id: send the last one back as `Last-Event-ID` after a dropped\nconnection to get only the numbers after it.",
+        "description": "The Stream's numbers as SSE, from the start or after `Last-Event-ID`, live until the end marker.\n\nEach event's `id` is its Redis entry id: send the last one back as `Last-Event-ID` after a dropped\nconnection to get only the numbers after it. One that isn't an entry id starts from the beginning.",
         "operationId": "follow_number_stream_quicktest_streams__stream_id__events_get",
         "security": [
           {
@@ -5950,30 +6210,56 @@
           "mime_type": {
             "type": "string",
             "title": "Mime Type"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           }
         },
         "type": "object",
         "required": [
-          "data",
           "mime_type"
         ],
         "title": "ImageContent",
-        "description": "An image in a user message or tool result, inline as base64 (ADR-015)."
+        "description": "An image in a user message or tool result (ADR-015): its bytes inline until its message is saved, then the\nid of the stored copy (ADR-077)."
       },
       "ImageInput": {
         "properties": {
           "data": {
-            "type": "string",
-            "maxLength": 13981080,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 13981080
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Data"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           }
         },
         "type": "object",
-        "required": [
-          "data"
-        ],
         "title": "ImageInput",
-        "description": "An image attached to a prompt, as base64; its type is read from the bytes, not trusted from the client."
+        "description": "An image attached to a prompt: new bytes as base64, whose type is read from the bytes, not trusted from the\nclient; or a stored image of the caller's, sent again by its id (ADR-077)."
       },
       "Instructions": {
         "type": "string",
@@ -6799,6 +7085,17 @@
           },
           "message": {
             "$ref": "#/components/schemas/AgentMessage"
+          },
+          "seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seq"
           }
         },
         "type": "object",
@@ -7878,6 +8175,11 @@
             "type": "boolean",
             "title": "Running"
           },
+          "start": {
+            "type": "integer",
+            "title": "Start",
+            "default": 0
+          },
           "messages": {
             "items": {
               "$ref": "#/components/schemas/AgentMessage"
@@ -8045,6 +8347,18 @@
             ],
             "title": "Pause Reason"
           },
+          "next_due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due At"
+          },
           "next_fire_at": {
             "anyOf": [
               {
@@ -8084,6 +8398,7 @@
           "timezone",
           "status",
           "pause_reason",
+          "next_due_at",
           "next_fire_at",
           "created_at",
           "last_fire"
@@ -8348,12 +8663,20 @@
             "title": "Agent Deleted",
             "default": false
           },
-          "messages": {
+          "length": {
+            "type": "integer",
+            "title": "Length"
+          },
+          "anchors": {
             "items": {
-              "$ref": "#/components/schemas/AgentMessage"
+              "$ref": "#/components/schemas/TranscriptEntry"
             },
             "type": "array",
-            "title": "Messages"
+            "title": "Anchors",
+            "default": []
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SessionUsage"
           },
           "can_continue": {
             "type": "boolean",
@@ -8395,11 +8718,60 @@
           "thinking_level",
           "created_at",
           "updated_at",
-          "messages",
+          "length",
+          "usage",
           "can_continue"
         ],
         "title": "SessionDetail",
-        "description": "A session with its full transcript."
+        "description": "A session and what its page needs besides the transcript, which comes a page at a time (ADR-077)."
+      },
+      "SessionListItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "branched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched At"
+          },
+          "cursor": {
+            "type": "string",
+            "title": "Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "updated_at",
+          "cursor"
+        ],
+        "title": "SessionListItem",
+        "description": "A chat as the list shows it (ADR-076): enough to draw its row, none of its transcript, prompt or tools."
       },
       "SessionPublic": {
         "properties": {
@@ -8548,6 +8920,36 @@
         "title": "SessionPublic",
         "description": "A session as the API returns it."
       },
+      "SessionStatus": {
+        "properties": {
+          "running": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Running"
+          },
+          "awaiting_approval": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Awaiting Approval"
+          },
+          "list_version": {
+            "type": "string",
+            "title": "List Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "running",
+          "awaiting_approval",
+          "list_version"
+        ],
+        "title": "SessionStatus",
+        "description": "What changes while runs go on, for a list's viewer to poll instead of the list (ADR-076)."
+      },
       "SessionUpdate": {
         "properties": {
           "model": {
@@ -8612,6 +9014,65 @@
         "type": "object",
         "title": "SessionUpdate",
         "description": "Fields to change on a session: the model (ADR-005) and how hard it thinks (ADR-012); unset ones stay."
+      },
+      "SessionUsage": {
+        "properties": {
+          "through": {
+            "type": "integer",
+            "title": "Through"
+          },
+          "total": {
+            "type": "number",
+            "title": "Total"
+          },
+          "replies": {
+            "type": "integer",
+            "title": "Replies"
+          },
+          "retried": {
+            "type": "integer",
+            "title": "Retried"
+          },
+          "subagents": {
+            "type": "integer",
+            "title": "Subagents"
+          },
+          "estimated": {
+            "type": "boolean",
+            "title": "Estimated"
+          },
+          "cache_read": {
+            "type": "integer",
+            "title": "Cache Read"
+          },
+          "cache_write": {
+            "type": "integer",
+            "title": "Cache Write"
+          },
+          "cache_saved": {
+            "type": "number",
+            "title": "Cache Saved"
+          },
+          "inherited": {
+            "type": "integer",
+            "title": "Inherited"
+          }
+        },
+        "type": "object",
+        "required": [
+          "through",
+          "total",
+          "replies",
+          "retried",
+          "subagents",
+          "estimated",
+          "cache_read",
+          "cache_write",
+          "cache_saved",
+          "inherited"
+        ],
+        "title": "SessionUsage",
+        "description": "What the chat's replies cost so far (`SessionStore.usage`): the header's figure without loading every reply."
       },
       "SignInStart": {
         "properties": {
@@ -9794,6 +10255,24 @@
           "coding",
           "read_only"
         ]
+      },
+      "TranscriptEntry": {
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "message": {
+            "$ref": "#/components/schemas/AgentMessage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "seq",
+          "message"
+        ],
+        "title": "TranscriptEntry",
+        "description": "One message of a chat's transcript, with its position (`seq`, from 0) for paging (ADR-077)."
       },
       "TurnEndEvent": {
         "properties": {

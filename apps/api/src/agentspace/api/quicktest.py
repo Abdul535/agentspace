@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field, StringConstraints
 from redis.asyncio import Redis
 from sqlmodel import col, select
 
-from agentspace.api.deps import DBDep, SettingsDep, UserDep
-from agentspace.run_log import entries
+from agentspace.api.deps import DBDep, SettingsDep, UserDep, spends
+from agentspace.session.db import release
 from agentspace.session.models import TodoRow
+from agentspace.stream_hub import ENTRY_ID, FeedCut, StreamHub
 
 router = APIRouter(prefix="/quicktest", tags=["quicktest"])
 
@@ -110,8 +111,8 @@ async def delete_todo(row: TodoDep, db: DBDep) -> None:
 
 KEEP_SECONDS = 3600
 """How long a number Stream outlives its last write."""
-BLOCK_MS = 5_000
-"""How long one Redis read waits for the next number before it checks the Stream still exists."""
+QUIET_SECONDS = 5.0
+"""How long a reader waits for the next number before it checks the Stream still exists."""
 
 
 class StreamedNumber(BaseModel):
@@ -143,6 +144,14 @@ def get_redis(request: Request) -> Redis:
 RedisDep = Annotated[Redis, Depends(get_redis)]
 
 
+def get_hub(request: Request) -> StreamHub:
+    """The app's stream hub, which follows every Stream this server reads with one connection (ADR-075)."""
+    return request.app.state.services.hub
+
+
+HubDep = Annotated[StreamHub, Depends(get_hub)]
+
+
 def stream_key(prefix: str, user_id: str, stream_id: str) -> str:
     """The Redis key of a user's Stream; the user id is in it, so nobody can read another user's."""
     return f"{prefix}quicktest:{user_id}:{stream_id}"
@@ -168,6 +177,7 @@ async def write_numbers(redis: Redis, key: str, body: NumberStreamCreate) -> Non
 
 
 @router.post("/streams", status_code=status.HTTP_201_CREATED)
+@spends("runs")
 async def create_number_stream(
     body: NumberStreamCreate, request: Request, redis: RedisDep, settings: SettingsDep, user: UserDep
 ) -> NumberStreamCreated:
@@ -188,8 +198,10 @@ async def create_number_stream(
     return NumberStreamCreated(id=stream_id)
 
 
-async def existing_stream(stream_id: str, redis: RedisDep, settings: SettingsDep, user: UserDep) -> str:
+async def existing_stream(stream_id: str, redis: RedisDep, settings: SettingsDep, user: UserDep, db: DBDep) -> str:
     """The key of the caller's Stream, or a 404 when it doesn't exist (expired, unknown, or another user's)."""
+    # The stream that follows can last minutes and needs no database: the user check's connection goes back now.
+    await release(db)
     key = stream_key(settings.redis_prefix, user.id, stream_id)
     if not await redis.exists(key):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such stream: it may have expired. Start a new one.")
@@ -211,24 +223,29 @@ def no_transform(response: Response) -> None:
 async def follow_number_stream(
     key: Annotated[str, Depends(existing_stream)],
     redis: RedisDep,
+    hub: HubDep,
     last_event_id: Annotated[str | None, Header()] = None,
 ) -> AsyncIterable[ServerSentEvent]:
     """The Stream's numbers as SSE, from the start or after `Last-Event-ID`, live until the end marker.
 
     Each event's `id` is its Redis entry id: send the last one back as `Last-Event-ID` after a dropped
-    connection to get only the numbers after it.
+    connection to get only the numbers after it. One that isn't an entry id starts from the beginning.
     """
-    after = last_event_id or "0"
-    while True:
-        # Blocks until a number comes or BLOCK_MS passes; a client that leaves cancels it.
-        found = entries(await redis.xread({key: after}, count=100, block=BLOCK_MS))
-        if not found:
-            # Nothing new: stop if the Stream is gone (expired), otherwise ask again.
-            if not await redis.exists(key):
-                return
-            continue
-        for entry_id, fields in found:
-            after = entry_id
+    after = last_event_id if last_event_id and ENTRY_ID.fullmatch(last_event_id) else "0-0"
+    # A client that leaves cancels the wait, and the `with` stops following the Stream.
+    with hub.follow(key, after) as feed:
+        while True:
+            try:
+                # A wait cut short loses nothing: the feed hands the number out next time.
+                async with asyncio.timeout(QUIET_SECONDS):
+                    entry_id, fields = await anext(feed)  # TS: `(await feed.next()).value`
+            except TimeoutError:
+                # Nothing new for a while: stop if the Stream is gone (expired), otherwise wait again.
+                if not await redis.exists(key):
+                    return
+                continue
+            except FeedCut:
+                return  # this server is shutting down: the client follows again from its last id
             if "end" in fields:
                 return
             if "index" in fields:

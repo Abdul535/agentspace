@@ -1,8 +1,9 @@
 # API on AWS: setup and deploy runbook
 
 How the API runs on AWS (ADR-030, ADR-031, ADR-038, ADR-040): one Docker image, two ECS Fargate services in
-Singapore (`ap-southeast-1`). The **API** (one task, behind a load balancer) answers requests and queues runs. The
-**workers** (scaled on the run queue) take the runs and drive the agent. Postgres is Supabase, Redis is Upstash, and
+Singapore (`ap-southeast-1`). The **API** (2 tasks or more, scaled on CPU and open streams, behind a load balancer)
+answers requests, serves streams and queues runs. The **workers** (scaled on the run queue) take the runs and drive the
+agent. Postgres is Supabase, Redis is Upstash, and
 the web app is on Vercel.
 
 **Staging now runs on a VPS, not AWS** (ADR-060): see [`vps/README.md`](vps/README.md). What follows covers
@@ -20,16 +21,16 @@ There are two tools, each with its own job:
 
 | Path | Job | When |
 |---|---|---|
-| `terraform/` (run through `tf.sh`) | Builds the pieces that rarely change: network, load balancer, certificate, Cloudflare records, roles, secret boxes, cluster, services, worker scaling and alarm. | Once, then whenever you change a `.tf` file |
+| `terraform/` (run through `tf.sh`) | Builds the pieces that rarely change: network, load balancer, certificate, Cloudflare records, roles, secret boxes, cluster, services, API and worker scaling, alarms. | Once, then whenever you change a `.tf` file |
 | `scripts/set-secrets.sh` | Puts the secret values in their boxes, with hidden input. | Once, and when a secret changes |
 | `scripts/deploy.sh` | Ships the code: build (staging) or reuse staging's image (production) → migrate → roll workers → roll API → check `/health`. | Every release |
 
 Terraform owns the house, and `deploy.sh` swaps the furniture: Terraform never touches which image runs.
 
-Cost: about $55–65 a month at rest **per environment**, so $110–130 for both. Each covers the load balancer (~$18),
-the API task and one worker task (0.5 vCPU / 1 GiB ARM, ~$12 each), public IPv4 addresses (~$15) and the secrets
-(~$2); the state bucket and image repository cost cents. Each extra production worker under load adds ~$12 a month
-for the time it runs (`workers_max` caps it at 4; staging's at 1).
+Cost: about $70–80 a month at rest **per environment**, so $140–160 for both. Each covers the load balancer (~$18),
+two API tasks and one worker task (0.5 vCPU / 1 GiB ARM, ~$12 each), public IPv4 addresses (~$19) and the secrets
+(~$2); the state bucket and image repository cost cents. Each extra API or worker task under load adds ~$16 a month
+for the time it runs (`api_max` caps the API at 6 in production, 4 in staging; `workers_max` the workers at 4 and 1).
 
 ## Two environments
 
@@ -88,7 +89,8 @@ on staging.
    macOS or Homebrew).
 4. **The two connection URLs of the environment you're setting up** at hand. `set-secrets.sh` asks for them:
    - `AGENTSPACE_DATABASE_URL`: in Supabase, go to Connect → **Session pooler** (port 5432, not the direct
-     connection: Fargate has no IPv6), and change `postgresql://` to `postgresql+asyncpg://`.
+     connection: Fargate has no IPv6), and change `postgresql://` to `postgresql+asyncpg://`. The tasks reach the
+     transaction pooler on the same host's port 6543 by themselves (ADR-081).
    - `AGENTSPACE_REDIS_URL`: the Upstash `rediss://default:…@….upstash.io:6379` URL.
 
 ## Things only the owner can do
@@ -131,7 +133,7 @@ infra/terraform/bootstrap.sh        # the state bucket and image repository (onc
 infra/terraform/tf.sh plan          # read it: about 30 things to add, nothing to change or destroy
 infra/terraform/tf.sh apply         # type "yes"; the certificate takes a few minutes
 infra/scripts/set-secrets.sh        # asks for $ENV's database and Redis URLs, generates its secret key
-infra/scripts/deploy.sh             # the first deploy starts the first task
+infra/scripts/deploy.sh             # the first deploy starts the first tasks
 ```
 
 - **Always run Terraform through `infra/terraform/tf.sh`**, never bare `terraform`. It uses the environment's own
@@ -174,13 +176,14 @@ git switch main && git pull && ENV=prod infra/scripts/deploy.sh     # production
      Once the new workers run, the script lifts that on the old ones (`retiring: …`). They stop taking runs, their
      runs get 100 s, and any still going are marked interrupted, so their users see "press Continue".
    - If the new workers never start, ECS rolls back and the script stops before touching the API.
-6. **Roll the API**:
-   - ECS starts the new task. Once `/health` passes, the load balancer sends it new requests.
-   - The old task gets up to 120 s for its open streams, then 100 s for running replies, before it stops (ADR-030 §3).
-   - If the new task never gets healthy, ECS rolls back to the old one by itself, and the script says so.
+6. **Roll the API**, keeping the number of tasks the scaling policies set (the first deploy starts `api_min`, 2):
+   - ECS starts the new tasks. Once `/health` passes, the load balancer sends them new requests.
+   - The old tasks keep their open streams for up to 120 s, then stop within 5 s; the browser resumes any stream
+     still open on a new task (ADR-030 §3, ADR-082).
+   - If the new tasks never get healthy, ECS rolls back to the old ones by itself, and the script says so.
 7. **Staging only: mark the code as staged**, so production may deploy it. Then both check `/health`.
 
-A deploy takes about 5–8 minutes, most of it waiting for the old task to drain.
+A deploy takes about 5–8 minutes, most of it waiting for the old tasks to drain.
 
 ### Migrations must be safe for the old code
 
@@ -203,8 +206,13 @@ Edit the `.tf` files (or an environment's `env/<env>.tfvars`), then run `ENV=<en
   fires; that's harmless. Deploy right after the first apply.
 - **Alarm email, more or fewer workers, tracing, sandboxes:** set the variable in `env/<env>.tfvars` and commit it,
   so the setting is written down: `alert_email = "you@example.com"` (then click the link AWS emails you),
-  `workers_max = 8` (or `workers_min`, `worker_slots`).
+  `workers_max = 8` (or `workers_min`, `worker_slots`), `api_max = 4` (or `api_min`; ADR-082).
 - **Tracing:** `langfuse_enabled = true`, apply, then run `set-secrets.sh` and deploy.
+- **Database connections** (ADR-081, `database.tf`): more workers or API tasks, or a bigger `db_pool_size`, count
+  against what the project's poolers serve, and `plan` stops with the numbers when a deploy's tasks could need more.
+  Each task's pool goes through the transaction pooler (`db_transaction_pooler`); its heartbeat and the migrations
+  use the session pooler. If the project's Pool Size or Max Client Connections (Supabase → Database → Settings →
+  Connection pooling) aren't 15 and 200, set `db_session_clients` and `db_transaction_clients` to them.
 - **A sandbox per session** (ADR-035): `sandboxes_enabled = true`, apply, then deploy. There is no
   Daytona secret: each user saves their own key in the app and pays for their sandboxes (ADR-072). Files then live in each
   session's sandbox and survive deploys, and `bash` is on for every user.
@@ -224,15 +232,19 @@ With `export AWS_PROFILE=agentspace AWS_REGION=ap-southeast-1 E=prod` set (or `E
 | What | How |
 |---|---|
 | See live logs | `aws logs tail /ecs/agentspace-$E-api --follow`, workers: `aws logs tail /ecs/agentspace-$E-worker --follow` |
+| How many API tasks, how busy? | `aws ecs describe-services --cluster agentspace-$E --services agentspace-$E-api --query 'services[0].[desiredCount,runningCount]'`; their CPU in CloudWatch → ECS, their open streams in CloudWatch → Metrics → `agentspace-$E` → `OpenStreams` |
 | How many workers, how busy? | `aws ecs describe-services --cluster agentspace-$E --services agentspace-$E-worker --query 'services[0].[desiredCount,runningCount]'`; the queue: CloudWatch → Metrics → `agentspace-$E` |
-| Alarm `agentspace-$E-runs-waiting` | Runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
+| Alarm `agentspace-$E-runs-waiting` | People's runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
+| Alarm `agentspace-$E-background-runs-waiting` | Scheduled runs or background tasks' results waited over 30 minutes: they use only part of each worker's slots (ADR-084). A full house at `workers_max` means raising it, or `AGENTSPACE_WORKER_BACKGROUND_SHARE` |
 | Is it up? | `curl https://api.hackerlab.network/health` (staging: `https://api-staging.hackerlab.network/health`) |
 | Roll back the code | `aws ecs list-task-definitions --family-prefix agentspace-$E-api --sort DESC --max-items 3`, then `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --task-definition agentspace-$E-api:<previous number>` (same for `-worker`) |
-| Restart the task | `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --force-new-deployment` (workers: `--service agentspace-$E-worker`; protected busy ones wait until idle, up to an hour) |
+| Restart the tasks | `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --force-new-deployment` (workers: `--service agentspace-$E-worker`; protected busy ones wait until idle, up to an hour) |
 | Change a secret | `ENV=$E infra/scripts/set-secrets.sh AGENTSPACE_REDIS_URL` (asks for the new value), then restart the tasks |
 | "never ran on staging" | Production found no `staged-` image for this code. Deploy the same code to staging first (`dev`), or check that `main` has nothing `dev` lacks |
 | "isn't on origin/main" | You're deploying a commit that isn't merged into `main`. `git switch main && git pull` |
 | Bad `tf.sh apply` | The state bucket is versioned: an older state can be restored from the S3 console |
+| `max clients reached` in the logs | More connections than a Supabase pooler serves: check `db_session_clients` and `db_transaction_clients` against the project's pooler settings (ADR-081) |
+| `ESESSIONLEAK` in the logs | A query left a setting on the session, which the transaction pooler refuses: make it last only the transaction (`SET LOCAL`, `pg_advisory_xact_lock`), ADR-081 |
 
 A rollback only rolls back the code, not the database. That's one more reason a migration only adds: the old code
 still works on the new tables.
@@ -241,8 +253,11 @@ still works on the new tables.
 
 - **No NAT gateway.** The task gets a public IP to reach ECR, Supabase and Upstash. Its firewall only lets the load
   balancer in on port 8000.
-- **No API autoscaling.** One API task: it only answers requests and serves streams, which one task holds for now.
-  The workers scale (ADR-038).
+- **A scale-in cuts streams.** The API's streams on a task being removed (or replaced by a deploy) are cut, and the
+  browser resumes them on another task with a short "reconnecting"; each cut logs an `Exception in ASGI application`
+  on the stopping task (ADR-082).
+- **Without sandboxes, a session's files are on one task's disk:** whichever API or worker task served the call. Turn
+  on `sandboxes_enabled` (ADR-035) before relying on files.
 - **Deploys still cut long runs.** A worker's runs get 100 s on a deploy, then are marked interrupted. Durable runs
   (ADR-014 step 54) are the fix.
 - **No CI deploys.** Terraform and deploys run from a laptop; GitHub Actions deploys are a later step.

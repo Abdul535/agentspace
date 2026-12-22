@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
 from test_auth import SUPABASE_URL, FixedKeys, auth, make_token
 from test_sandboxes import FakeSandboxes, Statuses, workspace_on
+from transcript import transcript
 
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import FileContent, TextContent, ToolCall, ToolResultMessage
@@ -25,7 +26,7 @@ from agentspace.ai.providers.openai_compat import to_wire_messages
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.outputs.store import OutputLimitError, OutputStore, owned_output
+from agentspace.outputs.store import OutputLimitError, OutputStore, owned_bytes
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.models import SessionRow
 from agentspace.tools.show_file import ShowFileParams, ShowFileTool
@@ -64,7 +65,7 @@ def show(client: TestClient, fake: FakeProvider, tmp_path: Path, files: dict[str
         (folder / name).write_bytes(data)
     fake.replies = [tool_reply(ToolCall(id="c1", name="show_file", arguments={"path": path})), text_reply("There.")]
     client.post(f"/sessions/{session_id}/messages", json={"content": "Show me"})
-    messages = client.get(f"/sessions/{session_id}").json()["messages"]
+    messages = transcript(client, session_id)
     result = next(m for m in messages if m["role"] == "tool_result")
     return result | {"session_id": session_id}
 
@@ -148,7 +149,7 @@ def test_a_file_over_the_limit_is_refused_from_its_size(
     monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(1) or real_read(self))
     fake.replies = [tool_reply(ToolCall(id="c1", name="show_file", arguments={"path": "huge.bin"})), text_reply("")]
     client.post(f"/sessions/{session_id}/messages", json={"content": "Show me"})
-    result = next(m for m in client.get(f"/sessions/{session_id}").json()["messages"] if m["role"] == "tool_result")
+    result = next(m for m in transcript(client, session_id) if m["role"] == "tool_result")
 
     assert "huge.bin is 2048.0 MB; the limit is 25.0 MB" in error_text(result)
     assert reads == []
@@ -296,8 +297,8 @@ async def test_a_sleeping_sandbox_is_woken_to_read_the_file_and_never_to_serve_i
     # Serving reads the copy: the sandbox can sleep (or be gone) and the file still downloads.
     vendor.running["n"] = False
     async with db_factory() as db:
-        row = await owned_output(db, "local", block.id)
-    assert row is not None and row.data == png()
+        saved = await owned_bytes(db, "local", [block.id])
+    assert saved == {block.id: png()}
     assert vendor.starts == 1
 
 
@@ -340,7 +341,7 @@ def test_a_branch_still_downloads_the_outputs_of_the_messages_it_copied(
     result = show(client, fake, tmp_path, {"a.png": png()}, "a.png")
     branch = client.post(f"/sessions/{result['session_id']}/branches", json={"keep": 4}).json()
 
-    messages = client.get(f"/sessions/{branch['id']}").json()["messages"]
+    messages = transcript(client, branch["id"])
     copied = next(m for m in messages if m["role"] == "tool_result")
     assert client.get(f"/outputs/{file_block(copied)['id']}").content == png()
 

@@ -27,7 +27,7 @@ import { OutputCards } from "@/components/chat/output-card";
 import { SubagentCallView } from "@/components/chat/subagent-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { ApprovalDecision, ApprovalEnd, ApprovalRequest, ToolCall, ToolResultMessage } from "@/lib/api/client";
-import { filesOf, imageSrc, imagesOf, textOf } from "@/lib/api/content";
+import { filesOf, imagesOf, textOf } from "@/lib/api/content";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
 import { cn } from "@/lib/utils";
 
@@ -100,7 +100,7 @@ export function ToolCallView({
   const remembering = call.name === "memory" && typeof call.arguments.content === "string" ? call.arguments.content : null;
   const loaded = loadedCount(call.name, result);
   const output = result ? textOf(result.content) : "";
-  const images = result ? imagesOf(result.content).map(imageSrc) : [];
+  const images = result ? imagesOf(result.content) : [];
   // Files the model showed the user (ADR-056) stay outside the fold: they are the point of the call.
   const files = result ? filesOf(result.content) : [];
   const failed = result?.is_error ?? false;
@@ -167,7 +167,7 @@ export function ToolCallView({
         >
           {output || "(no output)"}
         </pre>
-        <ImageThumbnails srcs={images} className="border-t px-3 py-2" />
+        <ImageThumbnails images={images} className="border-t px-3 py-2" />
       </CollapsibleContent>
     </Collapsible>
   );

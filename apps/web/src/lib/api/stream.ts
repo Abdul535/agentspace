@@ -1,6 +1,7 @@
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
 import { type AgentEvent, errorMessage, type Mention, type RunSnapshot, statusMessage } from "./client";
+import { rateLimitOf } from "./rate-limit";
 import type { components } from "./schema";
 
 type MessageCreate = components["schemas"]["MessageCreate"];
@@ -106,15 +107,18 @@ export async function* streamUndo(sessionId: string, snapshotId: string, signal:
  * Attach to a session's run: a `run_snapshot` first, then live events until the run ends.
  *
  * With `lastEventId`, the server sends only the events after it instead of a snapshot,
- * or a snapshot if it can no longer replay them (ADR-028).
+ * or a snapshot if it can no longer replay them (ADR-028). `after` is the position of the newest message the chat
+ * has loaded: a snapshot then carries only the messages after it (ADR-077).
  */
 export async function* watchRun(
   sessionId: string,
   signal: AbortSignal,
   lastEventId?: string,
+  after?: number,
 ): AsyncGenerator<RunStreamItem> {
+  const query = after !== undefined && after >= 0 ? `?after=${after}` : "";
   yield* readEvents(
-    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events`, {
+    await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/events${query}`, {
       headers: {
         ...(await authHeaders()),
         accept: "text/event-stream",
@@ -130,10 +134,15 @@ async function* readEvents(response: Response): AsyncGenerator<RunStreamItem> {
   yield* readSse<RunStreamEvent>(response);
 }
 
-/** Yield each SSE event of a fetch response, its `data` parsed as JSON into `T`; throws `HttpError` on an error status. */
+/**
+ * Yield each SSE event of a fetch response, its `data` parsed as JSON into `T`; throws `HttpError` on an error status,
+ * or `RateLimitedError` over a rate limit (ADR-085), for the caller to show the wait next to what was refused.
+ */
 export async function* readSse<T>(response: Response): AsyncGenerator<{ id: string | null; event: T }> {
   if (!response.ok || !response.body) {
     if (response.status === 401) onSessionEnded();
+    const refusal = await rateLimitOf(response);
+    if (refusal) throw refusal;
     const body = await response.json().catch(() => null);
     throw new HttpError(body ? errorMessage(body) : statusMessage(response.status));
   }

@@ -9,9 +9,22 @@ copies a prefix of another's chain and records where it came from.
 import secrets
 import uuid
 from datetime import UTC, datetime
+from enum import IntEnum
 from typing import Any, Literal
 
-from sqlalchemy import Boolean, CheckConstraint, Column, ForeignKey, Index, String, UniqueConstraint, func, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Index,
+    LargeBinary,
+    SmallInteger,
+    String,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 from sqlmodel.sql.sqltypes import UTCDateTime
@@ -54,6 +67,16 @@ class SessionRow(SQLModel, table=True):
         CheckConstraint("approval_mode IN ('ask', 'full')", name="sessions_approval_mode_known"),
         # The memory reflector's scan for chats changed since a user's cursor (ADR-065 §3).
         Index("sessions_top_level_updated", "updated_at", postgresql_where=text("parent_session_id IS NULL")),
+        # The chat list, a page at a time by (activity, id), and its newest activity for the list's version (ADR-076).
+        Index(
+            "sessions_listed",
+            "user_id",
+            "updated_at",
+            "id",
+            postgresql_where=text("archived_at IS NULL AND parent_session_id IS NULL"),
+        ),
+        # The user's latest archive, which the list's version also follows (ADR-076).
+        Index("sessions_archived", "user_id", "archived_at", postgresql_where=text("archived_at IS NOT NULL")),
     )
 
     # TS: `lambda: ...` is an arrow function, here `() => crypto.randomUUID()` without dashes.
@@ -131,15 +154,61 @@ class MessageRow(SQLModel, table=True):
     """One message of a session's transcript, stored as JSON."""
 
     __tablename__ = "messages"
-    __table_args__ = (UniqueConstraint("session_id", "seq"),)
+    __table_args__ = (
+        UniqueConstraint("session_id", "seq"),
+        # The few messages a run or the chat page looks up without reading the transcript (ADR-077): the latest
+        # compaction summary, where the model's context starts; playbook steps; tool results by tool, such as the
+        # latest to-do list or the tools `tool_search` loaded.
+        Index("messages_summaries", "session_id", "seq", postgresql_where=text("role = 'compaction_summary'")),
+        Index("messages_playbook_steps", "session_id", "seq", postgresql_where=text("role = 'playbook_step'")),
+        Index(
+            "messages_tool_results",
+            "session_id",
+            text("(data ->> 'tool_name')"),
+            "seq",
+            postgresql_where=text("role = 'tool_result'"),
+        ),
+    )
 
     id: str = Field(default_factory=lambda: secrets.token_hex(8), primary_key=True)
-    session_id: str = Field(foreign_key="sessions.id", index=True, ondelete="CASCADE")
+    # No index of its own: the unique (session_id, seq) index serves lookups by chat, and the planner then always
+    # reads a page of a long chat from its end instead of sorting the whole chat (ADR-077).
+    session_id: str = Field(foreign_key="sessions.id", ondelete="CASCADE")
     parent_id: str | None = Field(default=None, foreign_key="messages.id")
     seq: int
     role: str
     data: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
     """The message itself (`agentspace.ai.messages.Message`), as JSON."""
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ImageRow(SQLModel, table=True):
+    """An image pasted into a prompt or returned by a tool (ADR-077), immutable once saved; its bytes are an object in
+    the file store, or in the row itself (ADR-086).
+
+    Its message keeps only its id (`ImageContent.id`), so reading a transcript never reads image bytes.
+    """
+
+    __tablename__ = "images"
+    __table_args__ = (
+        # The bytes are in exactly one place: the row, or the bucket object it names (ADR-086).
+        CheckConstraint("(data IS NULL) <> (object_key IS NULL)", name="images_bytes_in_one_place"),
+    )
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", ondelete="CASCADE")
+    """Who may read it; every read filters by it (ADR-025)."""
+    session_id: str = Field(foreign_key="sessions.id", index=True, ondelete="CASCADE")
+    """The chat it was saved in; a branch's copied messages still reach it by id and owner (ADR-054)."""
+    mime_type: str
+    """One of `image/png`, `image/jpeg`, `image/gif`, `image/webp` (ADR-015)."""
+    size: int
+    """Bytes."""
+    data: bytes | None = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
+    """The bytes, when they are kept here: no file store is set (local mode), it failed at save, or the row is older
+    than the store (ADR-086). Read through `agentspace.session.images`, never directly."""
+    object_key: str | None = None
+    """The bytes' object in the file store (`<user>/<session>/images/<id>`); None when `data` holds them."""
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -289,6 +358,17 @@ type RunStatus = Literal["queued", "running", "done", "aborted", "error", "inter
 # an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054).
 type RunKind = Literal["continue", "compact", "undo", "branch", "playbook"]
 
+
+# TS: like `enum RunPriority { Person = 0, Background = 1 }`; each member is also a plain int.
+class RunPriority(IntEnum):
+    """Who waits for a run to start, which decides when a worker takes it (ADR-084); the lower goes first."""
+
+    PERSON = 0
+    """Someone is watching for it: a prompt they typed, a continue, compact, undo, branch or playbook."""
+    BACKGROUND = 1
+    """Nobody is watching it start: a schedule's prompt, a background task's result coming back."""
+
+
 # A run that holds its session's slot: waiting for a worker or driven by one.
 ACTIVE_STATUSES = "status IN ('queued', 'running')"
 
@@ -302,8 +382,8 @@ class RunRow(SQLModel, table=True):
         Index("runs_one_active", "session_id", unique=True, postgresql_where=text(ACTIVE_STATUSES)),
         # The user's active runs, counted against their cap (ADR-026).
         Index("runs_active_by_user", "user_id", postgresql_where=text(ACTIVE_STATUSES)),
-        # The queue, oldest first: what a worker's take scans (ADR-037).
-        Index("runs_queued", "queued_at", "id", postgresql_where=text("status = 'queued'")),
+        # The queue of each priority, oldest first: a worker's take reads the head of each (ADR-037, ADR-084).
+        Index("runs_queued_by_priority", "priority", "queued_at", "id", postgresql_where=text("status = 'queued'")),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -324,3 +404,8 @@ class RunRow(SQLModel, table=True):
     ended_at: datetime | None = None
     awaiting_approval: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default="false"))
     """A tool call of the run waits for the user's answer (ADR-039), so the sidebar can say so."""
+    # A server default too: during a deploy the old code still inserts rows without it, all as people's.
+    priority: int = Field(
+        default=RunPriority.PERSON, sa_column=Column(SmallInteger, nullable=False, server_default="0")
+    )
+    """A `RunPriority`: a person's runs are taken first, background ones once they've waited longer (ADR-084)."""

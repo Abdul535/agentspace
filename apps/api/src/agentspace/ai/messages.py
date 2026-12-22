@@ -6,9 +6,9 @@ Modeled on pi's `packages/ai/src/types.ts`.
 """
 
 import time
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer, model_validator
 
 # TS: type StopReason = "stop" | "length" | "tool_use" | "error" | "aborted"
 type StopReason = Literal["stop", "length", "tool_use", "error", "aborted"]
@@ -39,13 +39,31 @@ class TextContent(BaseModel):
 
 
 class ImageContent(BaseModel):
-    """An image in a user message or tool result, inline as base64 (ADR-015)."""
+    """An image in a user message or tool result (ADR-015): its bytes inline until its message is saved, then the
+    id of the stored copy (ADR-077)."""
 
     type: Literal["image"] = "image"
-    data: str
-    """Base64 of the image bytes, without a `data:` prefix."""
+    data: str = ""
+    """Base64 of the image bytes, without a `data:` prefix. Empty in JSON once `id` is set (saved, streamed or sent
+    to the browser); a run reads the bytes back in before it builds a model request."""
     mime_type: str
     """One of `image/png`, `image/jpeg`, `image/gif`, `image/webp`."""
+    id: str | None = None
+    """The stored image (`GET /images/{id}`, its owner only); None until the message is saved, and in messages
+    saved before images were stored apart, which keep their bytes in `data`."""
+
+    # TS: a decorator wraps the method: Pydantic runs it after the fields are checked, like zod's .refine().
+    @model_validator(mode="after")
+    def _has_bytes(self) -> Self:
+        """The bytes or where they are: an image with neither can't be shown or sent."""
+        if not self.data and self.id is None:
+            raise ValueError("an image needs its base64 `data` or a stored image's `id`")
+        return self
+
+    @field_serializer("data", when_used="json")
+    def _no_stored_bytes(self, data: str) -> str:
+        """Leave a stored image's bytes out of JSON: the rows, the run's Stream and the browser get its id only."""
+        return "" if self.id is not None else data
 
 
 # How the chat previews an output (ADR-056 §4), decided from its bytes when it is saved.

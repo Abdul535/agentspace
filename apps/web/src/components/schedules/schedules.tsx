@@ -18,27 +18,34 @@ import {
   useDeleteSchedule,
   useScheduleFires,
   useSchedules,
-  useSessions,
+  useSessionList,
   useSetScheduleStatus,
 } from "@/lib/api/queries";
-import { describeFrequency, type FireResult, fireResult, formatWhen } from "@/lib/schedules";
+import {
+  describeFrequency,
+  type FireResult,
+  fireResult,
+  formatAround,
+  formatExactly,
+  SPREAD_MINUTES,
+} from "@/lib/schedules";
 import { cn } from "@/lib/utils";
 
 // The schedules page (ADR-046): each schedule with its next run and last result, pause/resume, delete and history.
 export function Schedules() {
   const schedules = useSchedules();
-  const sessions = useSessions();
+  // The sidebar's list, already loaded: its first chat, the most recent, is the form's first pick.
+  const chats = useSessionList("");
   const create = useCreateSchedule();
   const [adding, setAdding] = useState(false);
 
-  const usable = sessions.data ?? [];
   // No chat to run a schedule on yet: the empty state offers to start one.
-  const needsChat = sessions.isSuccess && usable.length === 0;
+  const needsChat = chats.isSuccess && chats.data.length === 0;
   // Why "New schedule" can't be pressed yet; undefined when it can.
-  const addBlocked = sessions.isPending
+  const addBlocked = chats.isPending
     ? "Loading your chats…"
-    : sessions.isError
-      ? `Couldn't load your chats, so there's none to pick: ${sessions.error.message}`
+    : chats.isError && !chats.data
+      ? `Couldn't load your chats, so there's none to pick: ${chats.error.message}`
       : needsChat
         ? "Start a chat first: a schedule sends its prompt to one."
         : undefined;
@@ -102,7 +109,7 @@ export function Schedules() {
       <ScheduleForm
         open={adding}
         onOpenChange={setAdding}
-        sessions={usable}
+        defaultChat={chats.data?.[0]}
         pending={create.isPending}
         error={create.error?.message}
         onCreate={onCreate}
@@ -163,6 +170,31 @@ function ResultLabel({ fire }: { fire: ScheduleFire }) {
       </TooltipTrigger>
       <TooltipContent side="top" className="max-w-xs text-pretty">
         {why}
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+// What a past fire did at its moment, for the time's tooltip: started its run, or only tried to.
+function firedVerb(fire: ScheduleFire): string {
+  return fire.outcome === "queued" || fire.outcome === "firing" ? "Started" : "Tried";
+}
+
+// A run's time as "Today around 09:00", with its exact moment on hover and focus and why the two differ:
+// each schedule starts at its own moment a few minutes after its time (ADR-084).
+function AroundTime({ due, at, verb, late }: { due: string; at: string; verb: string; late?: boolean }) {
+  const why = late
+    ? "It ran late: the servers were down or busy at its time."
+    : `Each schedule starts at its own moment, up to ${SPREAD_MINUTES} minutes after its time, so schedules set for the same time don't all start at once.`;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} className="cursor-help tabular-nums underline decoration-dotted underline-offset-2">
+          {formatAround(due)}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-xs text-pretty">
+        {verb} {formatExactly(at, due)}. {why}
       </TooltipContent>
     </Tooltip>
   );
@@ -282,8 +314,8 @@ function ScheduleCard({ schedule }: { schedule: Schedule }) {
           <span title={schedule.timezone}>{describeFrequency(schedule.frequency)}</span>
         </Fact>
         <Fact label="Next run">
-          {schedule.next_fire_at ? (
-            <span className="tabular-nums">{formatWhen(schedule.next_fire_at)}</span>
+          {schedule.next_due_at && schedule.next_fire_at ? (
+            <AroundTime due={schedule.next_due_at} at={schedule.next_fire_at} verb="Starts" />
           ) : (
             <span className="text-muted-foreground">Paused</span>
           )}
@@ -292,7 +324,14 @@ function ScheduleCard({ schedule }: { schedule: Schedule }) {
           {schedule.last_fire ? (
             <span className="flex flex-wrap items-center gap-x-1.5">
               <ResultLabel fire={schedule.last_fire} />
-              <span className="text-muted-foreground tabular-nums">{formatWhen(schedule.last_fire.fired_at)}</span>
+              <span className="text-muted-foreground">
+                <AroundTime
+                  due={schedule.last_fire.due_at}
+                  at={schedule.last_fire.fired_at}
+                  verb={firedVerb(schedule.last_fire)}
+                  late={schedule.last_fire.late}
+                />
+              </span>
             </span>
           ) : (
             <span className="text-muted-foreground">Hasn&apos;t run yet</span>
@@ -358,7 +397,7 @@ function History({ scheduleId, sessionId, open }: { scheduleId: string; sessionI
       <table className="w-full border-collapse text-xs">
         <thead>
           <tr className="bg-muted text-left text-[11px] font-semibold text-muted-foreground">
-            <th className="border px-2 py-1 font-semibold">Due</th>
+            <th className="border px-2 py-1 font-semibold">When</th>
             <th className="border px-2 py-1 font-semibold">Result</th>
             <th className="border px-2 py-1 font-semibold">
               <span className="sr-only">Open</span>
@@ -368,7 +407,9 @@ function History({ scheduleId, sessionId, open }: { scheduleId: string; sessionI
         <tbody>
           {rows.map((fire) => (
             <tr key={fire.id} className="transition-colors hover:bg-accent">
-              <td className="border px-2 py-1 tabular-nums">{formatWhen(fire.due_at)}</td>
+              <td className="border px-2 py-1">
+                <AroundTime due={fire.due_at} at={fire.fired_at} verb={firedVerb(fire)} late={fire.late} />
+              </td>
               <td className="border px-2 py-1">
                 <ResultLabel fire={fire} />
                 {fire.detail && <span className="block text-pretty text-muted-foreground">{fire.detail}</span>}

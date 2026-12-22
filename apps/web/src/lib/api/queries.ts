@@ -1,10 +1,21 @@
 "use client";
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 import {
   api,
   errorMessage,
+  type SessionListItem,
+  type SessionStatus,
   type AgentCreate,
   type AgentUpdate,
   type McpServerCreate,
@@ -20,13 +31,22 @@ import {
   type ScheduleStatus,
   type SessionDetail,
   type ApprovalMode,
+  type ImageInput,
   type ThinkingLevel,
 } from "./client";
 import { mcpAdminHeaders } from "./mcp-admin-token";
+import { pollAfter } from "./rate-limit";
+import { catchUpTranscript } from "./transcript";
 
 export const queryKeys = {
+  // The start of every chat's own queries: the chat, its undo points and tasks. Its transcript is under a root of its
+  // own, `transcriptKey` (ADR-077), so refetching the chat never reloads every page of it.
   sessions: ["sessions"] as const,
   session: (id: string) => ["sessions", id] as const,
+  // The chat list, one per search (ADR-076). Under a root of its own, so refetching chats never reloads its pages.
+  sessionLists: ["session-list"] as const,
+  sessionList: (search: string) => ["session-list", search] as const,
+  sessionStatus: ["session-status"] as const,
   models: ["models"] as const,
   skills: ["skills"] as const,
   skill: (name: string) => ["skills", name] as const,
@@ -46,20 +66,144 @@ export const queryKeys = {
   tasks: (id: string) => ["sessions", id, "tasks"] as const,
 };
 
-// The sidebar's session list; polled so a run started or finished elsewhere shows up, faster while one runs.
-export function useSessions() {
-  return useQuery({
-    queryKey: queryKeys.sessions,
-    queryFn: async () => {
-      const { data, error } = await api.GET("/sessions");
-      if (error) throw new Error(errorMessage(error));
-      return data;
-    },
-    refetchInterval: (query) => (query.state.data?.some((s) => s.running) ? 2000 : 10000),
+/** Chats in a page of the list; the API allows up to 100. */
+export const CHAT_PAGE_SIZE = 50;
+/** The longest search the list takes: the API's limit. */
+export const CHAT_SEARCH_MAX_LENGTH = 200;
+/** What the list calls a chat with no title. Searching for it finds those chats: the API knows the name too. */
+export const UNTITLED_CHAT = "Untitled chat";
+// How often the status is asked for while one of the user's chats runs, and while none does (ADR-076).
+const STATUS_POLL_RUNNING_MS = 3_000;
+const STATUS_POLL_IDLE_MS = 30_000;
+
+/** A page of the chat list as cached: its chats, and the cursor of the page after it (null after the last). */
+type ChatPage = { items: SessionListItem[]; next: string | null };
+type ChatPages = InfiniteData<ChatPage, string | null>;
+
+// One page of the user's chats whose title holds `search`, after `cursor`, or from the top when it's null.
+async function fetchChatPage(search: string, cursor: string | null): Promise<ChatPage> {
+  const { data, error } = await api.GET("/sessions", {
+    params: { query: { limit: CHAT_PAGE_SIZE, ...(search ? { search } : {}), ...(cursor ? { cursor } : {}) } },
+  });
+  if (error) throw new Error(errorMessage(error));
+  // A short page is the last. An API from before paging sends every chat, without cursors: one page.
+  return { items: data, next: data.length < CHAT_PAGE_SIZE ? null : (data.at(-1)?.cursor ?? null) };
+}
+
+// The loaded pages as one list. A refreshed first page can hold a chat that a page loaded after it holds too: the
+// chat is shown once, where it first comes.
+function chatsOf(pages: ChatPages): SessionListItem[] {
+  const seen = new Set<string>();
+  return pages.pages
+    .flatMap((page) => page.items)
+    .filter((chat) => {
+      if (seen.has(chat.id)) return false;
+      seen.add(chat.id);
+      return true;
+    });
+}
+
+// The user's chats, the most recently active first, a page at a time as the list is scrolled (ADR-076). `search`
+// keeps those whose title holds it; the API searches, so chats not loaded yet are found too. Never refetched whole:
+// when the list changes, `useSessionStatus` brings its first page up to date and the pages below stay put.
+export function useSessionList(search: string) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.sessionList(search),
+    queryFn: ({ pageParam }) => fetchChatPage(search, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next,
+    select: chatsOf,
+    staleTime: Infinity,
+    // A new search keeps the last one's chats on screen until its own arrive, instead of blanking the list.
+    placeholderData: keepPreviousData,
   });
 }
 
-// Hides a session from the list; the API refuses (409) while it runs.
+// Which of the user's chats run or wait for their approval, asked for in place of the list: every few seconds while
+// one runs, rarely otherwise (ADR-076). When its `list_version` moves, the lists on screen refresh their first page.
+export function useSessionStatus() {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: queryKeys.sessionStatus,
+    queryFn: async (): Promise<SessionStatus> => {
+      const { data, error } = await api.GET("/sessions/status");
+      if (error) throw new Error(errorMessage(error));
+      const before = queryClient.getQueryData<SessionStatus>(queryKeys.sessionStatus);
+      // The first answer has nothing to compare with: the lists loaded beside it.
+      if (before === undefined || before.list_version === data.list_version) return data;
+      try {
+        await refreshChatLists(queryClient);
+        return data;
+      } catch {
+        // The lists are still at the old version: keep it, so the next poll tries again.
+        return { ...data, list_version: before.list_version };
+      }
+    },
+    // Refused over a rate limit, it waits for its budget instead (ADR-085).
+    refetchInterval: (query) =>
+      pollAfter(query.state.error, query.state.data?.running.length ? STATUS_POLL_RUNNING_MS : STATUS_POLL_IDLE_MS),
+  });
+}
+
+// Brings each loaded list up to date by fetching its first page again; the pages loaded below it stay where they
+// are, so nothing the user scrolled to moves. A search no longer on screen is dropped instead, to load afresh if it's
+// typed again; the whole list is kept, since clearing the search shows it at once.
+async function refreshChatLists(queryClient: QueryClient) {
+  queryClient.removeQueries({
+    queryKey: queryKeys.sessionLists,
+    type: "inactive",
+    predicate: (list) => list.queryKey[1] !== "",
+  });
+  const loaded = queryClient
+    .getQueryCache()
+    // One still loading its first page will show a list at least as new as this.
+    .findAll({ queryKey: queryKeys.sessionLists, predicate: (list) => list.state.data !== undefined });
+  await Promise.all(
+    loaded.map(async (list) => {
+      const [, search] = list.queryKey as ReturnType<typeof queryKeys.sessionList>;
+      const head = await fetchChatPage(search, null);
+      await rewriteList(queryClient, list.queryKey, (pages) => withHead(pages, head));
+    }),
+  );
+}
+
+// Rewrites one loaded list's pages. A page still loading into it is stopped first, since it would land on the pages
+// it started from and undo the rewrite; the end of the list, still in view, asks for it again.
+async function rewriteList(queryClient: QueryClient, queryKey: QueryKey, rewrite: (pages: ChatPages) => ChatPages) {
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  queryClient.setQueryData<ChatPages>(queryKey, (pages) => pages && rewrite(pages));
+}
+
+// The pages with `head`, the list's first page as it is now, on top. The chats it holds leave the pages below (they
+// moved up). One that would rank above its last chat but isn't in it has left the list, archived elsewhere, so it
+// goes too. With one page loaded, or a head with no page after it, the head is the whole list.
+function withHead(pages: ChatPages, head: ChatPage): ChatPages {
+  const last = head.items.at(-1);
+  if (pages.pages.length === 1 || head.next === null || last === undefined) {
+    return { pages: [head], pageParams: [null] };
+  }
+  const inHead = new Set(head.items.map((chat) => chat.id));
+  const stays = (chat: SessionListItem) => !inHead.has(chat.id) && ranksBelow(chat, last);
+  const [first, ...rest] = pages.pages;
+  return {
+    pages: [
+      { items: [...head.items, ...first.items.filter(stays)], next: first.next },
+      ...rest.map((page) => ({ items: page.items.filter(stays), next: page.next })),
+    ],
+    pageParams: pages.pageParams,
+  };
+}
+
+// Whether `chat` comes after `other` in the list, in the API's order: less recently active, or as recent with a
+// smaller id. Times compare to the millisecond, close enough for telling which side of a page's end a chat is on.
+function ranksBelow(chat: SessionListItem, other: SessionListItem): boolean {
+  const at = Date.parse(chat.updated_at);
+  const otherAt = Date.parse(other.updated_at);
+  return at < otherAt || (at === otherAt && chat.id < other.id);
+}
+
+// Hides a chat from the list; the API refuses (409) while it runs. Every loaded list drops it at once, then the
+// status is asked for again, not waited on: the list's version moved, and anything else that changed shows with it.
 export function useArchiveSession() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -67,11 +211,27 @@ export function useArchiveSession() {
       const { error } = await api.POST("/sessions/{session_id}/archive", { params: { path: { session_id: id } } });
       if (error) throw new Error(errorMessage(error));
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+    onSuccess: async (_data, id) => {
+      const loaded = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: queryKeys.sessionLists, predicate: (list) => list.state.data !== undefined });
+      await Promise.all(
+        loaded.map((list) =>
+          rewriteList(queryClient, list.queryKey, (pages) => ({
+            ...pages,
+            pages: pages.pages.map((page) => ({ ...page, items: page.items.filter((chat) => chat.id !== id) })),
+          })),
+        ),
+      );
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
+    },
   });
 }
 
+// The chat and what its page shows besides the transcript, which comes a page at a time (ADR-077). When the chat holds
+// more messages than the loaded transcript (another tab, a schedule, a switch's notice), the transcript catches up.
 export function useSession(id: string) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: queryKeys.session(id),
     queryFn: async () => {
@@ -79,13 +239,15 @@ export function useSession(id: string) {
         params: { path: { session_id: id } },
       });
       if (error) throw new Error(errorMessage(error));
+      // An API older than ADR-077 says no length: its transcript came whole.
+      catchUpTranscript(queryClient, id, data.length ?? 0);
       return data;
     },
   });
 }
 
 // The chat's background tasks (ADR-055); polled while one runs. When one ends, the session is refetched so the
-// chat sees (and attaches to) the run that brings its result to the agent.
+// chat sees (and attaches to) the run that brings its result to the agent, and the sidebar's status shows it running.
 export function useTasks(sessionId: string) {
   const queryClient = useQueryClient();
   return useQuery({
@@ -99,11 +261,12 @@ export function useTasks(sessionId: string) {
       const wasRunning = new Set(before?.filter((t) => t.status === "running").map((t) => t.id));
       if (data.some((t) => t.status !== "running" && wasRunning.has(t.id))) {
         void queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true });
-        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
       }
       return data;
     },
-    refetchInterval: (query) => (query.state.data?.some((t) => t.status === "running") ? 2000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.some((t) => t.status === "running") ? pollAfter(query.state.error, 2000) : false,
   });
 }
 
@@ -122,7 +285,8 @@ export function useStopTask(sessionId: string) {
   });
 }
 
-// Makes a chat; given an agent's id, the chat runs as that agent from its first message (ADR-059).
+// Makes a chat; given an agent's id, the chat runs as that agent from its first message (ADR-059). The status is
+// asked for again: the new chat moved the list's version, so the sidebar lists it.
 export function useCreateSession() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -131,7 +295,7 @@ export function useCreateSession() {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.sessions }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
   });
 }
 
@@ -159,7 +323,7 @@ export type SessionChange = {
   agent_id?: string | null;
 };
 
-// Switches a session's model, thinking level or always-allowed tools; the cached session keeps its transcript and takes the change.
+// Switches a session's model, thinking level or always-allowed tools; the cached session keeps what it had and takes the change.
 export function useUpdateSession(id: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -173,10 +337,11 @@ export function useUpdateSession(id: string) {
     },
     onSuccess: (session) => {
       queryClient.setQueryData<SessionDetail>(queryKeys.session(id), (old) => old && { ...old, ...session });
-      // Refetched too: a switch adds a notice to the transcript, which the PATCH response doesn't carry.
+      // Refetched too: a switch adds a notice to the transcript, which the PATCH response doesn't carry; the chat's new
+      // length brings it in (ADR-077). That notice is activity, so the chat may move up the list: the status says so.
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.session(id) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
       ]);
     },
   });
@@ -574,9 +739,12 @@ export function useSchedules() {
       return data;
     },
     refetchInterval: (query) =>
-      query.state.data?.some((s) => s.last_fire?.run_status === "queued" || s.last_fire?.run_status === "running")
-        ? 3000
-        : 15000,
+      pollAfter(
+        query.state.error,
+        query.state.data?.some((s) => s.last_fire?.run_status === "queued" || s.last_fire?.run_status === "running")
+          ? 3000
+          : 15000,
+      ),
   });
 }
 
@@ -651,7 +819,7 @@ export function useTurnSnapshots(sessionId: string) {
 }
 
 /** Where a branch starts (ADR-054): how many messages to copy, and for "edit and resend" the message to send. */
-export type BranchRequest = { keep: number; prompt?: { content: string; images: { data: string }[] } };
+export type BranchRequest = { keep: number; prompt?: { content: string; images: ImageInput[] } };
 
 // Makes a new chat from this one's first `keep` messages; the caller opens it, where the file copy (and any resent prompt) runs.
 export function useCreateBranch(sessionId: string) {
@@ -666,10 +834,11 @@ export function useCreateBranch(sessionId: string) {
       if (error) throw new Error(errorMessage(error));
       return data;
     },
-    // The sidebar lists the new chat, and the source lists it under the message it came from.
+    // The sidebar lists the new chat (its status sees the list's version move), and the source lists it under the
+    // message it came from.
     onSuccess: () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.sessions, exact: true }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
         queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true }),
       ]),
   });

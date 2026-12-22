@@ -70,6 +70,9 @@ class MessageEndEvent(BaseModel):
 
     type: Literal["message_end"] = "message_end"
     message: AgentMessage
+    seq: int | None = None
+    """Its position in the transcript, once saved (ADR-077): where a client that pages the transcript puts it. None
+    from the loop, which doesn't save, and in events from before positions were sent."""
 
 
 class ToolExecutionStartEvent(BaseModel):

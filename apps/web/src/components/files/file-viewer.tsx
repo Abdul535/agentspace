@@ -4,6 +4,7 @@ import { code } from "@streamdown/code";
 import { ArrowLeft, CircleAlert, Download, FileX, LoaderCircle } from "lucide-react";
 import { Streamdown } from "streamdown";
 
+import { BusyCue } from "@/components/busy-cue";
 import { Preview, sizeLabel } from "@/components/chat/output-card";
 import { AwayState, ErrorRetry, FileIcon, extensionOf } from "@/components/files/workspace-states";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import {
   useDownloadFile,
   useFileContent,
 } from "@/lib/api/files";
+import { waitingOn } from "@/lib/api/transfers";
 
 const plugins = { code };
 // Highlighting is slow on big files; past this the text shows plain, which is still all of it.
@@ -76,7 +78,9 @@ function DownloadButton({
       <TooltipContent side="bottom">
         {blocked ??
           (download.isPending
-            ? "Downloading…"
+            ? download.failureReason
+              ? "Waiting for the server…"
+              : "Downloading…"
             : download.isError && download.variables === path
               ? "Download again"
               : "Download")}
@@ -85,10 +89,14 @@ function DownloadButton({
   );
 }
 
-/** Why the last download of this file failed, in a strip under the header; it clears when the next try starts. */
+/** Why the last download of this file failed, or that it waits out a busy server (ADR-086), in a strip under the
+ * header; it clears when the next try starts. */
 function DownloadError({ download, path }: { download: ReturnType<typeof useDownloadFile>; path: string }) {
-  // Only this file's failure: the viewer may stay mounted while another file is opened in it.
-  if (!download.isError || download.variables !== path) return null;
+  // Only this file's: the viewer may stay mounted while another file is opened in it.
+  if (download.variables !== path) return null;
+  const waiting = waitingOn(download.isPending, download.failureReason);
+  if (waiting) return <BusyCue busy={waiting} className="border-b px-3 py-1.5" />;
+  if (!download.isError) return null;
   return (
     <p role="alert" className="flex items-start gap-1.5 border-b px-3 py-1.5 text-xs text-pretty text-destructive">
       <CircleAlert className="mt-px size-3.5 shrink-0" strokeWidth={1.75} aria-hidden />
@@ -137,12 +145,15 @@ export function FileViewer({ sessionId, path, onBack }: { sessionId: string; pat
 
 // The file itself, or the designed state that says why it can't show.
 function Body({ sessionId, name, query }: { sessionId: string; name: string; query: ReturnType<typeof useFileContent> }) {
+  // Asking again after a busy refusal (ADR-086): said under the placeholder, or in place of the last error.
+  const waiting = waitingOn(query.isFetching, query.failureReason);
   if (query.isPending) {
     return (
       <div className="flex flex-col gap-2 p-3" aria-busy="true" aria-label={`Loading ${name}`}>
         <Skeleton className="h-4 w-3/4" />
         <Skeleton className="h-4 w-1/2" />
         <Skeleton className="h-4 w-2/3" />
+        {waiting && <BusyCue busy={waiting} className="pt-1" />}
       </div>
     );
   }
@@ -159,6 +170,7 @@ function Body({ sessionId, name, query }: { sessionId: string; name: string; que
   if (error instanceof FileTooBigError) {
     return <Note>Too big to preview ({sizeLabel(error.size)}). Download it to open it.</Note>;
   }
+  if (waiting && query.isError) return <BusyCue busy={waiting} className="px-3 py-4" />;
   if (query.isError) {
     return (
       <ErrorRetry

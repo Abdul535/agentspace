@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from agentspace.api.deps import DBDep, SettingsDep, StoreDep, UserDep, refusal
 from agentspace.schedules.models import FireOutcome, ScheduleRow, ScheduleStatus
-from agentspace.schedules.scheduler import frequency_adapter
+from agentspace.schedules.scheduler import due_time, frequency_adapter
 from agentspace.schedules.store import Fire, Listed, ScheduleStore, TooManySchedulesError
 from agentspace.schedules.timing import Frequency, ScheduleError
 from agentspace.session.models import RunStatus
@@ -16,7 +16,8 @@ from agentspace.session.models import RunStatus
 router = APIRouter(prefix="/schedules", tags=["schedules"])
 
 LATE_AFTER = timedelta(minutes=1)
-"""A fire this long after its due time is shown as late (the servers were down or busy)."""
+"""A fire this long after its own moment (its time plus the schedule's offset) is shown as late: the servers were
+down or busy."""
 FIRES_PAGE = 20
 
 
@@ -52,7 +53,9 @@ class FirePublic(BaseModel):
 
     id: str
     due_at: datetime
+    """The schedule's time it was for, as set (09:00)."""
     fired_at: datetime
+    """When it started: its schedule's own moment, up to a few minutes after `due_at` (ADR-084), or later if late."""
     outcome: FireOutcome
     """`firing` (starting), `queued` (a run was started: see `run_status`), `skipped` or `failed` (see `detail`)."""
     detail: str | None
@@ -60,7 +63,7 @@ class FirePublic(BaseModel):
     run_status: RunStatus | None
     """The run's status now; None if no run was started."""
     late: bool
-    """Fired over a minute after its time, e.g. after the servers were down."""
+    """Started over a minute after its schedule's own moment, e.g. after the servers were down."""
 
 
 class SchedulePublic(BaseModel):
@@ -76,8 +79,11 @@ class SchedulePublic(BaseModel):
     status: ScheduleStatus
     pause_reason: str | None
     """Why it paused itself; None when the user paused it."""
+    next_due_at: datetime | None
+    """The time its next run is for, as set (09:00); None while paused."""
     next_fire_at: datetime | None
-    """None while paused."""
+    """When its next run starts: its own moment, up to a few minutes after `next_due_at` (ADR-084). None while
+    paused."""
     created_at: datetime
     last_fire: FirePublic | None
 
@@ -90,8 +96,8 @@ class FirePage(BaseModel):
     """Pass as `before` for the next page; None on the last one."""
 
 
-def fire_public(fire: Fire) -> FirePublic:
-    """A fire as the API returns it."""
+def fire_public(fire: Fire, schedule: ScheduleRow) -> FirePublic:
+    """A fire of `schedule` as the API returns it."""
     row = fire.row
     return FirePublic(
         id=row.id,
@@ -101,13 +107,14 @@ def fire_public(fire: Fire) -> FirePublic:
         detail=row.detail,
         run_id=row.run_id,
         run_status=fire.run_status,
-        late=row.fired_at - row.due_at > LATE_AFTER,
+        late=row.fired_at - row.due_at > schedule.offset + LATE_AFTER,
     )
 
 
 def public(listed: Listed) -> SchedulePublic:
     """A schedule as the API returns it."""
     row = listed.row
+    active = row.status == "active"
     return SchedulePublic(
         id=row.id,
         session_id=row.session_id,
@@ -118,9 +125,10 @@ def public(listed: Listed) -> SchedulePublic:
         timezone=row.timezone,
         status=row.status,
         pause_reason=row.pause_reason,
-        next_fire_at=row.next_fire_at if row.status == "active" else None,
+        next_due_at=due_time(row) if active else None,
+        next_fire_at=row.next_fire_at if active else None,
         created_at=row.created_at,
-        last_fire=fire_public(listed.last_fire) if listed.last_fire else None,
+        last_fire=fire_public(listed.last_fire, row) if listed.last_fire else None,
     )
 
 
@@ -201,4 +209,4 @@ async def list_fires(
     fires = await schedules.fires(row.id, before=before, limit=limit + 1)
     page = fires[:limit]
     more = len(fires) > limit
-    return FirePage(fires=[fire_public(f) for f in page], next_before=page[-1].row.due_at if more else None)
+    return FirePage(fires=[fire_public(f, row) for f in page], next_before=page[-1].row.due_at if more else None)

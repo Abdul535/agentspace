@@ -13,7 +13,7 @@ import {
   RotateCw,
   Undo2,
 } from "lucide-react";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { PlaybookStepHeader } from "@/components/playbooks/playbook-progress";
@@ -34,7 +34,8 @@ import type {
   TaskResultMessage,
   ToolResultMessage,
 } from "@/lib/api/client";
-import { type MentionContent, imageSrc, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
+import { type MentionContent, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
+import type { ShownMessage } from "@/lib/api/transcript";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
 
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
@@ -58,9 +59,13 @@ export type Approvals = {
   answer: (toolCallId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
 };
 
-/** The transcript: user prompts, assistant replies with their thinking and tool calls inline, and notices as dividers. Tool results render inside their call. */
+/**
+ * The transcript, or the part of it loaded: user prompts, assistant replies with their thinking and tool calls inline,
+ * and notices as dividers. Tool results render inside their call. Each message is keyed and marked (`data-seq`) by its
+ * place in the transcript, so older ones loading above leave every message's state, and the reader's place, alone.
+ */
 export function MessageList({
-  messages,
+  entries,
   draft,
   draftThinking,
   pendingTools,
@@ -73,7 +78,7 @@ export function MessageList({
   actionsFor,
   replaced,
 }: {
-  messages: Message[];
+  entries: ShownMessage[];
   draft: string | null;
   draftThinking: string | null;
   pendingTools: Set<string>;
@@ -84,13 +89,14 @@ export function MessageList({
   running: boolean;
   /** The run is going but has nothing to show yet, so a "Working…" line holds the reply's place. */
   working: boolean;
-  /** Extra controls placed after a message, by its index: each turn's undo (ADR-050), branch markers (ADR-054). */
+  /** Extra controls placed after a message, by its place: each turn's undo (ADR-050), branch markers (ADR-054). */
   afterMessage?: Map<number, ReactNode>;
-  /** Actions under a prompt or a reply, by index: "Branch from here" and "Edit and resend" (ADR-054). */
-  actionsFor?: (index: number, role: "user" | "assistant") => ReactNode;
-  /** What shows in place of a message, by index: a prompt being edited. */
+  /** Actions under a saved prompt or reply, by its place: "Branch from here" and "Edit and resend" (ADR-054). */
+  actionsFor?: (seq: number, role: "user" | "assistant") => ReactNode;
+  /** What shows in place of a message, by its place: a prompt being edited. */
   replaced?: Map<number, ReactNode>;
 }) {
+  const messages = entries.map((entry) => entry.message);
   const results = new Map<string, ToolResultMessage>();
   for (const message of messages) {
     if (message.role === "tool_result") results.set(message.tool_call_id, message);
@@ -101,8 +107,8 @@ export function MessageList({
     if (message.role === "user") {
       const text = textOf(message.content);
       return (
-        <div key={index} className="flex max-w-[85%] flex-col items-end gap-2 self-end">
-          <ImageThumbnails srcs={imagesOf(message.content).map(imageSrc)} className="justify-end" />
+        <div className="flex max-w-[85%] flex-col items-end gap-2 self-end">
+          <ImageThumbnails images={imagesOf(message.content)} className="justify-end" />
           <UserText text={text} />
           <MentionChips mentions={mentionsOf(message.content)} />
         </div>
@@ -113,13 +119,12 @@ export function MessageList({
         // Last, with no run going: Stop (or a server restart) came during the wait, before the retry.
         const stopped = !running && index === messages.length - 1;
         return (
-          <DiscardedTry key={index} message={message} try={tryNumber(messages, index)} stopped={stopped} />
+          <DiscardedTry message={message} try={tryNumber(messages, index)} stopped={stopped} />
         );
       }
       const previous = messages[index - 1];
       return (
         <AssistantReply
-          key={index}
           message={message}
           afterRetries={previous?.role === "assistant" && previous.retried === true}
           results={results}
@@ -132,48 +137,54 @@ export function MessageList({
       );
     }
     if (message.role === "notice") {
-      return <Notice key={index} text={message.text} />;
+      return <Notice text={message.text} />;
     }
     if (message.role === "compaction_summary") {
-      return <CompactionDivider key={index} message={message} />;
+      return <CompactionDivider message={message} />;
     }
     if (message.role === "file_undo") {
-      return <UndoDivider key={index} message={message} />;
+      return <UndoDivider message={message} />;
     }
     if (message.role === "task_result") {
-      return <TaskResultDivider key={index} message={message} />;
+      return <TaskResultDivider message={message} />;
     }
     if (message.role === "memory_recall") {
-      return <MemoryRecallDivider key={index} message={message} />;
+      return <MemoryRecallDivider message={message} />;
     }
     if (message.role === "playbook_step") {
-      return <PlaybookStepHeader key={index} message={message} />;
+      return <PlaybookStepHeader message={message} />;
     }
     return null;
   };
 
   return (
     <div className="flex flex-col gap-6">
-      {messages.map((message, index) => {
-        const swap = replaced?.get(index);
-        // Prompts and kept replies can be branched from; discarded tries and failed requests can't.
+      {entries.map(({ seq, message, saved }, index) => {
+        const swap = replaced?.get(seq);
+        // Saved prompts and kept replies can be branched from; discarded tries and failed requests can't.
         const actionable =
-          message.role === "user" ||
-          (message.role === "assistant" && !message.retried && !["error", "aborted"].includes(message.stop_reason));
-        const actions = !swap && actionable ? actionsFor?.(index, message.role === "user" ? "user" : "assistant") : null;
+          saved &&
+          (message.role === "user" ||
+            (message.role === "assistant" && !message.retried && !["error", "aborted"].includes(message.stop_reason)));
+        const actions = !swap && actionable ? actionsFor?.(seq, message.role === "user" ? "user" : "assistant") : null;
+        const body =
+          swap ??
+          (actions ? (
+            <div className="group/message flex flex-col gap-1">
+              {renderMessage(message, index)}
+              {actions}
+            </div>
+          ) : (
+            renderMessage(message, index)
+          ));
+        const after = afterMessage?.get(seq);
+        // A tool result shows inside its call: nothing of its own, unless a control goes after it.
+        if (!body && !after) return null;
         return (
-          <Fragment key={index}>
-            {swap ??
-              (actions ? (
-                <div className="group/message flex flex-col gap-1">
-                  {renderMessage(message, index)}
-                  {actions}
-                </div>
-              ) : (
-                renderMessage(message, index)
-              ))}
-            {afterMessage?.get(index)}
-          </Fragment>
+          <div key={seq} data-seq={seq} className="flex flex-col gap-6">
+            {body}
+            {after}
+          </div>
         );
       })}
       {draftThinking && <Thinking text={draftThinking} streaming={!draft} />}

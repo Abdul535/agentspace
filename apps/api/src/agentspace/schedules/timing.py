@@ -1,8 +1,10 @@
 """When a schedule fires (ADR-046 §2, §3): an interval in real time, or a cron expression on a time zone's clock.
 
-Pure functions of the schedule and "now", so every rule (missed slots, DST) is tested without a database.
+Pure functions of the schedule and "now", so every rule (missed slots, DST) is tested without a database. Each
+schedule starts its runs at its own fixed moment a little after each of its times (ADR-084), from `offset_seconds`.
 """
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,6 +18,9 @@ MAX_MINUTES = 60 * 24 * 31
 """The longest interval: a month."""
 CHECKED_SLOTS = 50
 """How many upcoming cron slots are checked against `MIN_MINUTES`."""
+SPREAD = timedelta(minutes=MIN_MINUTES)
+"""Each schedule starts at its own moment up to this long after its time, so the ones set for the same time don't
+all start together (ADR-084). Never longer than `MIN_MINUTES`, so a run starts before the schedule's next time."""
 
 
 class ScheduleError(ValueError):
@@ -59,6 +64,14 @@ def cron_after(expression: str, tz: str, after: datetime) -> datetime:
         raise ScheduleError(f"{expression!r} never fires.") from exc
 
 
+def offset_seconds(schedule_id: str) -> int:
+    """How many seconds after each of its times the schedule starts: from its id, so always the same, under `SPREAD`."""
+    # A hash rather than a random draw: the same id always gets the same moment, and random ids spread evenly.
+    # Six bytes, so the migration that gave existing schedules theirs could do the same sum in SQL.
+    digest = hashlib.sha256(schedule_id.encode()).digest()
+    return int.from_bytes(digest[:6], "big") % int(SPREAD.total_seconds())
+
+
 def first_fire(frequency: Interval | Cron, tz: str, now: datetime) -> datetime:
     """When a schedule made (or resumed) at `now` fires first."""
     # TS: `match` on classes is a switch over `instanceof` checks.
@@ -79,6 +92,17 @@ def next_fire(frequency: Interval | Cron, tz: str, *, due: datetime, now: dateti
             return due + (missed + 1) * step
         case Cron(expression=expression):
             return cron_after(expression, tz, max(due, now))
+
+
+def due_of(frequency: Interval | Cron, tz: str, starts_at: datetime, offset: timedelta) -> datetime:
+    """The schedule's time (09:00) that a run starting at `starts_at` is for: `offset` earlier (ADR-084)."""
+    match frequency:
+        case Interval():
+            return starts_at - offset
+        case Cron(expression=expression):
+            # Found from its slots, which are at least `SPREAD` apart: a start that a server on the code before
+            # ADR-084 set without the offset, mid-deploy, still reads as its own slot, so it can't run twice.
+            return cron_after(expression, tz, starts_at - SPREAD)
 
 
 def check(frequency: Interval | Cron, tz: str, now: datetime) -> None:

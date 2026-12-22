@@ -2,6 +2,7 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tansta
 
 import { api, errorMessage, statusMessage } from "@/lib/api/client";
 import type { components } from "@/lib/api/schema";
+import { BUSY_RETRIES, BUSY_RETRY, ServerBusyError, transfer } from "@/lib/api/transfers";
 
 type Schemas = components["schemas"];
 export type FolderListing = Schemas["FolderListing"];
@@ -66,10 +67,11 @@ export const filesKeys = {
   search: (sessionId: string, query: string) => ["files", sessionId, "search", query] as const,
 };
 
-// Typed errors are answers, not hiccups: retrying them only delays the state the panel should show.
+// Typed errors are answers, not hiccups: retrying them only delays the state the panel should show. A busy server is
+// waited out a few times (ADR-086).
 const retry = (count: number, error: Error) =>
   !(error instanceof WorkspaceAwayError || error instanceof FileTooBigError || error instanceof FileGoneError) &&
-  count < 2;
+  count < (error instanceof ServerBusyError ? BUSY_RETRIES : 2);
 
 /** One folder of the session's workspace, or why there's nothing to list (asleep, empty). */
 export function useFolder(sessionId: string, path: string, enabled = true) {
@@ -118,10 +120,12 @@ function refusalOf(error: unknown): { code?: string; message?: string; size?: nu
 }
 
 async function loadFile(sessionId: string, path: string, download: boolean): Promise<LoadedFile> {
-  const { data, error, response } = await api.GET("/sessions/{session_id}/files/content", {
-    params: { path: { session_id: sessionId }, query: { path, download } },
-    parseAs: "blob",
-  });
+  const { data, error, response } = await transfer(
+    api.GET("/sessions/{session_id}/files/content", {
+      params: { path: { session_id: sessionId }, query: { path, download } },
+      parseAs: "blob",
+    }),
+  );
   const refusal = refusalOf(error);
   const away = refusal?.code;
   if (response.status === 409 && (away === "asleep" || away === "empty" || away === "no_key")) {
@@ -161,6 +165,7 @@ export function useFileContent(sessionId: string, path: string) {
 /** Saves a workspace file through the browser, up to the download cap; never opened as a page (ADR-056 §5). */
 export function useDownloadFile(sessionId: string) {
   return useMutation({
+    ...BUSY_RETRY,
     mutationFn: async (path: string) => {
       const file = await loadFile(sessionId, path, true);
       const url = URL.createObjectURL(file.blob);

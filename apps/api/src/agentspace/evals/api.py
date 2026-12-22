@@ -11,6 +11,10 @@ TIMEOUT = httpx.Timeout(30, connect=5)
 """Every call but a run's stream answers fast; a hung server fails the trial instead of hanging the runner."""
 
 
+TRANSCRIPT_PAGE = 100
+"""Messages per page when reading a transcript: the most `GET /sessions/{id}/messages` sends at once."""
+
+
 class EvalApiError(Exception):
     """The API refused or failed a call: its method, path, status and body, for the trial's error."""
 
@@ -67,8 +71,21 @@ class EvalApi:
         self.call("PATCH", f"/sessions/{session_id}", {"approval_mode": mode})
 
     def session(self, session_id: str) -> dict[str, Any]:
-        """The chat with its transcript, `running` and `awaiting_approval`."""
-        return self.call("GET", f"/sessions/{session_id}").json()
+        """The chat with `running` and `awaiting_approval`, and its whole transcript as `messages`."""
+        detail = self.call("GET", f"/sessions/{session_id}").json()
+        return {**detail, "messages": self.transcript(session_id)}  # TS: { ...detail, messages: ... }
+
+    def transcript(self, session_id: str) -> list[dict[str, Any]]:
+        """Every message of the chat, oldest first, read a page at a time as the web app reads it (ADR-077)."""
+        messages: list[dict[str, Any]] = []
+        params = {"limit": str(TRANSCRIPT_PAGE)}
+        while True:
+            page = self.call("GET", f"/sessions/{session_id}/messages", params=params).json()
+            # A page is newest first: the older page goes in front of what was read so far.
+            messages[:0] = [entry["message"] for entry in reversed(page)]
+            if len(page) < TRANSCRIPT_PAGE:
+                return messages
+            params = {"limit": str(TRANSCRIPT_PAGE), "before": str(page[-1]["seq"])}
 
     def send(self, session_id: str, content: str) -> None:
         """Queue a run on a new message. Returns once it is queued: the server owns the run, not this connection."""

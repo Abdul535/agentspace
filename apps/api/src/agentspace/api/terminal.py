@@ -2,7 +2,8 @@
 
 `POST /sessions/{id}/terminal` is signed in like every route: only the chat's owner gets a ticket (404 otherwise),
 and it says whether a shell can open now (the sandbox may be asleep). `WS /terminal/connect` takes the ticket as a
-subprotocol, never in the URL, so it stays out of access logs.
+subprotocol, never in the URL, so it stays out of access logs. The socket may land on any API server, whichever one
+runs the shell (ADR-080).
 
 The socket speaks a small protocol (`TERMINAL_PROTOCOL`):
 - binary frames are the terminal's bytes, both ways;
@@ -22,11 +23,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError
 
-from agentspace.api.deps import SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal, spends
 from agentspace.config import Settings
-from agentspace.services import Services
-from agentspace.terminal.computer import Computer, ComputerError, find_computer
-from agentspace.terminal.hub import Attachment, Ended, Output, TerminalHub, TerminalLimitError, at_cap
+from agentspace.session.db import release
+from agentspace.terminal.attachment import Attachment, Ended, Output, Ready
+from agentspace.terminal.computer import Computer, ComputerError, NoComputer, find_computer
+from agentspace.terminal.hub import TerminalHub, TerminalLimitError, at_cap
 from agentspace.terminal.store import TICKET_TTL_SECONDS, Ticket
 from agentspace.workspace.sandbox import TerminalSize
 
@@ -54,7 +56,8 @@ CLOSE_SUPERSEDED = 4409  # the same terminal was opened in another tab or socket
 CLOSE_AWAY = 4410  # the sandbox fell asleep, or has none, between the ticket and the socket
 CLOSE_AT_CAP = 4429  # the user has the most terminals open
 CLOSE_FAILED = 4500  # the shell couldn't start
-CLOSE_LOST = 4502  # the connection to the sandbox dropped
+CLOSE_LOST = 4502  # the connection to the sandbox dropped, or the server running the shell died
+CLOSE_MOVED = 4503  # this server no longer runs the shell; reconnect, and land where it runs now
 CLOSE_RESTART = 1012  # the server is restarting (a deploy): the shell ended with it
 
 # How each ending closes the socket, and what the panel says.
@@ -65,7 +68,9 @@ ENDINGS: dict[str, tuple[int, str]] = {
     "closed": (1000, "You closed the shell."),
     "lost": (CLOSE_LOST, "The connection to this chat's computer dropped. It may have gone to sleep."),
     "shutdown": (CLOSE_RESTART, "The server restarted, so the shell ended."),
+    "orphaned": (CLOSE_LOST, "The server running this shell stopped, so the shell ended."),
     "superseded": (CLOSE_SUPERSEDED, "This terminal was opened in another tab."),
+    "moved": (CLOSE_MOVED, "This shell moved to another server. Reconnecting…"),
 }
 
 
@@ -124,6 +129,7 @@ HubDep = Annotated[TerminalHub, Depends(get_hub)]
         502: {"description": "The sandbox couldn't be reached or started."},
     },
 )
+@spends("sandbox")
 async def terminal_ticket(
     session: SessionRowDep,
     body: TerminalRequest,
@@ -131,11 +137,14 @@ async def terminal_ticket(
     user: UserDep,
     settings: SettingsDep,
     sandboxes: SandboxesDep,
+    db: DBDep,
 ) -> TerminalTicket | TerminalAway:
     """A one-use ticket to open (or resume) a terminal in the chat's workspace, or why one can't open now.
 
     Never wakes or creates a sandbox unless `start` is set.
     """
+    # Everything below is Redis or the vendor (minutes, to wake a sandbox): no connection is held meanwhile.
+    await release(db)
     size = clamp_size(body.cols, body.rows)
     if body.resume is not None:
         # The shell already runs on some server; the socket finds it (or says it ended). No vendor call here.
@@ -215,7 +224,6 @@ async def terminal_socket(websocket: WebSocket) -> None:
     """One browser's connection to one terminal: redeem the ticket, open or reattach, then pump bytes both ways."""
     settings: Settings = websocket.app.state.settings
     hub: TerminalHub = websocket.app.state.terminals
-    services: Services = websocket.app.state.services
     if not origin_allowed(websocket, settings):
         await refuse(websocket, CLOSE_ORIGIN, "origin", "This page isn't allowed to open terminals.")
         return
@@ -226,24 +234,17 @@ async def terminal_socket(websocket: WebSocket) -> None:
         return
 
     if ticket.mode == "resume":
-        attachment = hub.attach(ticket)
+        # Wherever the shell runs; a terminal whose server stopped is taken over here first.
+        attachment = await hub.attach(ticket)
         if attachment is None:
             await refuse(websocket, CLOSE_GONE, "gone", "That shell has ended. Start a new one.")
             return
     else:
-        # Closed before the shell opens: a terminal lives for hours and must not hold a connection.
-        async with services.db_factory() as db:
-            sandboxes = await services.sandboxes(db, ticket.user_id)
         try:
-            found = await find_computer(ticket.workspace_id, settings=settings, sandboxes=sandboxes, start=False)
+            opened = await hub.open(ticket)
         except ComputerError as exc:
             await refuse(websocket, CLOSE_FAILED, "failed", str(exc))
             return
-        if not isinstance(found, Computer):
-            await refuse(websocket, CLOSE_AWAY, found.status, found.message)
-            return
-        try:
-            attachment = await hub.open(ticket, found.open_shell)
         except TerminalLimitError as exc:
             await refuse(websocket, CLOSE_AT_CAP, "too_many_terminals", str(exc))
             return
@@ -252,11 +253,12 @@ async def terminal_socket(websocket: WebSocket) -> None:
             log.warning("Opening terminal %s for session %s failed: %s", ticket.terminal_id, ticket.session_id, exc)
             await refuse(websocket, CLOSE_FAILED, "failed", "The shell couldn't start. Try again.")
             return
+        if isinstance(opened, NoComputer):
+            await refuse(websocket, CLOSE_AWAY, opened.status, opened.message)
+            return
+        attachment = opened
 
     await websocket.accept(subprotocol=TERMINAL_PROTOCOL)
-    await websocket.send_text(
-        json.dumps({"type": "ready", "terminal_id": attachment.terminal_id, "resumed": ticket.mode == "resume"})
-    )
     if ticket.mode == "resume":
         # The browser may have changed size while it was away.
         await attachment.resize(clamp_size(ticket.cols, ticket.rows))
@@ -277,13 +279,18 @@ async def pump(websocket: WebSocket, attachment: Attachment) -> None:
             with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
                 await task
         # Gone without a `close` message: the shell waits a while for the browser to come back.
-        attachment.detach()
+        await attachment.detach()
 
 
 async def send_output(websocket: WebSocket, attachment: Attachment) -> None:
-    """Send output as it comes; when the terminal ends, say how and close the socket with the matching code."""
+    """Say `ready` once attached, then send output as it comes; when the terminal ends, say how and close the socket
+    with the matching code."""
     while True:
         item = await attachment.next()
+        if isinstance(item, Ready):
+            ready = {"type": "ready", "terminal_id": attachment.terminal_id, "resumed": item.resumed}
+            await websocket.send_text(json.dumps(ready))
+            continue
         if isinstance(item, Output):
             if item.skipped:
                 await websocket.send_text(json.dumps({"type": "skipped"}))

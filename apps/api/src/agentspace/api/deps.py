@@ -1,6 +1,7 @@
-"""FastAPI dependencies shared by the routes: settings, database, user, store, provider, catalog, runs and queueing."""
+"""FastAPI dependencies shared by the routes: settings, database, user, rate limits, store, provider, catalog, runs and
+queueing."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -15,10 +16,11 @@ from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, Unknown
 from agentspace.auth import AuthUser, require_user
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
+from agentspace.rate_limits import BudgetName, RateLimiter
 from agentspace.runs import Claim, QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
 from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
-from agentspace.session.models import LOCAL_USER_ID, RunKind, SessionRow, UserRow
+from agentspace.session.models import LOCAL_USER_ID, RunKind, RunPriority, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.tasks.manager import TaskManager
 from agentspace.workspace.sandboxes import Sandboxes
@@ -68,6 +70,57 @@ async def get_user(db: DBDep, auth: Annotated[AuthUser | None, Depends(require_u
 
 
 UserDep = Annotated[UserRow, Depends(get_user)]
+
+
+def get_user_id(auth: Annotated[AuthUser | None, Depends(require_user)]) -> str:
+    """The caller's user id from their token alone, with no database read: for routes every tab polls (ADR-076).
+
+    Unlike `get_user` it doesn't save a first-time user's row, so it suits only routes that read the user's data.
+    """
+    return auth.id if auth else LOCAL_USER_ID
+
+
+UserIdDep = Annotated[str, Depends(get_user_id)]
+
+SPENDS = "__agentspace_budget__"
+"""The attribute `spends` puts on a route's function: the budget its requests spend."""
+
+
+# TS: a decorator factory: `@spends("runs")` returns the decorator; `[F: ...]` keeps the route function's own type.
+def spends[F: Callable[..., object]](budget: BudgetName) -> Callable[[F], F]:
+    """Mark a route as spending `budget` instead of `cheap` (ADR-085); put it under the route's own decorator."""
+
+    def mark(endpoint: F) -> F:
+        """Note the budget on the route's function, where `rate_limited` reads it."""
+        setattr(endpoint, SPENDS, budget)
+        return endpoint
+
+    return mark
+
+
+async def rate_limited(request: Request, user_id: UserIdDep) -> None:
+    """Spend a token of the caller's budget for this route (`cheap` unless it `spends` another), or 429 with
+    `Retry-After` past it (ADR-085).
+
+    It runs with the sign-in check, before the route's own dependencies: a refused request has touched nothing yet.
+    A stream counts once, when it opens.
+    """
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is None:
+        return
+    # The matched route's function, which the router puts in the scope before any dependency runs.
+    budget: BudgetName = getattr(request.scope.get("endpoint"), SPENDS, "cheap")
+    refused = await limiter.spend(user_id, budget)
+    if refused is None:
+        return
+    seconds = refused.retry_after
+    detail = {
+        "code": "rate_limited",
+        "message": f"Too many requests: try again in {seconds} s.",
+        "retry_after": seconds,
+        "budget": budget,
+    }
+    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail, headers={"Retry-After": str(seconds)})
 
 
 def get_store(db: DBDep, user: UserDep) -> SessionStore:
@@ -196,7 +249,7 @@ async def queue_run(
     claim: Claim | None = None,
 ) -> QueuedRun:
     """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy or agent deleted, 429 at the cap,
-    422 no work."""
+    422 no work. A request's run is a person's: they wait for it, so it goes ahead of background work (ADR-084)."""
     if session.agent_deleted and kind != "undo":
         # Running it as the default agent would quietly give it every tool (ADR-059 §2). Undo only puts files back.
         detail = refusal(
@@ -205,7 +258,9 @@ async def queue_run(
         )
         raise HTTPException(status.HTTP_409_CONFLICT, detail)
     try:
-        return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse, claim=claim)
+        return await runs.enqueue(
+            session, store, kind, priority=RunPriority.PERSON, prompt=prompt, refuse=refuse, claim=claim
+        )
     except SessionBusyError as exc:
         # TS: raising HTTPException ends the request with that status, like `throw new HTTPException(409)` in Hono.
         raise HTTPException(status.HTTP_409_CONFLICT, "This session is already running a prompt.") from exc

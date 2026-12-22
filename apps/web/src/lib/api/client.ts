@@ -2,7 +2,9 @@ import createClient from "openapi-fetch";
 
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
+import { noteRateLimit, rateLimitOf } from "./rate-limit";
 import type { components, paths } from "./schema";
+import { busyOf } from "./transfers";
 
 /** Typed client for the FastAPI backend, reached through the `/api` rewrite in next.config.ts. */
 export const api = createClient<paths>({ baseUrl: "/api" });
@@ -13,8 +15,18 @@ api.use({
     for (const [name, value] of Object.entries(await authHeaders())) request.headers.set(name, value);
     return request;
   },
-  onResponse: ({ response }) => {
+  onResponse: async ({ response }) => {
     if (response.status === 401) onSessionEnded();
+    // Over a rate limit (ADR-085): thrown like a network failure, so retries and polls wait it out; the notice says
+    // how long.
+    const refusal = await rateLimitOf(response);
+    if (refusal) {
+      noteRateLimit(refusal);
+      throw refusal;
+    }
+    // A big transfer the server had no room for (ADR-086): thrown so the request waits and asks again on its own.
+    const busy = await busyOf(response);
+    if (busy) throw busy;
     // An error without our JSON `detail` (a proxy's 502, a crash's plain-text 500) gets words a person can act on.
     if (!response.ok && !response.headers.get("content-type")?.includes("json")) {
       return new Response(JSON.stringify({ detail: statusMessage(response.status) }), {
@@ -48,8 +60,12 @@ export function statusMessage(status: number): string {
 }
 
 type Schemas = components["schemas"];
-export type Session = Schemas["SessionPublic"];
+// A chat as the list shows it, a page at a time, and the status polled in place of the list (ADR-076).
+export type SessionListItem = Schemas["SessionListItem"];
+export type SessionStatus = Schemas["SessionStatus"];
 export type SessionDetail = Schemas["SessionDetail"];
+/** What a chat's replies cost, summed by the server through `through` messages (ADR-077). */
+export type SessionUsage = Schemas["SessionUsage"];
 export type BranchPublic = Schemas["BranchPublic"];
 // A transcript message: the three the model reads plus the app's own, such as notices (ADR-008).
 export type Message = Schemas["AgentMessage"];
@@ -64,6 +80,8 @@ export type TaskResultMessage = Schemas["TaskResultMessage"];
 export type TurnSnapshot = Schemas["TurnSnapshotPublic"];
 export type FileChange = Schemas["FileChange"];
 export type UserMessage = Schemas["UserMessage"];
+/** An image going with a prompt: pasted bytes as a data URL, or the id of one the chat already stored (ADR-077). */
+export type ImageInput = Schemas["ImageInput"];
 export type AssistantMessage = Schemas["AssistantMessage"];
 export type ToolResultMessage = Schemas["ToolResultMessage"];
 export type ToolCall = Schemas["ToolCall"];

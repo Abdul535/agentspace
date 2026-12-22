@@ -36,7 +36,7 @@ curl -s localhost:8000/sessions/<id>
 
 Environment variables (or `.env`): `OPENROUTER_API_KEY`, `AGENTSPACE_DEFAULT_MODEL`
 (default `anthropic/claude-sonnet-5.5`), `AGENTSPACE_DEFAULT_PROVIDER`, `AGENTSPACE_DATA_DIR`,
-`AGENTSPACE_DATABASE_URL` (a `postgresql+asyncpg://` URL; `AGENTSPACE_DATABASE_POOL_SIZE` and `AGENTSPACE_DATABASE_STATEMENT_TIMEOUT_MS` tune its connections), `AGENTSPACE_MAX_TURNS`, `AGENTSPACE_MAX_OUTPUT_TOKENS` (default 8192; OpenRouter
+`AGENTSPACE_DATABASE_URL` (a `postgresql+asyncpg://` URL; `AGENTSPACE_DATABASE_POOL_SIZE` and `AGENTSPACE_DATABASE_STATEMENT_TIMEOUT_MS` tune its connections, `AGENTSPACE_DATABASE_TRANSACTION_POOLER_PORT` sends the pool through Supabase's transaction pooler and `AGENTSPACE_DATABASE_CONNECTION_BUDGET` caps them, ADR-081), `AGENTSPACE_MAX_TURNS`, `AGENTSPACE_MAX_OUTPUT_TOKENS` (default 8192; OpenRouter
 refuses a request whose cap is above what the key's remaining credit covers), `AGENTSPACE_ENABLE_BASH`
 (default `false`; gives sessions the `bash` tool, which runs commands unsandboxed as your user), `AGENTSPACE_ENABLE_WEB_TOOLS`
 (default `false`; gives `all`-preset sessions `web_fetch` and `web_search`, ADR-045), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (both set turns on a Langfuse trace per run, ADR-018;

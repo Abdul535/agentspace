@@ -3,6 +3,7 @@
 import { Loader2, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
+import { ChatPicker } from "@/components/schedules/chat-picker";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,8 +18,8 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DialogCloseButton, DiscardChanges, useUnsavedChanges } from "@/components/unsaved-changes";
-import type { ScheduleCreate, Session } from "@/lib/api/client";
-import { browserTimeZone, describeFrequency, type Preset, toFrequency } from "@/lib/schedules";
+import type { ScheduleCreate, SessionListItem } from "@/lib/api/client";
+import { browserTimeZone, describeFrequency, type Preset, SPREAD_MINUTES, toFrequency } from "@/lib/schedules";
 import { cn } from "@/lib/utils";
 
 type Kind = Preset["kind"];
@@ -30,24 +31,24 @@ const KINDS: { kind: Kind; label: string }[] = [
   { kind: "cron", label: "Custom (cron)" },
 ];
 
-// A native select styled like our inputs: keyboard and screen readers work with no extra code.
+// A native select styled like our inputs: keyboard and screen readers work with no extra code. The chat picker's
+// button wears it too.
 const selectClass =
   "h-8 w-full border border-input bg-card px-2 text-sm outline-none focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring disabled:opacity-50";
 
-// The dialog that schedules a prompt on one of the user's chats; the API's 422 says why a time is refused.
+// The dialog that schedules a prompt on one of the user's chats, `defaultChat` picked to begin with; the API's 422
+// says why a time is refused.
 export function ScheduleForm({
   open,
   onOpenChange,
-  sessions,
-  defaultSessionId,
+  defaultChat,
   pending,
   error,
   onCreate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  sessions: Session[];
-  defaultSessionId?: string;
+  defaultChat?: SessionListItem;
   pending: boolean;
   error?: string;
   onCreate: (body: ScheduleCreate) => void;
@@ -57,8 +58,7 @@ export function ScheduleForm({
       {/* Remounted on each open, so a new schedule starts from a clean form. */}
       {open && (
         <Fields
-          sessions={sessions}
-          defaultSessionId={defaultSessionId}
+          defaultChat={defaultChat}
           pending={pending}
           error={error}
           onCreate={onCreate}
@@ -71,22 +71,20 @@ export function ScheduleForm({
 
 // The dialog's content and its fields; kept apart so its state starts fresh each time the dialog opens.
 function Fields({
-  sessions,
-  defaultSessionId,
+  defaultChat,
   pending,
   error,
   onCreate,
   onCancel,
 }: {
-  sessions: Session[];
-  defaultSessionId?: string;
+  defaultChat?: SessionListItem;
   pending: boolean;
   error?: string;
   onCreate: (body: ScheduleCreate) => void;
   onCancel: () => void;
 }) {
-  const [firstSessionId] = useState(defaultSessionId ?? sessions[0]?.id ?? "");
-  const [sessionId, setSessionId] = useState(firstSessionId);
+  const [firstChat] = useState(defaultChat ?? null);
+  const [chat, setChat] = useState(firstChat);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [kind, setKind] = useState<Kind>("daily");
@@ -112,7 +110,7 @@ function Fields({
           ? "Enter a cron expression."
           : undefined;
   // Checked here so the button can say why it is off; the API checks the timing itself (e.g. every 5 minutes at most).
-  const missing = !sessionId
+  const missing = !chat
     ? "Pick a chat to run it on."
     : !name.trim()
       ? "Give it a name."
@@ -121,7 +119,7 @@ function Fields({
         : timingProblem;
   // Anything changed from how the form opened counts: a typed prompt and a picked time alike.
   const dirty =
-    sessionId !== firstSessionId ||
+    chat?.id !== firstChat?.id ||
     name !== "" ||
     prompt !== "" ||
     kind !== "daily" ||
@@ -137,8 +135,8 @@ function Fields({
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (missing || pending) return;
-    onCreate({ session_id: sessionId, name: name.trim(), prompt: prompt.trim(), frequency: toFrequency(preset), timezone });
+    if (missing || pending || !chat) return;
+    onCreate({ session_id: chat.id, name: name.trim(), prompt: prompt.trim(), frequency: toFrequency(preset), timezone });
   }
 
   return (
@@ -160,13 +158,7 @@ function Fields({
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="schedule-session">Chat</Label>
-          <select id="schedule-session" className={selectClass} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
-            {sessions.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.title ?? "Untitled chat"}
-              </option>
-            ))}
-          </select>
+          <ChatPicker id="schedule-session" value={chat} onChange={setChat} className={selectClass} />
         </div>
 
         <div className="flex flex-col gap-1.5">
@@ -271,6 +263,7 @@ function Fields({
                   : `${describeFrequency(toFrequency(preset))}, on your clock (${timezone}).`}
             {/* Only these two can be set to run more often than that. */}
             {(kind === "interval" || kind === "cron") && " At most every 5 minutes."}
+            {` Each run starts at the schedule's own moment, up to ${SPREAD_MINUTES} minutes after its time.`}
           </p>
         </fieldset>
 

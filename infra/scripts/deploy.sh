@@ -8,6 +8,7 @@
 # escape hatch.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
+source "$(dirname "$0")/deploy-count.sh"
 cd "$(git rev-parse --show-toplevel)"
 
 step "1/7 Check the commit"
@@ -130,12 +131,12 @@ echo "---------------------"
 
 step "5/7 Roll the workers onto $SHORT"
 # First, so the API (which no longer takes runs itself) never queues runs with no worker on the new code to take them.
-# 0 tasks only before the first deploy; after that the scaling policy owns the count (workers.tf).
-WORKER_COUNT="$(aws ecs describe-services --cluster "$CLUSTER" --services "$WORKER" --query 'services[0].desiredCount' --output text)"
-[[ "$WORKER_COUNT" == 0 ]] && START_ONE=(--desired-count 1) || START_ONE=()
+# Keeps the count the scaling policy set (workers.tf); below `workers_min` (a first deploy) it starts that many.
+WORKER_COUNT="$(deploy_count "$WORKER")"
+[[ -n "$WORKER_COUNT" ]] && START_WORKERS=(--desired-count "$WORKER_COUNT") || START_WORKERS=()
 # `${a[@]+...}`: expands an empty array safely under `set -u` in macOS's old bash 3.2.
 aws ecs update-service --cluster "$CLUSTER" --service "$WORKER" --task-definition "$WORKER_TASK_DEF_ARN" \
-  ${START_ONE[@]+"${START_ONE[@]}"} >/dev/null
+  ${START_WORKERS[@]+"${START_WORKERS[@]}"} >/dev/null
 # A busy worker is protected from being stopped, deploys included (ADR-038), so the old ones could hold the deploy
 # for up to an hour. Once the new workers run, lift it on the old ones: they get SIGTERM and drain like the API (their
 # runs get 100 s, then are marked interrupted, ADR-030 §3). Lifted again each round, in case one re-protected itself.
@@ -163,12 +164,15 @@ RUNNING_WORKER="$(aws ecs describe-services --cluster "$CLUSTER" --services "$WO
   die "ECS rolled the workers back to $RUNNING_WORKER: the new ones never started. Logs: aws logs tail $WORKER_LOG_GROUP --since 15m"
 
 step "6/7 Roll the API onto $SHORT"
-# desired-count 1 also starts the very first task: Terraform creates the service with 0 (ecs.tf).
-aws ecs update-service --cluster "$CLUSTER" --service "$APP" --task-definition "$TASK_DEF_ARN" --desired-count 1 >/dev/null
-echo "waiting for the new task to be healthy and the old one to drain (up to ~5 min)..."
+# Keeps the count the scaling policies set (ecs.tf, ADR-082); below `api_min` (a first deploy) it starts that many.
+API_COUNT="$(deploy_count "$APP")"
+[[ -n "$API_COUNT" ]] && START_API=(--desired-count "$API_COUNT") || START_API=()
+aws ecs update-service --cluster "$CLUSTER" --service "$APP" --task-definition "$TASK_DEF_ARN" \
+  ${START_API[@]+"${START_API[@]}"} >/dev/null
+echo "waiting for the new tasks to be healthy and the old ones to drain (up to ~5 min)..."
 aws ecs wait services-stable --cluster "$CLUSTER" --services "$APP"
 RUNNING="$(aws ecs describe-services --cluster "$CLUSTER" --services "$APP" --query 'services[0].deployments[?status==`PRIMARY`].taskDefinition | [0]' --output text)"
-[[ "$RUNNING" == "$TASK_DEF_ARN" ]] || die "ECS rolled back to $RUNNING: the new task never got healthy. Logs: aws logs tail $LOG_GROUP --since 15m"
+[[ "$RUNNING" == "$TASK_DEF_ARN" ]] || die "ECS rolled back to $RUNNING: the new tasks never got healthy. Logs: aws logs tail $LOG_GROUP --since 15m"
 
 if [[ "$ENV" == staging ]]; then
   step "7/7 Mark this code as ready for production"

@@ -1,15 +1,15 @@
 """The task manager (ADR-055): runs background work for tools and brings each result back to the model.
 
 A task is a `tasks` row plus an asyncio task in the process that started it; it outlives the run that started
-it. The process checks in for its tasks, and sweeps other processes' tasks whose check-ins stopped: those end
-`interrupted` and never run again. When a task ends, its result waits in the row until the holder of the
-session's run slot saves it into the transcript (`tasks/store.py`); if no run is going, the task queues one.
+it. The process checks in for its tasks, and sweeps tasks whose server went silent, in Postgres and in Redis
+(ADR-079): those end `interrupted` and never run again. When a task ends, its result waits in the row until the
+holder of the session's run slot saves it into the transcript (`tasks/store.py`); if no run is going, the task
+queues one.
 """
 
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import timedelta
 from typing import Literal
 
 from sqlalchemy import ColumnElement, func, update
@@ -21,7 +21,7 @@ from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import TextContent
 from agentspace.config import Settings
 from agentspace.runs import ABORT_WAIT_SECONDS, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
-from agentspace.session.models import SessionRow, UserRow
+from agentspace.session.models import RunPriority, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.tasks.models import TaskKind, TaskRow, TaskStatus
 from agentspace.tasks.port import Background, TaskLimitError, Work
@@ -109,6 +109,8 @@ class TaskManager:
     def open(self) -> None:
         """Start checking in, and take other servers' stop requests for this process's tasks."""
         self.runs.stop_task = self.stop_here
+        # Its tasks keep the process's word in Redis renewed, as its runs do (ADR-079).
+        self.runs.drives_tasks = self.busy
         self.background = [asyncio.create_task(self.keep_alive(), name="tasks:heartbeat")]
 
     def busy(self) -> bool:
@@ -263,8 +265,13 @@ class TaskManager:
                     if row is None or session is None or row.delivered_at is not None:
                         return
                     try:
+                        # Nobody is waiting on it: it queues as background work (ADR-084).
                         await self.runs.enqueue(
-                            session, SessionStore(db, session.user_id), "continue", refuse=task_results_only
+                            session,
+                            SessionStore(db, session.user_id),
+                            "continue",
+                            priority=RunPriority.BACKGROUND,
+                            refuse=task_results_only,
                         )
                         return
                     except RunRefusedError:
@@ -381,17 +388,21 @@ class TaskManager:
             await asyncio.sleep(self.runs.heartbeat_seconds)
 
     async def beat(self) -> None:
-        """One check-in and sweep."""
+        """One check-in and sweep, on the heartbeat's own connection (ADR-079), or the pool in a server that drives
+        no runs (ADR-082)."""
         before = dict(self.live)
-        async with self.db_factory() as db:
-            result = await db.exec(
-                update(TaskRow)
-                .where(col(TaskRow.owner) == self.runs.owner, RUNNING)
-                .values(heartbeat_at=func.now())
-                .returning(col(TaskRow.id))
-            )
-            alive = set(result.scalars().all())
-            await db.commit()
+        async with self.runs.beat_db() as db:
+            alive: set[str] = set()
+            if before:
+                # Only the tasks it drives: one whose end it couldn't save must go stale, so a sweep reports it.
+                result = await db.exec(
+                    update(TaskRow)
+                    .where(col(TaskRow.owner) == self.runs.owner, RUNNING, col(TaskRow.id).in_(list(before)))
+                    .values(heartbeat_at=func.now())
+                    .returning(col(TaskRow.id))
+                )
+                alive = set(result.scalars().all())
+                await db.commit()
             await self.sweep(db)
         for task_id, live in before.items():
             # Swept while we were silent: another server already reported it, so stop driving it.
@@ -406,14 +417,19 @@ class TaskManager:
         status: TaskStatus = "interrupted",
         by: StoppedBy | None = None,
     ) -> int:
-        """End the running tasks whose server went silent (among `where`), and deliver what they leave; how many."""
-        stale = col(TaskRow.heartbeat_at) < func.now() - timedelta(seconds=self.runs.stale_seconds)
+        """End the running tasks whose server went silent (among `where`), and deliver what they leave; how many.
+
+        Silent as for runs: no check-in in Postgres and no word in Redis (`RunManager.silent`). Commits `db` either way.
+        """
+        silent = await self.runs.silent(db, TaskRow, list(self.live), *where)
+        if silent is None:
+            return 0
         stopped = status == "stopped"
         text = f"Stopped by {'you' if by == 'model' else 'the user'}." if stopped else INTERRUPTED_TEXT
         # One statement: row locks hand each stale task to one sweeper, so it is reported once.
         result = await db.exec(
             update(TaskRow)
-            .where(RUNNING, stale, *where)
+            .where(silent)
             .values(
                 status=status,
                 ended_at=func.now(),
@@ -421,12 +437,25 @@ class TaskManager:
                 notify=not stopped,
                 delivered_at=func.now() if by == "model" else None,
             )
-            .returning(col(TaskRow.id), col(TaskRow.session_id))
+            .returning(
+                col(TaskRow.id),
+                col(TaskRow.session_id),
+                col(TaskRow.owner),
+                func.extract("epoch", func.now() - col(TaskRow.heartbeat_at)),
+            )
         )
         swept = result.all()
         await db.commit()
-        for task_id, session_id in swept:
-            log.warning("Task %s of session %s lost its server; ended as %s", task_id, session_id, status)
+        # shortcut: logged, not counted like swept runs (`RunsSwept`); add a metric if tasks get swept on their own.
+        for task_id, session_id, owner, silent_seconds in swept:
+            log.warning(
+                "Task %s of session %s ended as %s: its server %s was silent for %.0f s",
+                task_id,
+                session_id,
+                status,
+                owner,
+                silent_seconds,
+            )
             if not stopped:
                 self.deliver_later(session_id, task_id)
         return len(swept)

@@ -1,5 +1,6 @@
 """The FastAPI app: wires settings, the database and the routers together."""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -9,8 +10,10 @@ from fastapi import Depends, FastAPI
 from agentspace.api.agents import router as agents_router
 from agentspace.api.branches import router as branches_router
 from agentspace.api.composio_apps import router as composio_apps_router
+from agentspace.api.deps import rate_limited
 from agentspace.api.export import router as export_router
 from agentspace.api.files import router as files_router
+from agentspace.api.images import router as images_router
 from agentspace.api.mcp_servers import callback_router as mcp_callback_router
 from agentspace.api.mcp_servers import router as mcp_router
 from agentspace.api.memories import router as memories_router
@@ -29,13 +32,18 @@ from agentspace.api.snapshots import router as snapshots_router
 from agentspace.api.tasks import router as tasks_router
 from agentspace.api.terminal import router as terminal_router
 from agentspace.api.terminal import socket_router as terminal_socket_router
+from agentspace.api.transfers import Transfers
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
 from agentspace.encryption import load_server_secret
+from agentspace.metrics import cloudwatch
+from agentspace.open_streams import CountOpenStreams, OpenStreams
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
+from agentspace.rate_limits import RateLimiter, limiter_client
 from agentspace.services import open_services
+from agentspace.terminal.computer import Computer, NoComputer, find_computer
 from agentspace.terminal.hub import TerminalHub
 from agentspace.terminal.store import TerminalStore
 from agentspace.worker import Worker
@@ -53,7 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Startup: the shared services (`services.py`), and the in-process worker in dev. Shutdown: the drain."""
         if app.state.auth is None:
             log.warning("AGENTSPACE_SUPABASE_URL is not set: no login, anyone who reaches the API can use it.")
-        async with open_services(settings) as services:
+        # An API server whose runs are left to workers drives none, so it opens no heartbeat connection (ADR-082).
+        async with open_services(settings, drives_runs=settings.embedded_worker) as services:
             # TS: app.state is like Express's app.locals: values every request can reach.
             app.state.services = services
             app.state.settings = settings
@@ -62,11 +71,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.runs = services.runs
             app.state.tasks = services.tasks
             app.state.mcp = services.mcp
+            # Each user's request budgets (ADR-085), counted on a Redis client of their own: a flood of requests waits
+            # for its connections, never for the command client's, which run starts, Stop and terminals need (ADR-087).
+            limiter_redis = limiter_client(settings.redis_url) if settings.enable_rate_limits else None
+            app.state.rate_limiter = (
+                RateLimiter(limiter_redis, settings.redis_prefix, settings.rate_budgets, redis_url=settings.redis_url)
+                if limiter_redis is not None
+                else None
+            )
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
-            # This server's in-browser terminals (ADR-062); leaving the block ends them, before Redis closes.
+            # The in-browser terminals this server runs or serves (ADR-062, ADR-080); leaving the block hands their
+            # sandbox shells to other servers and ends the ones on this machine, before Redis closes.
             store = TerminalStore(services.redis, settings.redis_prefix, max_per_user=settings.max_terminals_per_user)
+
+            async def computer(user_id: str, workspace_id: str) -> Computer | NoComputer:
+                """Where a user's terminal runs, found without waking anything."""
+                # Closed before the vendor calls: a terminal lives for hours and must not hold a connection.
+                async with services.db_factory() as db:
+                    sandboxes = await services.sandboxes(db, user_id)
+                return await find_computer(workspace_id, settings=settings, sandboxes=sandboxes, start=False)
+
             hub = TerminalHub(
                 store,
+                services.hub,
+                find=computer,
                 idle_seconds=settings.terminal_idle_seconds,
                 reconnect_seconds=settings.terminal_reconnect_seconds,
             )
@@ -74,13 +102,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             worker = Worker.from_services(services) if settings.embedded_worker else None
             if worker is not None:
                 worker.open()
+            # The open streams, which the API's autoscaling reads beside its CPU (ADR-082).
+            streams: OpenStreams = app.state.open_streams
+            reporting = (
+                asyncio.create_task(
+                    streams.report(cloudwatch, settings.worker_metrics_namespace, settings.worker_metrics_seconds),
+                    name="api:open-streams",
+                )
+                if settings.worker_metrics == "cloudwatch"
+                else None
+            )
             try:
                 async with hub:
                     yield
             finally:
+                if reporting is not None:
+                    reporting.cancel()
+                    # TS: like Promise.allSettled: waits for it to stop without rethrowing its cancellation.
+                    await asyncio.gather(reporting, return_exceptions=True)
                 # Stop taking runs first; leaving `open_services` then drains the ones going (ADR-030 §3).
                 if worker is not None:
                     await worker.close()
+                if limiter_redis is not None:
+                    await limiter_redis.aclose()
 
     app = FastAPI(title="agentspace", lifespan=lifespan)
     # Set here, not in lifespan, so tests can swap in a verifier with their own keys (ADR-024).
@@ -88,17 +132,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Live previews (ADR-061): one port cache for the routes and the local proxy, so the two agree.
     app.state.preview_watch = PortWatch()
     app.state.preview_signer = PreviewSigner(load_server_secret(settings.secret_key, settings.data_dir))
+    # The big transfers this server sends at once (ADR-086); set here, so a test can count or lower them.
+    app.state.transfers = Transfers(settings.max_transfers, wait=settings.transfer_wait_seconds)
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:
         """For load balancers and uptime checks; the only route open without a sign-in."""
         return {"status": "ok"}
 
-    # Every other route needs a signed-in user (a no-op in local mode).
-    signed_in = [Depends(require_user)]
+    # Every other route needs a signed-in user (a no-op in local mode), and spends a token of their budget for it
+    # (ADR-085): the routes left out work before a sign-in, and none of them can be told apart by address (§3).
+    signed_in = [Depends(require_user), Depends(rate_limited)]
     app.include_router(sessions_router, dependencies=signed_in)
     app.include_router(export_router, dependencies=signed_in)
     app.include_router(outputs_router, dependencies=signed_in)
+    app.include_router(images_router, dependencies=signed_in)
     app.include_router(snapshots_router, dependencies=signed_in)
     app.include_router(files_router, dependencies=signed_in)
     app.include_router(previews_router, dependencies=signed_in)
@@ -127,6 +175,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.add_middleware(
             PreviewProxy, settings=settings, signer=app.state.preview_signer, watch=app.state.preview_watch
         )
+    # Added last, so it wraps everything, the preview proxy too: a stream holds this server whoever answers it.
+    app.state.open_streams = OpenStreams()
+    app.add_middleware(CountOpenStreams, streams=app.state.open_streams)
     return app
 
 

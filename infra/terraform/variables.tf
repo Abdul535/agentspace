@@ -76,12 +76,64 @@ variable "workers_max" {
   description = "Most worker tasks the scaling policy may run; caps the bill and the load on Postgres and Redis."
   type        = number
   default     = 4
+  validation {
+    condition     = var.workers_max >= var.workers_min
+    error_message = "workers_max must be at least workers_min."
+  }
 }
 
 variable "worker_slots" {
   description = "Runs one worker task drives at once (AGENTSPACE_WORKER_CONCURRENCY)."
   type        = number
   default     = 8
+}
+
+variable "api_min" {
+  description = "Fewest API tasks the scaling policies keep (ecs.tf, ADR-082). Two, so when a task crashes or is stopped, another is already serving and its streams resume there at once."
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.api_min >= 1
+    error_message = "api_min must be at least 1."
+  }
+}
+
+variable "api_max" {
+  description = "Most API tasks the scaling policies may run (ecs.tf, ADR-082); caps the bill. Each task has its own database pool, so the database budget (database.tf) limits how high it can go."
+  type        = number
+  default     = 4
+  validation {
+    condition     = var.api_max >= var.api_min
+    error_message = "api_max must be at least api_min."
+  }
+}
+
+variable "db_pool_size" {
+  description = "Database connections each API and worker task keeps open, and as many more when it's busy (AGENTSPACE_DATABASE_POOL_SIZE). Counted in the database budget (database.tf)."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.db_pool_size >= 1
+    error_message = "db_pool_size must be at least 1."
+  }
+}
+
+variable "db_transaction_pooler" {
+  description = "Send each task's pool through Supabase's transaction pooler (port 6543 on DATABASE_URL's host), where every task shares a few Postgres connections, instead of the session pooler, where each is a Postgres connection of its own (ADR-081)."
+  type        = bool
+  default     = false
+}
+
+variable "db_session_clients" {
+  description = "Clients the session pooler (DATABASE_URL) serves at once, each one a Postgres connection: the project's Pool Size (Supabase → Database → Settings → Connection pooling; 15 by default up to the Medium compute size)."
+  type        = number
+  default     = 15
+}
+
+variable "db_transaction_clients" {
+  description = "Clients the transaction pooler serves at once: the project's Max Client Connections (Supabase → Database → Settings → Connection pooling; 200 on the Nano and Micro compute sizes, 400 on Small)."
+  type        = number
+  default     = 200
 }
 
 variable "alert_email" {

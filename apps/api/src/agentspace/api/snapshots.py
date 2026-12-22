@@ -8,7 +8,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep, TasksDep, queue_run
+from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep, TasksDep, queue_run, spends
 from agentspace.api.sessions import RUN_EVENTS, no_transform, stream
 from agentspace.runs import QueuedRun
 from agentspace.session.db import release
@@ -94,6 +94,7 @@ BUSY: dict[int | str, dict] = {409: {"description": "A run is going; wait for it
     responses={**RUN_EVENTS, **BUSY},
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def undo_turn(
     queued: Annotated[QueuedRun, Depends(queue_undo)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:

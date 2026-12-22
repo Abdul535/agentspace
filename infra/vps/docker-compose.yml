@@ -21,6 +21,12 @@ x-app-environment: &app-environment
   # Migrations run as their own step in deploy.sh, before the new code starts.
   AGENTSPACE_AUTO_MIGRATE: "false"
   AGENTSPACE_SHUTDOWN_GRACE_SECONDS: "100"
+  # Requests and runs through the transaction pooler, on port 6543 of DATABASE_URL's host; each heartbeat and the
+  # migration stay on the session pooler, whose 15 connections (the Pool Size) are the budget (ADR-081).
+  AGENTSPACE_DATABASE_TRANSACTION_POOLER_PORT: "6543"
+  # Each process's share of those 15: 2 kept free (the migration, a person), the rest split between the api and the
+  # worker. A process whose own settings could open more refuses to start.
+  AGENTSPACE_DATABASE_CONNECTION_BUDGET: "6"
 
 services:
   # A one-off: `docker compose run --rm migrate`. The profile keeps `up` from starting it.

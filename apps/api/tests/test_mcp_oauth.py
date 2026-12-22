@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from test_egress import FakeDns
 from test_mcp import ADMIN_TOKEN
 from test_mcp_http import URL, FakeRemoteServer
+from transcript import transcript
 
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import ToolCall
@@ -255,7 +256,7 @@ def run_echo(client: TestClient, fake: FakeProvider, session_id: str | None = No
         text_reply("Done."),
     ]
     client.post(f"/sessions/{session_id}/messages", json={"content": "echo"})
-    saved = client.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(client, session_id)
     return [m for m in saved if m["role"] == "tool_result"][-1]
 
 

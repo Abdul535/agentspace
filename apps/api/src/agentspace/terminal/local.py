@@ -156,6 +156,10 @@ class LocalTerminal:
             await self._proc.wait()
         self._close()
 
+    async def detach(self) -> None:
+        """A shell on this server's machine can't outlive its server, so leaving it kills it."""
+        await self.kill()
+
     def _kill_session(self, sig: signal.Signals) -> None:
         """Signal every process in the shell's process group; a program that left it with `setsid` escapes."""
         with contextlib.suppress(ProcessLookupError, PermissionError):

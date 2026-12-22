@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { RELEASE_EVENT } from "@/lib/motion";
 
@@ -14,6 +14,11 @@ const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
  * they scroll up. It opens at the bottom, follows anything that grows (streamed text, a tool's output, an image
  * loading), and `jumpToLatest` brings a reader who scrolled up back down. Pass the refs to the scrolling element and
  * to the content inside it.
+ *
+ * Whatever grows or shrinks above the first message shown (older messages loading, the row that loads them), that
+ * message stays where it was on screen, so the reader doesn't lose their place (ADR-077). Messages mark their place
+ * with `data-seq`. The scroller needs `overflow-anchor: none`: the browser's own anchoring would add its shift to ours,
+ * and skips a scroller at the very top, where loading older messages starts.
  */
 export function useStickToBottom() {
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
@@ -21,6 +26,23 @@ export function useStickToBottom() {
   // A ref for the observers, which run outside React; state for drawing "Jump to latest".
   const pinned = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
+  // The first message on the page at the last render, and how far down the content it sat.
+  const anchor = useRef<{ seq: string; top: number } | null>(null);
+
+  // After every render and before paint, so the reader never sees a frame of older messages pushing theirs down. Not
+  // only when the oldest message changes: the messages can first appear a render after they load.
+  useLayoutEffect(() => {
+    if (!scroller || !content) return;
+    // How far down the scrolled content an element sits, whatever the scroll position.
+    const depth = (el: HTMLElement) =>
+      el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const before = anchor.current;
+    const moved = before && content.querySelector<HTMLElement>(`[data-seq="${before.seq}"]`);
+    const shift = before && moved ? depth(moved) - before.top : 0;
+    if (shift !== 0) scroller.scrollBy({ top: shift, behavior: "instant" });
+    const first = content.querySelector<HTMLElement>("[data-seq]");
+    anchor.current = first ? { seq: first.dataset.seq ?? "", top: depth(first) } : null;
+  });
 
   useEffect(() => {
     if (!scroller || !content) return;

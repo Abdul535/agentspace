@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { authHeaders } from "@/lib/auth/browser";
 
 import { api, errorMessage } from "./client";
+import { rateLimitWait } from "./rate-limit";
 import type { components } from "./schema";
 import { HttpError, readSse } from "./stream";
 
@@ -114,7 +115,9 @@ export async function* followNumbers(streamId: string, signal: AbortSignal): Asy
       if (signal.aborted || err instanceof HttpError || attempt >= MAX_RECONNECTS) throw err;
       attempt += 1;
       yield { type: "reconnecting", attempt, maxAttempts: MAX_RECONNECTS };
-      await new Promise((resolve) => setTimeout(resolve, RECONNECT_DELAY_MS));
+      // Refused over a rate limit: not before its budget is back (ADR-085).
+      const delay = Math.max(RECONNECT_DELAY_MS, rateLimitWait(err) ?? 0);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 }

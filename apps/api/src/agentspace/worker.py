@@ -1,20 +1,22 @@
 """Workers: take queued runs and drive them, apart from the API's requests (ADR-037).
 
-A worker takes the oldest queued run while it has a free slot, builds the run's loop
-from the database (session, the user's key, their MCP servers) and hands it to the
-run manager, which drives it exactly as ADR-029 describes. An idle worker waits on
-the queue's doorbell, and looks at the queue anyway every few seconds in case a ring
-was lost. It runs inside the API in dev (`AGENTSPACE_EMBEDDED_WORKER`), or alone as
-`agentspace-worker` (`main` below), the same image with another command.
+A worker takes the next queued run while it has a free slot, people's before background
+ones (ADR-084), builds the run's loop from the database (session, the user's key, their
+MCP servers) and hands it to the run manager, which drives it exactly as ADR-029
+describes. Background runs get only a share of its slots, so the rest are always there
+for people. An idle worker waits on the queue's doorbell, and looks at the queue anyway
+every few seconds in case a ring was lost. It runs inside the API in dev
+(`AGENTSPACE_EMBEDDED_WORKER`), or alone as `agentspace-worker` (`main` below), the same
+image with another command.
 """
 
 import asyncio
-import json
 import logging
+import math
 import signal
-import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
+from typing import Literal
 
 from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
@@ -32,6 +34,7 @@ from agentspace.config import get_settings
 from agentspace.encryption import SecretError
 from agentspace.memory.recall import RunMemory
 from agentspace.memory.reflector import Reflector
+from agentspace.metrics import MetricSink, cloudwatch
 from agentspace.outputs.store import OutputStore
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
@@ -39,7 +42,7 @@ from agentspace.schedules.scheduler import Scheduler
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.keys import read_key
-from agentspace.session.models import SessionRow
+from agentspace.session.models import RunPriority, SessionRow
 from agentspace.session.store import SessionStore
 from agentspace.skills.shelf import load_shelf
 from agentspace.subagents import BuildLoop, KnownModels, Subagents
@@ -47,10 +50,6 @@ from agentspace.tools.web_search import TAVILY
 from agentspace.undo.store import SnapshotStore
 
 log = logging.getLogger(__name__)
-
-# Where a worker's metrics go: one JSON object per report; stdout in production, a list in tests.
-type MetricSink = Callable[[dict[str, object]], None]
-
 
 # How often an idle worker lifts its scale-in protection, and a busy one checks it is due for renewal.
 GUARD_SECONDS = 15.0
@@ -112,19 +111,24 @@ def recipe_builder(services: Services) -> BuildLoop:
                         emit=emit,
                     )
                     # Only a resent prompt is answered: a branch from a tool call waits for the user's Continue.
-                    resent = any(isinstance(m, UserMessage) for m in run.messages[session.branched_at or 0 :])
+                    # `branched_at` is a transcript position; the run's history starts at `run.start` (ADR-077).
+                    after_copy = max(0, (session.branched_at or 0) - run.start)
+                    resent = any(isinstance(m, UserMessage) for m in run.messages[after_copy:])
                     if not (resent and can_continue(build_context(run.messages))):
                         reason = "done" if copied else "error"
                         await emit(AgentEndEvent(reason=reason, new_messages=run.messages[run.history_size :]))
                         return
                 if session.agent_deleted:
                     # The API refuses these too; this covers an agent deleted after the run was queued (ADR-059 §2).
+                    # Given back first, here and below: saving the failure takes the run's own connection (ADR-074).
+                    await release(db)
                     await fail_visibly(emit, session, agent_deleted(session))
                     return
                 try:
                     provider = (await services.providers(db, session.user_id))(session.provider)
                 except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
                     # The API checked the key when it queued the run; it changed since. Say so in the chat.
+                    await release(db)
                     await fail_visibly(emit, session, refusal(session.provider, exc))
                     return
                 compact = run.kind == "compact"
@@ -138,6 +142,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                     row = await db.get(AgentRow, session.agent_id)
                     if row is None or row.user_id != session.user_id:
                         # Deleted between reading the session and here: the same refusal as above.
+                        await release(db)
                         await fail_visibly(emit, session, agent_deleted(session))
                         return
                     agent = AgentPolicy.of(row, servers)
@@ -252,10 +257,10 @@ async def fail_visibly(emit: Emit, session: SessionRow, text: str) -> None:
     await emit(AgentEndEvent(reason="error", new_messages=[message]))
 
 
-def cloudwatch(record: dict[str, object]) -> None:
-    """Write one metric record to stdout, where the container's log driver sends it to CloudWatch Logs."""
-    sys.stdout.write(json.dumps(record) + "\n")
-    sys.stdout.flush()
+def background_slots(concurrency: int, share: float) -> int:
+    """How many of a worker's slots background runs may hold at once (ADR-084): their share, and at least one."""
+    # At least one, or a one-slot worker would never start a schedule's run.
+    return max(1, math.floor(concurrency * share))
 
 
 def metric_record(stats: QueueStats, in_flight: int, slots: int, namespace: str) -> dict[str, object]:
@@ -270,6 +275,7 @@ def metric_record(stats: QueueStats, in_flight: int, slots: int, namespace: str)
                     "Metrics": [
                         {"Name": "QueuedRuns", "Unit": "Count"},
                         {"Name": "OldestQueuedSeconds", "Unit": "Seconds"},
+                        {"Name": "OldestBackgroundSeconds", "Unit": "Seconds"},
                         {"Name": "RunsInFlight", "Unit": "Count"},
                         {"Name": "WorkerSlots", "Unit": "Count"},
                     ],
@@ -279,6 +285,7 @@ def metric_record(stats: QueueStats, in_flight: int, slots: int, namespace: str)
         "Service": "worker",
         "QueuedRuns": stats.queued,
         "OldestQueuedSeconds": round(stats.oldest_seconds, 1),
+        "OldestBackgroundSeconds": round(stats.oldest_background_seconds, 1),
         "RunsInFlight": in_flight,
         "WorkerSlots": slots,
     }
@@ -293,6 +300,7 @@ class Worker:
         build: BuildLoop,
         *,
         concurrency: int = 8,
+        background_share: float = 0.5,
         poll_seconds: float = 2.0,
         metrics_seconds: float = 60.0,
         metrics: MetricSink | None = None,
@@ -304,6 +312,8 @@ class Worker:
         self.runs = runs
         self.build = build
         self.concurrency = concurrency
+        self.background_slots = background_slots(concurrency, background_share)
+        """The most background runs (and their subagents) it drives at once; the other slots wait for people."""
         self.poll_seconds = poll_seconds
         self.metrics_seconds = metrics_seconds
         self.metrics = metrics
@@ -327,6 +337,7 @@ class Worker:
             runs,
             recipe_builder(services),
             concurrency=settings.worker_concurrency,
+            background_share=settings.worker_background_share,
             poll_seconds=settings.worker_poll_seconds,
             metrics_seconds=settings.worker_metrics_seconds,
             metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
@@ -373,14 +384,17 @@ class Worker:
             await self.guard.aclose()
 
     async def serve(self) -> None:
-        """Take and start runs until closed: at most `concurrency` at once, oldest queued first."""
+        """Take and start runs until closed: at most `concurrency` at once, people's first (ADR-084)."""
         while not self.stopping.is_set():
             try:
-                if len(self.runs.runs) >= self.concurrency:
+                room = self.room()
+                if room == "none":
                     await self.until(self.slot_freed())
                     continue
-                run = await self.runs.take()
+                run = await self.runs.take(people_only=room == "people")
                 if run is None:
+                    # A background run that ends here frees its share again; the next look (a ring, or within
+                    # `poll_seconds`) takes the next one. Background work can wait that long.
                     await self.until(self.runs.log.wait_for_ring(self.poll_seconds))
                     continue
                 log.info("Took run %s of session %s", run.run_id, run.session_id)
@@ -392,6 +406,19 @@ class Worker:
                 # The database or Redis blinked: try again shortly rather than stop taking runs for good.
                 log.exception("Taking a queued run failed")
                 await self.until(asyncio.sleep(1))
+
+    # TS: Literal["any", "people", "none"] is the union type "any" | "people" | "none".
+    def room(self) -> Literal["any", "people", "none"]:
+        """What a free slot of this worker can take now (ADR-084): any run, only a person's, or nothing."""
+        background = sum(1 for run in self.runs.runs.values() if run.priority == RunPriority.BACKGROUND)
+        people = len(self.runs.runs) - background
+        # Subagents never wait for a slot (ADR-052), so background runs' ones can push them past their share; what is
+        # past it doesn't count against people's slots, or a few scheduled runs with subagents would fill them all.
+        if people + min(background, self.background_slots) >= self.concurrency:
+            return "none"
+        if background >= self.background_slots or people + background >= self.concurrency:
+            return "people"
+        return "any"
 
     async def until(self, waiting: Awaitable[object]) -> None:
         """Wait for `waiting`, or until the worker is closed, whichever comes first."""
@@ -442,7 +469,12 @@ async def run_worker() -> None:
     async with open_services(settings) as services:
         worker = Worker.from_services(services)
         worker.open()
-        log.info("Worker %s taking runs, %d at a time", services.runs.owner, worker.concurrency)
+        log.info(
+            "Worker %s taking runs, %d at a time, %d of them background",
+            services.runs.owner,
+            worker.concurrency,
+            worker.background_slots,
+        )
         await stop.wait()
         log.info("Stopping: no new runs; letting %d run(s) finish", len(services.runs.runs))
         await worker.close()

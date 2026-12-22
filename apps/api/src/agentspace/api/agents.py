@@ -19,7 +19,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from agentspace.agents.draft import AgentDraft, DraftError, DraftOptions, Option, draft_agent
 from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
-from agentspace.api.deps import DBDep, ProviderLookupDep, SettingsDep, UserDep, provider_or_refusal
+from agentspace.api.deps import DBDep, ProviderLookupDep, SettingsDep, UserDep, provider_or_refusal, spends
 from agentspace.config import Settings
 from agentspace.memory.tool import MemoryTool
 from agentspace.session.models import McpServerRow, SessionRow, UserRow, utcnow
@@ -284,6 +284,7 @@ async def get_agent_options(db: DBDep, user: UserDep, settings: SettingsDep) -> 
 
 
 @router.post("/draft")
+@spends("runs")
 async def draft(
     body: DraftRequest, db: DBDep, user: UserDep, settings: SettingsDep, lookup: ProviderLookupDep
 ) -> AgentDraft:

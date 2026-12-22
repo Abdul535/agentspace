@@ -12,12 +12,19 @@ Everything Daytona-specific lives here; the spike's findings (ADR-004) shape it:
 
 import asyncio
 import contextlib
+import gc
+import hashlib
 import logging
 import shlex
+import time
 import uuid
-from collections.abc import AsyncGenerator, Mapping
+import weakref
+from collections import OrderedDict
+from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
+import aiohttp
 from daytona import (
     AsyncDaytona,
     AsyncSandbox,
@@ -62,11 +69,27 @@ TERMINAL_COLUMNS = 400
 # The largest piece of input sent as one WebSocket message. Measured on a real sandbox (2026-12-02): a
 # 64,000-byte message got through, a 70,000-byte one closed the terminal with no exit code. Halved for margin.
 TERMINAL_FRAME_BYTES = 32 * 1024
+# The most clients kept for keys nobody is using right now, the least recently used closed first (ADR-083). A client
+# holds 1.4 MB, mostly its two TLS contexts with the CA bundle loaded, so 100 are about 140 MB of a 1 GB task; a key
+# whose client was closed pays about 17 ms of CPU and a TLS handshake for a new one. Clients in use don't count.
+# shortcut: each client builds TLS contexts of its own; share one (about 25 KB a client) if 100 prove too few.
+IDLE_CLIENTS_KEPT = 100
+# A client nobody has used for this long is closed: as long as an idle MCP server is kept (`mcp_idle_seconds`).
+CLIENT_IDLE_SECONDS = 600
+# Closing a client may take this long; its event socket alone may wait 5 s for its tasks.
+CLOSE_TIMEOUT_SECONDS = 10
+# Every this many closed clients, a full garbage collection runs. A closed client leaves its TLS contexts (1.4 MB) in
+# the SDK's reference cycles, and Python's own collections, which count objects rather than bytes, let 1.5 GB of them
+# wait in a soak of 5,000 keys. So at most about 70 MB wait, for a pause of about 50 ms (300,000 objects).
+COLLECT_AFTER_CLOSES = 50
 
 # States a sandbox passes through on its way to running or stopped; we wait them out.
 _WAKING = {SandboxState.CREATING, SandboxState.STARTING, SandboxState.RESTORING, SandboxState.RESUMING}
 _SLEEPING = {SandboxState.STOPPING, SandboxState.ARCHIVING, SandboxState.PAUSING}
 _ASLEEP = {SandboxState.STOPPED, SandboxState.ARCHIVED, SandboxState.PAUSED}
+
+# Session deletions still in flight; kept here so they aren't garbage-collected mid-call.
+_forgetting: set[asyncio.Task[None]] = set()
 
 
 @asynccontextmanager
@@ -94,9 +117,11 @@ async def _vendor_call(what: str, timeout: float = CALL_TIMEOUT_SECONDS) -> Asyn
 class DaytonaBox:
     """A running Daytona sandbox, behind the `Box` port."""
 
-    def __init__(self, sandbox: AsyncSandbox) -> None:
-        """Wraps an SDK sandbox that is already started."""
+    def __init__(self, sandbox: AsyncSandbox, lease: "DaytonaSandboxes | None" = None) -> None:
+        """Wraps an SDK sandbox that is already started; holding `lease`, the `DaytonaSandboxes` that found it, keeps
+        its client open while this box lives (ADR-083)."""
         self._sandbox = sandbox
+        self._lease = lease  # never read: holding it is the point
 
     @property
     def id(self) -> str:
@@ -117,6 +142,28 @@ class DaytonaBox:
         async with _vendor_call("download", TRANSFER_TIMEOUT_SECONDS):
             data = await self._sandbox.fs.download_file(path)
         return data or b""  # the SDK types an empty file's body as None
+
+    async def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """The file's bytes as the SDK streams them (64 KB reads), never all of it in memory; each wait for a piece
+        bounded by `CALL_TIMEOUT_SECONDS`, so a stalled sandbox fails instead of hanging the download."""
+        # The SDK's own timeout is per read, not for the whole download, which a slow browser may stretch to minutes.
+        stream = await self._sandbox.fs.download_file_stream(path, timeout=CALL_TIMEOUT_SECONDS)
+        try:
+            while True:
+                async with _vendor_call("download", CALL_TIMEOUT_SECONDS):
+                    try:
+                        piece = await anext(stream, None)
+                    # The SDK maps errors only for its whole-file calls: a stream's surface as aiohttp's own.
+                    except aiohttp.ClientError as exc:
+                        log.warning("Daytona download failed: %s", exc)
+                        raise ToolError(f"The sandbox failed (download): {type(exc).__name__}. Try again.") from exc
+                if piece is None:
+                    return
+                yield piece
+        finally:
+            # Ends the SDK's HTTP request at once when the browser stops reading.
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
 
     async def size(self, path: str) -> int:
         """From the file's info."""
@@ -188,7 +235,22 @@ class DaytonaBox:
             # Cancelled or failed before the trap ran: the group may still be running, so kill it now.
             if not finished:
                 await self._kill(pidfile)
-            _forget_session(self._sandbox, session)
+            self._forget(session)
+
+    def _forget(self, session: str) -> None:
+        """Delete a finished command's Daytona session without making the tool call wait for it."""
+
+        async def forget() -> None:
+            """One bounded delete; a leftover session goes when the sandbox stops. Holds this box, so its client too."""
+            try:
+                async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                    await self._sandbox.process.delete_session(session)
+            except (TimeoutError, DaytonaError) as exc:
+                log.warning("Deleting Daytona session %s in %s failed: %s", session, self.id, exc)
+
+        task = asyncio.create_task(forget())
+        _forgetting.add(task)
+        task.add_done_callback(_forgetting.discard)
 
     async def _kill(self, pidfile: str) -> None:
         """Kill a command's process group by its pid file; best effort, since the run goes on either way."""
@@ -203,11 +265,17 @@ class DaytonaBox:
             log.warning("Killing a Daytona command in %s failed: %s", self.id, exc)
 
     async def terminal(
-        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+        self,
+        *,
+        cwd: str,
+        env: Mapping[str, str],
+        on_output: OnBytes,
+        size: TerminalSize | None = None,
+        name: str | None = None,
     ) -> "DaytonaTerminal":
         """A new PTY session; `env` goes as a WebSocket subprotocol, never in the URL (the SDK's own choice)."""
         start = size or TerminalSize(cols=TERMINAL_COLUMNS, rows=24)
-        session = f"agentspace-{uuid.uuid4().hex}"
+        session = name or f"agentspace-{uuid.uuid4().hex}"
         async with _vendor_call("open a terminal"):
             handle = await self._sandbox.process.create_pty_session(
                 id=session,
@@ -216,7 +284,14 @@ class DaytonaBox:
                 envs=dict(env) or None,
                 pty_size=PtySize(cols=start.cols, rows=start.rows),
             )
-        return DaytonaTerminal(self._sandbox, handle, session)
+        return DaytonaTerminal(self._sandbox, handle, session, self._lease)
+
+    async def attach_terminal(self, name: str, *, on_output: OnBytes) -> "DaytonaTerminal":
+        """Connect to the PTY session `name` again. Spike (ADR-080): a session outlives its connection and takes several
+        at once, but replays nothing; an unknown or killed one fails with "PTY session ... not found"."""
+        async with _vendor_call("reconnect to a terminal"):
+            handle = await self._sandbox.process.connect_pty_session(name, on_output)
+        return DaytonaTerminal(self._sandbox, handle, name, self._lease)
 
     async def preview_url(self, port: int, *, expires_in: int) -> str:
         """A signed preview URL: `https://<port>-<token>.<daytona proxy>`, its token in the host (ADR-061 spike)."""
@@ -228,11 +303,15 @@ class DaytonaBox:
 class DaytonaTerminal:
     """One open PTY session, behind the `Terminal` port."""
 
-    def __init__(self, sandbox: AsyncSandbox, handle: AsyncPtyHandle, session: str) -> None:
-        """Wraps a connected SDK handle; `session` is its id, used to kill it."""
+    def __init__(
+        self, sandbox: AsyncSandbox, handle: AsyncPtyHandle, session: str, lease: "DaytonaSandboxes | None" = None
+    ) -> None:
+        """Wraps a connected SDK handle; `session` is its id, used to kill it; `lease` keeps the client open while this
+        terminal lives, which may be hours (ADR-083)."""
         self._sandbox = sandbox
         self._handle = handle
         self._session = session
+        self._lease = lease  # never read: holding it is the point
         self._sending = asyncio.Lock()
 
     async def send(self, data: bytes) -> None:
@@ -281,6 +360,10 @@ class DaytonaTerminal:
             log.info("Killing Daytona terminal %s in %s: %s", self._session, self._sandbox.id, exc)
         await self._handle.disconnect()
 
+    async def detach(self) -> None:
+        """Close the socket only: the PTY session keeps running in the sandbox for another to attach to."""
+        await self._handle.disconnect()
+
 
 class ExitMarker:
     """Takes a command's stdout, passes it on, and picks out the `<nonce>:<code>` line its exit trap prints."""
@@ -326,28 +409,12 @@ class ExitMarker:
         self._pending = ""
 
 
-# Session deletions still in flight; kept here so they aren't garbage-collected mid-call.
-_forgetting: set[asyncio.Task[None]] = set()
-
-
-def _forget_session(sandbox: AsyncSandbox, session: str) -> None:
-    """Delete a finished command's Daytona session without making the tool call wait for it."""
-
-    async def forget() -> None:
-        """One bounded delete; a leftover session goes when the sandbox stops."""
-        try:
-            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
-                await sandbox.process.delete_session(session)
-        except (TimeoutError, DaytonaError) as exc:
-            log.warning("Deleting Daytona session %s in %s failed: %s", session, sandbox.id, exc)
-
-    task = asyncio.create_task(forget())
-    _forgetting.add(task)
-    task.add_done_callback(_forgetting.discard)
-
-
 class DaytonaSandboxes:
-    """Finds, creates and wakes Daytona sandboxes by name, behind the `Sandboxes` port."""
+    """Finds, creates and wakes Daytona sandboxes by name, behind the `Sandboxes` port.
+
+    One from `DaytonaAccounts.for_key` is a lease on its client (ADR-083): every box and terminal made through it holds
+    it, so the client stays open while any of them lives.
+    """
 
     home = "/home/daytona"
     """The default snapshot's user home (spike: the work dir)."""
@@ -364,7 +431,7 @@ class DaytonaSandboxes:
                 sandbox = await self._client.get(name)
             except DaytonaNotFoundError:
                 return None
-        return Found(DaytonaBox(sandbox), running=sandbox.state == SandboxState.STARTED)
+        return Found(DaytonaBox(sandbox, self), running=sandbox.state == SandboxState.STARTED)
 
     async def create(self, name: str, labels: Mapping[str, str]) -> DaytonaBox:
         """A new started sandbox; `SandboxNameTakenError` if one with this name already exists."""
@@ -383,7 +450,7 @@ class DaytonaSandboxes:
             if isinstance(exc.__cause__, DaytonaConflictError):
                 raise SandboxNameTakenError(name) from exc
             raise
-        return DaytonaBox(sandbox)
+        return DaytonaBox(sandbox, self)
 
     async def start(self, name: str) -> DaytonaBox:
         """Wake the sandbox called `name`, waiting out a stop or start already under way."""
@@ -408,36 +475,126 @@ class DaytonaSandboxes:
                 await sandbox.update_network_settings(domain_allow_list=self._allow_list())
             elif self._spec.network == "blocked":
                 await sandbox.update_network_settings(network_block_all=True)
-        return DaytonaBox(sandbox)
+        return DaytonaBox(sandbox, self)
 
     def _allow_list(self) -> str | None:
         """Daytona's comma-separated domain allow list, when the spec asks for one."""
         return ",".join(self._spec.allowed_domains) if self._spec.network == "allow_list" else None
 
 
+# Makes the client of one API key; tests pass a fake.
+# TS: type Connect = (apiKey: string) => AsyncDaytona
+type Connect = Callable[[str], AsyncDaytona]
+
+
+def _connect(api_key: str) -> AsyncDaytona:
+    """The SDK's client of the account `api_key` opens."""
+    return AsyncDaytona(DaytonaConfig(api_key=api_key))
+
+
+# TS: `eq=False` keeps comparing by identity, as with a class instance; a plain dataclass compares field by field.
+@dataclass(eq=False)
+class _Account:
+    """One key's client, and how many leases on it (`DaytonaSandboxes`) are alive."""
+
+    index: str
+    """A hash of the key, the cache's index: the raw key is never a dictionary key that a log could print."""
+    client: AsyncDaytona
+    users: int = 0
+    idle_since: float = 0.0
+    """When its last lease went; meaningful only while `users` is 0."""
+
+
 class DaytonaAccounts:
     """One `DaytonaSandboxes` per API key, so each user's sandboxes live on their own Daytona account (ADR-072).
 
-    A client is kept until the process ends, also after its key is replaced: a run, a terminal or an MCP server may
-    still be using it.
+    A key keeps its client between calls, in a bounded cache (ADR-083). `for_key` hands out a lease on it, which every
+    box and terminal made through it holds, so a run, a terminal or an MCP server keeps the client for as long as it
+    lives. A client is closed only once no lease on it is alive: at most `IDLE_CLIENTS_KEPT` such idle clients are
+    kept, each for at most `CLIENT_IDLE_SECONDS`, so the client of a replaced key ages out. Shutdown closes them all.
     """
 
-    # shortcut: never evicts; add idle eviction when one process serves many thousands of keys between deploys.
-
-    def __init__(self, spec: SandboxSpec) -> None:
-        """`spec` says how every user's new sandboxes are made."""
+    def __init__(
+        self, spec: SandboxSpec, *, connect: Connect = _connect, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        """`spec` says how every user's new sandboxes are made; tests swap `connect` and `clock`."""
         self._spec = spec
-        self._clients: dict[str, AsyncDaytona] = {}
+        self._connect = connect
+        self._clock = clock
+        # TS: like a Map, which keeps insertion order too; `move_to_end` makes an entry the newest.
+        self._accounts: OrderedDict[str, _Account] = OrderedDict()
+        """By `_Account.index`, least recently used first."""
+        self._closing: set[asyncio.Task[None]] = set()
+        self._closed_since_collection = 0
 
     def for_key(self, api_key: str) -> DaytonaSandboxes:
-        """The account `api_key` opens; its connections are shared by everything that uses the same key."""
-        client = self._clients.get(api_key)
-        if client is None:
-            client = self._clients[api_key] = AsyncDaytona(DaytonaConfig(api_key=api_key))
-        return DaytonaSandboxes(client, self._spec)
+        """The account `api_key` opens, on the one client every caller with this key shares. Call it on the event loop.
+
+        The client counts the answer as a user until it, and every box and terminal made through it, is garbage.
+        """
+        loop = asyncio.get_running_loop()  # first: without a loop, nothing may be counted
+        index = hashlib.sha256(api_key.encode()).hexdigest()
+        account = self._accounts.get(index)
+        if account is None:
+            account = self._accounts[index] = _Account(index, self._connect(api_key))
+        self._accounts.move_to_end(index)
+        account.users += 1
+        lease = DaytonaSandboxes(account.client, self._spec)
+        # The garbage collector may free the lease on any thread; the count only changes on the event loop's.
+        # TS: like registering the lease with a FinalizationRegistry: the callback runs once it is garbage.
+        released = weakref.finalize(lease, _call_soon, loop, self._release, account)
+        released.atexit = False  # nothing left to count once the process exits
+        self._trim()
+        return lease
+
+    def _release(self, account: _Account) -> None:
+        """A lease on `account` is gone; with none left, its client is idle from now."""
+        if self._accounts.get(account.index) is not account:
+            return  # closed at shutdown already
+        account.users -= 1
+        if account.users == 0:
+            account.idle_since = self._clock()
+            self._accounts.move_to_end(account.index)
+            self._trim()
+
+    def _trim(self) -> None:
+        """Close the idle clients past `IDLE_CLIENTS_KEPT`, least recently used first, and any idle for too long."""
+        idle = [account for account in self._accounts.values() if account.users == 0]  # least recently used first
+        extra = len(idle) - IDLE_CLIENTS_KEPT
+        now = self._clock()
+        for account in idle:
+            if extra <= 0 and now - account.idle_since < CLIENT_IDLE_SECONDS:
+                break  # the rest went idle later
+            extra -= 1
+            del self._accounts[account.index]
+            task = asyncio.create_task(self._close_client(account), name="daytona-client-close")
+            self._closing.add(task)
+            task.add_done_callback(self._closed)
+
+    async def _close_client(self, account: _Account) -> None:
+        """Close one client's connections; a failure is only logged, since the client is dropped either way."""
+        try:
+            async with asyncio.timeout(CLOSE_TIMEOUT_SECONDS):
+                await account.client.close()
+        except Exception as exc:  # noqa: BLE001 — whatever the SDK raises on its way out
+            log.warning("Closing the Daytona client of key %s… failed: %s", account.index[:8], exc)
+
+    def _closed(self, task: asyncio.Task[None]) -> None:
+        """A dropped client is closed; every `COLLECT_AFTER_CLOSES` of them, free what they left in reference cycles."""
+        self._closing.discard(task)
+        self._closed_since_collection += 1
+        if self._closed_since_collection >= COLLECT_AFTER_CLOSES:
+            self._closed_since_collection = 0
+            gc.collect()
 
     async def close(self) -> None:
-        """Close every client's connections; one that fails doesn't keep the others open."""
-        clients = list(self._clients.values())
-        self._clients.clear()
-        await asyncio.gather(*(client.close() for client in clients), return_exceptions=True)
+        """Close every client, in use or not, and wait for those already closing; one failing doesn't stop the rest."""
+        accounts = list(self._accounts.values())
+        self._accounts.clear()
+        await asyncio.gather(*(self._close_client(account) for account in accounts), *self._closing)
+
+
+def _call_soon(loop: asyncio.AbstractEventLoop, callback: Callable[[_Account], None], account: _Account) -> None:
+    """Run `callback(account)` on `loop`'s thread, from whichever thread the garbage collector freed a lease in."""
+    with contextlib.suppress(RuntimeError):  # the loop has closed: the process is stopping
+        loop.call_soon_threadsafe(callback, account)

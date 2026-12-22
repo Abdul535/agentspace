@@ -1,6 +1,6 @@
 # ADR-026 — Users bring their own key; a cap on runs at once
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by ADR-085 (requests are limited, per user in the API rather than at the load balancer: three budgets in Redis, past which the API answers 429 with `Retry-After`)
 - **Date:** 2026-11-21
 - **Deciders:** project owner
 

@@ -281,10 +281,15 @@ async def test_a_create_waits_for_one_in_flight_so_both_cant_pass_the_limit(
             await first.exec(select(UserRow).where(UserRow.id == "alice").with_for_update())
             first.add(PromptTemplateRow(user_id="alice", name="a", body="A"))
             await first.flush()
-            alice = await second.get(UserRow, "alice")
-            assert alice is not None
-            body = templates_api.PromptTemplateCreate(name="b", body="B")
-            racing = asyncio.create_task(templates_api.create_template(body, second, alice))
+
+            async def second_create() -> object:
+                """The second request, in a task of its own as on a server, with its own connection."""
+                alice = await second.get(UserRow, "alice")
+                assert alice is not None
+                body = templates_api.PromptTemplateCreate(name="b", body="B")
+                return await templates_api.create_template(body, second, alice)
+
+            racing = asyncio.create_task(second_create())
             await asyncio.sleep(0.3)
             assert not racing.done(), "the second create should wait for the first one's lock"
             await first.commit()

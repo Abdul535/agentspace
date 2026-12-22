@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 
 from agentspace.ai.key_check import KeyVerdict, check_daytona_key, check_openrouter_key, check_tavily_key
 from agentspace.ai.providers import PROVIDER_LABELS, PROVIDERS
-from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep, spends
 from agentspace.config import Settings
+from agentspace.session.db import release
 from agentspace.session.keys import list_keys, save_key
 from agentspace.session.models import ProviderKeyRow
 from agentspace.tools.web_search import TAVILY, TAVILY_LABEL
@@ -105,6 +106,7 @@ async def list_provider_keys(db: DBDep, user: UserDep, settings: SettingsDep) ->
 
 
 @router.put("/{provider}")
+@spends("sandbox")
 async def save_provider_key(
     provider: str,
     body: ProviderKeySave,
@@ -117,6 +119,8 @@ async def save_provider_key(
     """Check the key with the provider, then add or replace it. A key the provider refuses is not saved."""
     require_known(provider, settings)
     api_key = body.api_key.strip()
+    # The check calls the provider, seconds at worst: no connection is held meanwhile (ADR-074).
+    await release(db)
     verdict = await check(provider, api_key)
     if verdict == "invalid":
         label = KEY_LABELS.get(provider, provider)

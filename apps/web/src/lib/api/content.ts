@@ -1,6 +1,7 @@
 import type { components } from "./schema";
 
-/** An image block in a user message or tool result, inline as base64 (ADR-015). */
+/** An image block in a user message or tool result: its stored copy's `id` (ADR-077), or, in a message saved before
+ * that or not saved yet, its bytes inline as base64 (ADR-015). */
 export type ImageContent = components["schemas"]["ImageContent"];
 type UserContent = components["schemas"]["UserContent"];
 
@@ -19,9 +20,14 @@ export function imagesOf(content: Content): ImageContent[] {
   return content.filter((block): block is ImageContent => block.type === "image");
 }
 
-/** An image block as a `data:` URL an `<img>` can show. */
+/** An image block's inline bytes as a `data:` URL an `<img>` can show; a stored image shows through `useImageSrc`. */
 export function imageSrc(image: ImageContent): string {
-  return `data:${image.mime_type};base64,${image.data}`;
+  return `data:${image.mime_type};base64,${image.data ?? ""}`;
+}
+
+/** An image block as a prompt sends it again (an edit resent in a branch): its stored copy's id, or its bytes. */
+export function resendable(image: ImageContent): components["schemas"]["ImageInput"] {
+  return image.id ? { id: image.id } : { data: imageSrc(image) };
 }
 
 /** A prompt as typed, with its images as data URLs, shown until the server sends back the saved message. */

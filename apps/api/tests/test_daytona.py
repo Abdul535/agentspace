@@ -1,13 +1,21 @@
-"""The Daytona adapter: the exit-code marker offline, and the real lifecycle when DAYTONA_API_KEY is set (ADR-035)."""
+"""The Daytona adapter: the exit-code marker and streamed downloads offline, and the real lifecycle when
+DAYTONA_API_KEY is set (ADR-035)."""
 
+import asyncio
 import contextlib
 import os
 import uuid
+from collections.abc import AsyncGenerator
+from types import SimpleNamespace
+from typing import Any
 
+import aiohttp
 import pytest
 from daytona import AsyncDaytona, DaytonaConfig, DaytonaError
 
-from agentspace.workspace.daytona import DaytonaSandboxes, ExitMarker
+from agentspace.agent.tool import ToolError
+from agentspace.workspace import daytona as daytona_adapter
+from agentspace.workspace.daytona import DaytonaBox, DaytonaSandboxes, ExitMarker
 from agentspace.workspace.sandbox import Box
 from agentspace.workspace.sandboxes import SandboxNameTakenError, SandboxSpec, ensure
 
@@ -50,6 +58,74 @@ async def test_text_that_only_looks_like_the_start_of_a_marker_is_passed_on() ->
 
 async def test_a_different_nonce_is_ordinary_output() -> None:
     assert feed(["\nzzz:1\n"]) == ("\nzzz:1\n", None)
+
+
+class StreamingFs:
+    """The SDK's `fs.download_file_stream`, sending `pieces` then raising `error` (or waiting forever, `stall`)."""
+
+    def __init__(self, pieces: list[bytes], error: Exception | None = None, *, stall: bool = False) -> None:
+        """What the stream sends, then how it ends."""
+        self.pieces = pieces
+        self.error = error
+        self.stall = stall
+        self.closed = False
+
+    async def download_file_stream(self, path: str, timeout: int) -> AsyncGenerator[bytes]:
+        """A stream that makes its request lazily, like the SDK's."""
+
+        async def stream() -> AsyncGenerator[bytes]:
+            """The pieces, then the ending; notes when it is closed."""
+            try:
+                for piece in self.pieces:
+                    yield piece
+                if self.stall:
+                    await asyncio.Event().wait()
+                if self.error is not None:
+                    raise self.error
+            finally:
+                self.closed = True
+
+        return stream()
+
+
+def streaming_box(fs: StreamingFs) -> DaytonaBox:
+    """A `DaytonaBox` over a fake SDK sandbox with only a file system."""
+    sandbox: Any = SimpleNamespace(id="sandbox-1", fs=fs)
+    return DaytonaBox(sandbox)
+
+
+async def test_a_streamed_download_passes_the_pieces_on_as_they_come() -> None:
+    fs = StreamingFs([b"one", b"two"])
+    assert [piece async for piece in streaming_box(fs).download_stream("/f")] == [b"one", b"two"]
+    assert fs.closed
+
+
+async def test_a_download_that_breaks_midway_is_a_tool_error_not_an_sdk_one() -> None:
+    # The SDK maps errors for its whole-file calls only: a stream's surface as aiohttp's own.
+    fs = StreamingFs([b"one"], aiohttp.ClientPayloadError("Response payload is not completed"))
+    stream = streaming_box(fs).download_stream("/f")
+    assert await anext(stream) == b"one"
+    with pytest.raises(ToolError, match=r"The sandbox failed \(download\): ClientPayloadError"):
+        await anext(stream)
+    assert fs.closed
+
+
+async def test_a_stalled_download_fails_instead_of_hanging(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daytona_adapter, "CALL_TIMEOUT_SECONDS", 0.05)
+    fs = StreamingFs([b"one"], stall=True)
+    stream = streaming_box(fs).download_stream("/f")
+    assert await anext(stream) == b"one"
+    with pytest.raises(ToolError, match=r"didn't answer in time \(download\)"):
+        await anext(stream)
+    assert fs.closed
+
+
+async def test_a_download_the_browser_leaves_ends_the_sdk_stream_at_once() -> None:
+    fs = StreamingFs([b"one", b"two", b"three"])
+    stream = streaming_box(fs).download_stream("/f")
+    assert await anext(stream) == b"one"
+    await stream.aclose()
+    assert fs.closed
 
 
 DAYTONA_KEY = os.environ.get("DAYTONA_API_KEY")

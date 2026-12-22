@@ -3,9 +3,11 @@
 import re
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from agentspace.api.deps import StoreDep
+from agentspace.api.deps import StoreDep, spends
+from agentspace.api.transfers import BUSY_RESPONSE, ClosingStreamingResponse, transfer_slot
+from agentspace.blobs import BlobGoneError, StorageError, open_bytes
 from agentspace.outputs.store import owned_output
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
@@ -21,6 +23,8 @@ FILE_RESPONSES: dict[int | str, dict] = {
         "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
     },
     404: {"description": "No such output, or it is someone else's."},
+    502: {"description": "The file store failed; try again."},
+    **BUSY_RESPONSE,
 }
 
 
@@ -30,16 +34,28 @@ def disposition(name: str) -> str:
     return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
 
 
-@router.get("/{output_id}", response_class=Response, responses=FILE_RESPONSES)
+# A counted transfer (ADR-086): the slot is held until the last piece is sent.
+@router.get("/{output_id}", response_class=Response, responses=FILE_RESPONSES, dependencies=[Depends(transfer_slot)])
+@spends("sandbox")
 async def download_output(output_id: str, store: StoreDep) -> Response:
-    """The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's."""
+    """The output's bytes with its sniffed type, sandboxed and sent as a download a piece at a time, from the file
+    store or its row; 404 unless it's the caller's."""
     row = await owned_output(store.db, store.user_id, output_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This file no longer exists.")
-    return Response(
-        content=row.data,
+    try:
+        # Gives the request's connection back first: none is held while the file store answers or the bytes go out.
+        pieces = await open_bytes(store.db, row)
+    except BlobGoneError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This file no longer exists.") from exc
+    except StorageError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return ClosingStreamingResponse(
+        pieces,
         media_type=row.mime_type,
         headers={
+            # Known before the first byte, so the browser shows progress and a cut-off body reads as cut.
+            "Content-Length": str(row.size),
             "Content-Disposition": disposition(row.name),
             "Content-Security-Policy": SANDBOX_CSP,
             "X-Content-Type-Options": "nosniff",

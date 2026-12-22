@@ -1,9 +1,10 @@
-"""The `output_files` table (ADR-056): the bytes of each file the model showed the user, immutable once saved."""
+"""The `output_files` table (ADR-056): each file the model showed the user, immutable once saved; its bytes are an
+object in the file store, or in the row itself (ADR-086)."""
 
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Column, Index, LargeBinary
+from sqlalchemy import CheckConstraint, Column, Index, LargeBinary
 from sqlmodel import Field, SQLModel
 
 from agentspace.session.models import utcnow
@@ -16,6 +17,8 @@ class OutputFileRow(SQLModel, table=True):
     __table_args__ = (
         # The session's total, summed against its cap on every save.
         Index("output_files_by_session", "session_id"),
+        # The bytes are in exactly one place: the row, or the bucket object it names.
+        CheckConstraint("(data IS NULL) <> (object_key IS NULL)", name="output_files_bytes_in_one_place"),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -27,6 +30,9 @@ class OutputFileRow(SQLModel, table=True):
     mime_type: str
     size: int
     sha256: str
-    # shortcut: bytes live in Postgres under a per-session cap; move to object storage if outputs outgrow it.
-    data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    data: bytes | None = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
+    """The bytes, when they are kept here: no file store is set (local mode), it failed at save, or the row is older
+    than the store (ADR-086). Read through `agentspace.blobs`, never directly."""
+    object_key: str | None = None
+    """The bytes' object in the file store (`<user>/<session>/outputs/<id>`); None when `data` holds them."""
     created_at: datetime = Field(default_factory=utcnow)

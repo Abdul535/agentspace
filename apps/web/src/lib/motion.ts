@@ -17,7 +17,7 @@ export const RELEASE_EVENT = "stick-to-bottom:release";
 const SETTLE_MS = 100;
 
 // The nearest ancestor that scrolls: its box is what "in view" means for a card inside it.
-function scrollParent(el: HTMLElement): HTMLElement | null {
+export function scrollParent(el: HTMLElement): HTMLElement | null {
   for (let parent = el.parentElement; parent; parent = parent.parentElement) {
     if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
   }

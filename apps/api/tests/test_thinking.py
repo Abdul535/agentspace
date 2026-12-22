@@ -8,6 +8,7 @@ import httpx
 import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
+from transcript import transcript
 
 from agentspace.agent.compaction import estimate_tokens
 from agentspace.agent.events import MessageStartEvent, MessageUpdateEvent
@@ -196,5 +197,5 @@ def test_the_thinking_level_is_stored_switched_and_sent_with_each_run(client: Te
     fake.replies = [text_reply("Hi.")]
     client.post(f"{url}/messages", json={"content": "hi"})
     assert fake.contexts[-1].thinking_level == "high"
-    notices = [m["text"] for m in client.get(url).json()["messages"] if m["role"] == "notice"]
+    notices = [m["text"] for m in transcript(client, session["id"]) if m["role"] == "notice"]
     assert notices == ["Switched thinking from low to high"]

@@ -1,6 +1,6 @@
 # ADR-056 — Multimodal output: `show_file` copies a workspace file into an output the chat shows
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by ADR-086 (§1: with a bucket set, an output's bytes are an object in it and the row keeps its key; object storage is no longer "not built")
 - **Date:** 2026-12-14
 - **Deciders:** project owner
 

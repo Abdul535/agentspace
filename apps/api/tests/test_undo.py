@@ -14,6 +14,7 @@ import pytest
 from fakes import use_fakes
 from fastapi.testclient import TestClient
 from test_sandboxes import FakeSandboxes
+from transcript import transcript
 
 import agentspace.agent.run_recipe
 from agentspace.agent.messages import FileUndoMessage, UndoneFile, undo_note
@@ -100,7 +101,7 @@ def test_undoing_a_turn_removes_the_file_it_made_and_tells_the_model(
     assert files_of(snapshot, "files") == [("notes.md", "added")]
     assert files_of(snapshot) == [("notes.md", "added")] and snapshot["later_turns"] == 0
     # The control sits under the turn: from its prompt to its last reply.
-    messages = client.get(f"/sessions/{session_id}").json()["messages"]
+    messages = transcript(client, session_id)
     assert snapshot["start_index"] == 1 and snapshot["end_index"] == len(messages)
 
     events = undo(client, session_id, snapshot["id"])
@@ -108,11 +109,10 @@ def test_undoing_a_turn_removes_the_file_it_made_and_tells_the_model(
     assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "done"
     assert not (workspace / "notes.md").exists()
     assert snapshots(client, session_id)[0]["status"] == "undone"
-    detail = client.get(f"/sessions/{session_id}").json()
-    last = detail["messages"][-1]
+    last = transcript(client, session_id)[-1]
     assert last["role"] == "file_undo" and last["files"] == [{"path": "notes.md", "change": "added"}]
     # An undo at the end of the transcript never makes the agent owe a reply.
-    assert detail["can_continue"] is False
+    assert client.get(f"/sessions/{session_id}").json()["can_continue"] is False
 
     # The next prompt tells the model what went back, before the prompt itself.
     fake.replies = [text_reply("Noted.")]
@@ -162,7 +162,7 @@ def test_undoing_an_older_turn_undoes_the_later_ones_too(
 
     assert not (workspace / "a.txt").exists() and not (workspace / "b.txt").exists()
     assert [s["status"] for s in snapshots(client, session_id)] == ["undone", "undone"]
-    assert client.get(f"/sessions/{session_id}").json()["messages"][-1]["turns"] == 2
+    assert transcript(client, session_id)[-1]["turns"] == 2
 
 
 def test_undo_is_refused_while_a_run_is_going_and_twice_for_the_same_turn(

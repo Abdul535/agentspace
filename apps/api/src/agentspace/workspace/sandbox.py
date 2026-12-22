@@ -20,7 +20,7 @@ from typing import Protocol
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, PathKind, too_big
+from agentspace.workspace import MAX_LINE_BYTES, SPAWN_NAME, DirEntry, FileStream, PathKind, too_big
 from agentspace.workspace.file_lock import key_lock
 from agentspace.workspace.paths import OutsideWorkspaceError
 
@@ -76,6 +76,14 @@ class Terminal(Protocol):
         """End it and every process in it, and close the connection; best effort, never raises."""
         ...
 
+    async def detach(self) -> None:
+        """Close this connection but leave the shell running, for another to attach to (`Box.attach_terminal`).
+
+        A shell that can't outlive its connection (one on the API server's own machine) is killed instead. Best
+        effort, never raises; `wait` then returns None.
+        """
+        ...
+
 
 class Box(Protocol):
     """One running sandbox: files by absolute path, and commands.
@@ -94,6 +102,13 @@ class Box(Protocol):
 
     async def download(self, path: str) -> bytes:
         """The whole file at `path`, which must exist and be a file."""
+        ...
+
+    def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """The file at `path`, which must exist and be a file, a piece at a time as the vendor sends it (ADR-086).
+
+        Nothing is asked for until the first piece is; close it when stopping early, to end the vendor's stream.
+        """
         ...
 
     async def size(self, path: str) -> int:
@@ -117,14 +132,28 @@ class Box(Protocol):
         ...
 
     async def terminal(
-        self, *, cwd: str, env: Mapping[str, str], on_output: OnBytes, size: TerminalSize | None = None
+        self,
+        *,
+        cwd: str,
+        env: Mapping[str, str],
+        on_output: OnBytes,
+        size: TerminalSize | None = None,
+        name: str | None = None,
     ) -> Terminal:
         """Open an interactive shell in `cwd`, `env` added to its environment, its output going to `on_output`.
 
         `size` is the terminal's starting size; None is a wide one for programs nobody watches (MCP servers).
+        `name` names the shell in the sandbox, for `attach_terminal`; None picks a unique one.
 
         `env` travels outside the URL and the command line (Daytona: a WebSocket subprotocol), so secrets
         stay out of access logs and `ps`. The terminal stays open until it is killed or its shell exits.
+        """
+        ...
+
+    async def attach_terminal(self, name: str, *, on_output: OnBytes) -> Terminal:
+        """A new connection to the running shell `name`, from now on: what it printed before is not sent again.
+
+        Raises `ToolError` when there is no such shell (it exited, was killed, or the sandbox stopped).
         """
         ...
 
@@ -220,6 +249,21 @@ class SandboxWorkspace:
                 if max_bytes is not None and (size := await box.size(target)) > max_bytes:
                     raise too_big(path, size, max_bytes)
                 return await box.download(target)
+
+    async def open_read(self, path: str, *, max_bytes: int) -> FileStream:
+        """Checked like `read_bytes`, then streamed from the sandbox; over `max_bytes` it is never downloaded."""
+        target = self._readable(path)
+        box = await self._get_box()
+        match await box.kind(target):
+            case None:
+                raise ToolError(f"File not found: {path}")
+            case "dir":
+                raise ToolError(f"{path} is a directory, not a file.")
+            case "file":
+                size = await box.size(target)
+                if size > max_bytes:
+                    raise too_big(path, size, max_bytes)
+                return FileStream(size, _first_bytes(box.download_stream(target), size))
 
     async def list_dir(self, path: str) -> list[DirEntry]:
         """The folder's entries, or the same `ToolError`s as `LocalWorkspace`."""
@@ -506,3 +550,18 @@ def _normalize(root: str, path: str) -> str:
 def _within(path: str, folder: str) -> bool:
     """Whether `path` is `folder` or inside it (both normalized)."""
     return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+async def _first_bytes(pieces: AsyncGenerator[bytes], size: int) -> AsyncGenerator[bytes]:
+    """The stream's first `size` bytes, so a file that grew after it was sized can't pass the cap it was checked
+    against; the stream is closed at the end, or when the reader stops early."""
+    try:
+        left = size
+        if left > 0:
+            async for piece in pieces:
+                yield piece[:left]
+                left -= len(piece)
+                if left <= 0:
+                    break
+    finally:
+        await pieces.aclose()

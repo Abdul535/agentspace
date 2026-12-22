@@ -203,7 +203,7 @@ class Subagents:
         if isinstance(child, ToolResult):
             return child
         try:
-            run = await self.runs.start_child(child, UserMessage(content=args.task))
+            run = await self.runs.start_child(child, UserMessage(content=args.task), priority=parent.priority)
         except TooManyRunsError as exc:
             runs = "1 run" if exc.limit == 1 else f"{exc.limit} runs"
             return refused(
@@ -284,7 +284,7 @@ class Subagents:
         """
         mentioned = {
             block.name.casefold(): block.agent_id
-            for message in parent.messages
+            for message in [*parent.earlier, *parent.messages]  # a mention from before a summary still counts
             if isinstance(message, UserMessage)
             for block in mentions_of(message.content)
             if block.kind == "agent" and block.agent_id

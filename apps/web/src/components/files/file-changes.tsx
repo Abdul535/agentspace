@@ -5,9 +5,10 @@ import { ArrowLeft, ChevronRight, FileX, GitCompareArrows, LoaderCircle } from "
 import { AwayState, ErrorRetry, FileIcon } from "@/components/files/workspace-states";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { FileChange, Message, TurnSnapshot } from "@/lib/api/client";
+import type { FileChange, TurnSnapshot } from "@/lib/api/client";
 import { textOf } from "@/lib/api/content";
 import { FileGoneError, useTurnDiff } from "@/lib/api/files";
+import type { ShownMessage } from "@/lib/api/transcript";
 import { cn } from "@/lib/utils";
 
 /** One file of one turn, picked in the Changes list. */
@@ -22,14 +23,15 @@ export const CHANGE_LABEL: Record<FileChange["change"], { word: string; dot: str
 
 // The request a turn answered, so a group says which one it was.
 // start_index is the first message the run added, so the prompt sits just before it; a Resume run
-// adds none, so walk back to the nearest prompt (the request it carried on with).
-function promptOf(messages: Message[], snapshot: TurnSnapshot): string {
-  for (let i = Math.min(snapshot.start_index, messages.length - 1); i >= 0; i--) {
-    const message = messages[i];
+// adds none, so walk back to the nearest prompt (the request it carried on with). Null when it's in the part of the
+// chat not loaded yet (ADR-077).
+function promptOf(messages: ShownMessage[], snapshot: TurnSnapshot): string | null {
+  for (let i = messages.findLastIndex((m) => m.seq <= snapshot.start_index); i >= 0; i--) {
+    const message = messages[i].message;
     if (message.role === "user") return textOf(message.content);
     if (message.role === "playbook_step") return `${message.playbook}: ${message.title}`;
   }
-  return "";
+  return (messages[0]?.seq ?? 0) > 0 ? null : "";
 }
 
 /** How many file changes the chat's turns hold, for the tab's count. */
@@ -45,7 +47,7 @@ export function ChangesList({
   onPick,
 }: {
   snapshots: TurnSnapshot[];
-  messages: Message[];
+  messages: ShownMessage[];
   loading: boolean;
   onPick: (picked: PickedChange) => void;
 }) {
@@ -87,7 +89,8 @@ function TurnGroup({
 }: {
   snapshot: TurnSnapshot;
   number: number;
-  prompt: string;
+  /** Null when the prompt is in the part of the chat not loaded yet. */
+  prompt: string | null;
   onPick: (picked: PickedChange) => void;
 }) {
   const undone = snapshot.status === "undone";
@@ -97,8 +100,8 @@ function TurnGroup({
         <span className="shrink-0 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase tabular-nums">
           Turn {number}
         </span>
-        <span className="min-w-0 flex-1 truncate text-xs" title={prompt}>
-          {prompt || "—"}
+        <span className={cn("min-w-0 flex-1 truncate text-xs", prompt === null && "text-muted-foreground")} title={prompt ?? undefined}>
+          {prompt === null ? "Earlier in this chat" : prompt || "—"}
         </span>
         {undone && (
           <span className="shrink-0 border border-input px-1.5 py-0.5 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">

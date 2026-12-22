@@ -174,7 +174,9 @@ def undo_recipe(
         _, _, snapshots = session_workspace(
             session, folder, settings=settings, sandboxes=sandboxes, skills=[], on_status=on_status
         )
-        await undo_files(snapshots, store, run_id=active.run_id, at_index=active.history_size, emit=emit)
+        # Transcript positions: the run read none of the messages, it only adds its own after the last (ADR-077).
+        at_index = active.start + active.history_size
+        await undo_files(snapshots, store, run_id=active.run_id, at_index=at_index, emit=emit)
 
     return undo
 
@@ -263,7 +265,8 @@ def run_recipe(
     box_name = sandbox_name(settings.sandbox_prefix, session.workspace_session_id)
     child = session.parent_session_id is not None
     # Only a playbook run advances a playbook: a Continue or a task's delivery never sends its next step (ADR-057 §3).
-    follower = Follower.resume(active.messages, settings.max_turns) if kind == "playbook" else None
+    # With the first step from before the run's history, if it is that old: it holds the plan (ADR-077).
+    follower = Follower.resume([*active.earlier, *active.messages], settings.max_turns) if kind == "playbook" else None
     # Takes the turn's snapshots once the workspace is open; None without a store, or in a child's run (ADR-050).
     recorder: TurnRecorder | None = None
 
@@ -429,7 +432,8 @@ def run_recipe(
         finally:
             # Also on a stop or a failure: what the turn wrote so far can be undone too (ADR-050).
             if recorder is not None:
-                await recorder.finish(len(active.messages))
+                # A transcript position, like `start_index`: the run's history starts at `active.start` (ADR-077).
+                await recorder.finish(active.start + len(active.messages))
             finished = True
 
     async def run_once(emit: Emit) -> None:
@@ -474,7 +478,7 @@ def run_recipe(
                 session_id=session.id,
                 user_id=session.user_id,
                 run_id=active.run_id,
-                start_index=active.history_size,
+                start_index=active.start + active.history_size,
             )
         # Read once per run, so an edit shows on the next run; the UI says what was followed, cut or skipped.
         context_files = await context_files_for(workspace)
@@ -495,7 +499,8 @@ def run_recipe(
             # Last, over every tool the run gathered, so nothing appended above can slip past the allow-list.
             tools = agent_policy.filter(tools)
         # Big MCP tool sets wait behind `tool_search`; what earlier runs loaded is offered again (ADR-048).
-        offer = ToolOffer(tools, history=active.messages, threshold_tokens=settings.tool_search_threshold_tokens)
+        history = [*active.earlier, *active.messages]  # loads from before a summary count too (ADR-048, ADR-077)
+        offer = ToolOffer(tools, history=history, threshold_tokens=settings.tool_search_threshold_tokens)
         # Every tool, deferred ones included, so a loaded MCP tool still asks first (ADR-039).
         approvals = approvals_for(emit, offer.tools)
         await agent(emit, offer, skills, workspace, approvals, context_files, remembered)

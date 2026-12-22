@@ -11,6 +11,7 @@ from fakes import use_fakes
 from fastapi.testclient import TestClient
 from host_box import HostBox
 from test_sandboxes import FakeSandboxes
+from transcript import transcript
 
 from agentspace.agent.tool import ToolContext, ToolError
 from agentspace.ai.messages import ImageContent, TextContent, ToolCall
@@ -385,7 +386,7 @@ def test_a_run_offers_mcp_tools_and_calls_them(client: TestClient, fake: FakePro
     assert names[:3] == ["read", "edit", "write"] and "mcp__fake__echo" in names
     assert not any(n.startswith("mcp__off__") for n in names)  # disabled servers stay out
     assert "- mcp__fake__echo: [fake] Echo the text back." in fake.contexts[0].system_prompt
-    saved = client.get(f"/sessions/{session_id}").json()["messages"]
+    saved = transcript(client, session_id)
     result = next(m for m in saved if m["role"] == "tool_result")
     assert result["content"][0]["text"] == "from mcp" and not result["is_error"]
 

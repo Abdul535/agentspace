@@ -1,12 +1,12 @@
 import { CircleDollarSign } from "lucide-react";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { Message } from "@/lib/api/client";
+import type { Message, SessionUsage } from "@/lib/api/client";
 
-// Adds up what every model reply in the transcript cost (pi's `usage-totals.ts`); compaction keeps old replies, so this is the whole session.
+// Adds up what the model replies among `messages` cost (pi's `usage-totals.ts`), as the server does for the whole chat.
 // Failed tries that were retried (ADR-049) count too: the provider may have billed them.
 // A subagent's replies live in its own chat; its call's result carries their sum, which counts here too (ADR-052).
-// Cache figures (ADR-053) are this chat's own replies; the API loads replies saved before step 36 with zeros.
+// Cache figures (ADR-053) are this chat's own replies; replies saved before step 36 have none, which count as zero.
 export function sessionCost(messages: Message[]): {
   total: number;
   replies: number;
@@ -48,6 +48,20 @@ export function sessionCost(messages: Message[]): {
   return { total, replies, retried, subagents, estimated, cacheRead, cacheWrite, cacheSaved };
 }
 
+/** Nothing summed yet: stands in for the usage an API older than ADR-077 doesn't send, so every reply is added here. */
+export const NO_USAGE: SessionUsage = {
+  through: 0,
+  total: 0,
+  replies: 0,
+  retried: 0,
+  subagents: 0,
+  estimated: false,
+  cache_read: 0,
+  cache_write: 0,
+  cache_saved: 0,
+  inherited: 0,
+};
+
 // Dollars with enough digits that a cheap session doesn't read as $0.00.
 function dollars(amount: number): string {
   const digits = amount === 0 ? 2 : amount < 0.01 ? 4 : amount < 1 ? 3 : 2;
@@ -64,20 +78,29 @@ function cacheLine(read: number, write: number, saved: number): string | null {
 }
 
 /** The session's running cost in the chat header; hidden until the model has replied once. */
-// A branch (ADR-054) counts only its own replies: the `copied` ones before them were paid for in the original chat.
-export function SessionCost({ messages, copied = 0 }: { messages: Message[]; copied?: number }) {
-  const { total, replies, retried, subagents, estimated, cacheRead, cacheWrite, cacheSaved } = sessionCost(
-    messages.slice(copied),
-  );
+// The server sums the chat's replies through `usage.through` messages (ADR-077), so a long chat's cost needs none of
+// them loaded; the replies `after` that, from a run going or just ended, are added here. A branch (ADR-054) counts only
+// its own replies: the copied ones were paid for in the original chat, and the server counts them apart.
+export function SessionCost({ usage, after }: { usage: SessionUsage; after: Message[] }) {
+  const live = sessionCost(after);
+  const total = usage.total + live.total;
+  const replies = usage.replies + live.replies;
+  const retried = usage.retried + live.retried;
+  const subagents = usage.subagents + live.subagents;
+  const estimated = usage.estimated || live.estimated;
   if (replies + retried === 0) return null;
-  const inherited = copied ? sessionCost(messages.slice(0, copied)).replies : 0;
+  const inherited = usage.inherited;
   const note = inherited
     ? `. Not counting the ${inherited} copied ${inherited === 1 ? "reply" : "replies"}, paid for in the original chat`
     : "";
   const source = estimated ? "some replies estimated from list prices" : "as billed by OpenRouter";
   const tries = retried ? ` and ${retried} failed ${retried === 1 ? "try that was" : "tries that were"} retried` : "";
   const helpers = subagents ? ` and ${subagents} ${subagents === 1 ? "subagent" : "subagents"}` : "";
-  const cache = cacheLine(cacheRead, cacheWrite, cacheSaved);
+  const cache = cacheLine(
+    usage.cache_read + live.cacheRead,
+    usage.cache_write + live.cacheWrite,
+    usage.cache_saved + live.cacheSaved,
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild>

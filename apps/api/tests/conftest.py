@@ -6,6 +6,7 @@ from collections.abc import Iterator
 import pg
 import pytest
 import redis
+from connection_watch import ConnectionWatch
 
 from agentspace.ai.catalog import ModelInfo, OpenRouterCatalog
 from agentspace.encryption import SecretBox
@@ -15,6 +16,31 @@ from agentspace.session.migrate import upgrade_to_head
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+ALLOW_TWO_CONNECTIONS = "allow_two_connections"
+"""The opt-out marker: `@pytest.mark.allow_two_connections(reason="...")`, for a test that holds two connections on
+purpose (one proving the watch catches it). Never for app code that does: fix the code instead."""
+
+
+@pytest.fixture(autouse=True)
+def one_connection_per_task(request: pytest.FixtureRequest) -> Iterator[ConnectionWatch]:
+    """Fail the test if one asyncio task ever held two pooled database connections at once (ADR-074).
+
+    A request that holds its connection while it takes a second one deadlocks the pool under load. Run such work on
+    the request's own session, or `release()` it first.
+    """
+    marker = request.node.get_closest_marker(ALLOW_TWO_CONNECTIONS)
+    if marker is not None and not marker.kwargs.get("reason"):
+        pytest.fail(f"@pytest.mark.{ALLOW_TWO_CONNECTIONS} needs a reason=... saying why the test holds two.")
+    # TS: `with` runs the watch's setup and its cleanup around the block, like `using watch = ...`.
+    with ConnectionWatch() as watch:
+        yield watch
+    if watch.problems and marker is None:
+        # Each distinct place once: a loop that does it on every turn would repeat the same report.
+        # TS: `list(dict.fromkeys(xs))` is `[...new Set(xs)]`, first-seen order kept.
+        problems = list(dict.fromkeys(watch.problems))
+        pytest.fail("\n\n".join(problems), pytrace=False)
 
 
 class OfflineCatalog(OpenRouterCatalog):

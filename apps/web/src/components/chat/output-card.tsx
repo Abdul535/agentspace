@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Streamdown } from "streamdown";
 
+import { BusyCue } from "@/components/busy-cue";
 import { imageOutline } from "@/components/chat/image-thumbnails";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -28,6 +29,7 @@ import {
   OutputGoneError,
   useOutput,
 } from "@/lib/api/outputs";
+import { waitingOn } from "@/lib/api/transfers";
 import { cn } from "@/lib/utils";
 
 // Rows of a CSV preview; the rest is in the download.
@@ -159,10 +161,13 @@ function Body({ file, query }: { file: FileContent; query: ReturnType<typeof use
         : `Too big to preview (over ${sizeLabel(MAX_TEXT_PREVIEW_BYTES)}). Download it to read it.`;
     return <p className="px-3 py-2 text-xs text-pretty text-muted-foreground">{reason}</p>;
   }
+  // Asking again after a busy refusal (ADR-086): said under the placeholder, or in place of the last error.
+  const waiting = waitingOn(query.isFetching, query.failureReason);
   if (query.isPending) {
     return (
-      <div className="p-3" aria-busy="true" aria-label={`Loading ${file.name}`}>
+      <div className="flex flex-col gap-2 p-3" aria-busy="true" aria-label={`Loading ${file.name}`}>
         <Skeleton className={file.preview === "text" ? "h-20 w-full" : "h-48 w-full"} />
+        {waiting && <BusyCue busy={waiting} />}
       </div>
     );
   }
@@ -174,6 +179,7 @@ function Body({ file, query }: { file: FileContent; query: ReturnType<typeof use
       </p>
     );
   }
+  if (waiting && query.isError) return <BusyCue busy={waiting} className="px-3 py-3" />;
   if (query.isError) {
     return (
       <div className="flex items-center gap-3 px-3 py-3 text-xs">
@@ -203,6 +209,8 @@ export function OutputCard({ file }: { file: FileContent }) {
     onSuccess: (output) => saveFile(output, file.name),
   });
   const downloadError = download.error instanceof OutputGoneError ? null : download.error;
+  // A download waiting out a busy server; for a previewed file the body already says so.
+  const downloadWaiting = canPreview ? null : waitingOn(download.isPending, query.failureReason);
   const blocked = gone || download.error instanceof OutputGoneError ? "This file no longer exists" : null;
 
   return (
@@ -254,6 +262,7 @@ export function OutputCard({ file }: { file: FileContent }) {
         </span>
       </div>
       <Body file={file} query={query} />
+      {downloadWaiting && <BusyCue busy={downloadWaiting} className="border-t px-3 py-1.5" />}
       {downloadError && (
         <p role="alert" className="border-t px-3 py-1.5 text-xs text-pretty text-destructive">
           Couldn&apos;t download it: {downloadError.message}

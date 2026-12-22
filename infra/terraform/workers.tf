@@ -69,9 +69,9 @@ resource "aws_ecs_task_definition" "worker" {
     command     = ["agentspace-worker"]
     essential   = true
     stopTimeout = local.stop_timeout
+    # Each worker logs the queue depth every minute (`AGENTSPACE_WORKER_METRICS`, shared with the API); the scaling
+    # policy below reads it (ADR-037 §10).
     environment = concat(local.app_environment, [
-      # Each worker logs the queue depth every minute; the scaling policy below reads it (ADR-037 §10).
-      { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
       { name = "AGENTSPACE_WORKER_CONCURRENCY", value = tostring(var.worker_slots) },
       { name = "AGENTSPACE_WORKER_SCALE_IN_PROTECTION", value = "true" },
     ])
@@ -209,11 +209,12 @@ resource "aws_sns_topic_subscription" "alerts_email" {
   endpoint  = var.alert_email
 }
 
-# Runs are waiting longer than a minute: what users feel. Missing data counts as waiting too, since it means no
-# worker is reporting at all, so a dead worker service pages instead of staying quiet (ADR-037 §10).
+# People's runs are waiting longer than a minute: what users feel (ADR-084 leaves background runs to the next alarm).
+# Missing data counts as waiting too, since it means no worker is reporting at all, so a dead worker service pages
+# instead of staying quiet (ADR-037 §10).
 resource "aws_cloudwatch_metric_alarm" "runs_waiting" {
   alarm_name          = "${local.name}-runs-waiting"
-  alarm_description   = "Runs have waited over 60 s for a worker, or no worker is reporting. Check: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 15m"
+  alarm_description   = "People's runs have waited over 60 s for a worker, or no worker is reporting. Check: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 15m"
   namespace           = local.name
   metric_name         = "OldestQueuedSeconds"
   dimensions          = { Service = "worker" }
@@ -223,6 +224,44 @@ resource "aws_cloudwatch_metric_alarm" "runs_waiting" {
   threshold           = 60
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# Scheduled runs and background tasks' results have waited over half an hour: nobody watches them start, so they queue
+# behind people's runs and use only part of each worker's slots (ADR-084), but they must not wait forever. The workers
+# are at `workers_max`, or `AGENTSPACE_WORKER_BACKGROUND_SHARE` is too small for the load. No data is no backlog here;
+# `runs_waiting` already pages when no worker reports.
+resource "aws_cloudwatch_metric_alarm" "background_runs_waiting" {
+  alarm_name          = "${local.name}-background-runs-waiting"
+  alarm_description   = "Scheduled runs or background tasks' results have waited over 30 min for a worker. Check the worker count against workers_max, then: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 30m"
+  namespace           = local.name
+  metric_name         = "OldestBackgroundSeconds"
+  dimensions          = { Service = "worker" }
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 3
+  threshold           = 1800
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# Runs ended as interrupted because their server went silent in Postgres and in Redis (ADR-079): a server crashed, was
+# killed before its drain, or lost both. A slow database no longer gets a healthy server's runs swept, so the usual
+# count is 0 and even one swept run is worth a look. Either service may sweep; the metric adds them up.
+resource "aws_cloudwatch_metric_alarm" "runs_swept" {
+  alarm_name          = "${local.name}-runs-swept"
+  alarm_description   = "Runs were ended as interrupted because their server went silent. Check: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 15m --filter-pattern '\"was silent for\"', and the same for ${aws_cloudwatch_log_group.api.name}"
+  namespace           = local.name
+  metric_name         = "RunsSwept"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }

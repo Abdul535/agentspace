@@ -22,7 +22,7 @@ from daytona import AsyncDaytona, CreateSandboxFromSnapshotParams, Daytona, Dayt
 from host_box import HostBox
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import DirEntry, Workspace
+from agentspace.workspace import PIECE_BYTES, DirEntry, FileTooBigError, Workspace
 from agentspace.workspace.daytona import DaytonaBox
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import Box, SandboxWorkspace
@@ -159,6 +159,38 @@ async def test_read_bytes_refuses_a_file_over_max_bytes_and_reads_one_at_the_lim
     assert await ws.read_bytes("big.bin", max_bytes=2048) == b"x" * 2048
     with pytest.raises(ToolError, match=r"big.bin is 0.0 MB; the limit is 0.0 MB"):
         await ws.read_bytes("big.bin", max_bytes=2047)
+
+
+async def test_open_read_sends_a_big_file_in_small_pieces(ws: Workspace) -> None:
+    # Big enough for several pieces: a download must never hold the whole file in memory (ADR-086).
+    payload = bytes(range(256)) * 4096 + b"end"
+    await ws.update_file("big.bin", lambda _old: (payload, None))
+    stream = await ws.open_read("big.bin", max_bytes=len(payload))
+    pieces = [piece async for piece in stream.pieces]
+    assert stream.size == len(payload) and b"".join(pieces) == payload
+    assert len(pieces) > 1 and max(len(piece) for piece in pieces) <= PIECE_BYTES
+
+
+async def test_open_read_refuses_like_read_bytes_before_reading_anything(ws: Workspace, tmp_path: Path) -> None:
+    await ws.update_file("big.bin", lambda _old: (b"x" * 2048, None))
+    with pytest.raises(FileTooBigError, match=r"big.bin is 0.0 MB; the limit is 0.0 MB") as refused:
+        await ws.open_read("big.bin", max_bytes=2047)
+    assert refused.value.size == 2048
+    with pytest.raises(ToolError, match="File not found: nope.txt"):
+        await ws.open_read("nope.txt", max_bytes=10)
+    with pytest.raises(ToolError, match=r"^\. is a directory, not a file\.$"):
+        await ws.open_read(".", max_bytes=10)
+
+
+async def test_open_read_stopped_early_lets_go_of_the_file(ws: Workspace) -> None:
+    await ws.update_file("big.bin", lambda _old: (b"y" * (PIECE_BYTES * 3), None))
+    stream = await ws.open_read("big.bin", max_bytes=PIECE_BYTES * 3)
+    first = await anext(stream.pieces)
+    assert 0 < len(first) <= PIECE_BYTES and first.strip(b"y") == b""
+    await stream.pieces.aclose()
+    # A closed stream yields nothing more, and the file can still be read whole.
+    assert [piece async for piece in stream.pieces] == []
+    assert len(await ws.read_bytes("big.bin")) == PIECE_BYTES * 3
 
 
 async def test_update_file_creates_parents_and_returns_the_change_result(ws: Workspace, tmp_path: Path) -> None:

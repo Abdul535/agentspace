@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from asyncer import asyncify
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -16,22 +17,31 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.provider import Provider
 from agentspace.ai.providers import get_provider
+from agentspace.blobs import Bucket
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.composio import Composio
 from agentspace.mcp.manager import McpManager
 from agentspace.mcp.sign_in import McpSignIn
-from agentspace.run_log import SOCKET_TIMEOUT_SECONDS
+from agentspace.metrics import cloudwatch
 from agentspace.runs import RunManager
-from agentspace.session.db import create_engine, session_factory
+from agentspace.session.db import create_engine, create_heartbeat_engine, session_factory
 from agentspace.session.keys import list_keys, read_key, seed_local_key
 from agentspace.session.migrate import upgrade_to_head
+from agentspace.stream_hub import READ_TIMEOUT_SECONDS, StreamHub
 from agentspace.tasks.manager import TaskManager
 from agentspace.tracing import Tracer
 from agentspace.workspace.daytona import DAYTONA, DaytonaAccounts, DaytonaSandboxes
 from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxSpec
 
 log = logging.getLogger(__name__)
+
+COMMAND_TIMEOUT_SECONDS = 10.0
+"""How long a Redis command may wait for its reply. None of them blocks on Redis, so a slower one means trouble."""
+POOL_WAIT_SECONDS = 5.0
+"""How long a command waits for a free connection, when `redis_max_connections` are all busy, before it fails."""
+BLOCKING_READS = 2
+"""Connections of the client for reads that block: the stream hub's, and an idle worker's wait for the doorbell."""
 
 # Builds a provider by name with the user's own key for it (ADR-026).
 type ProviderLookup = Callable[[str], Provider]
@@ -41,6 +51,26 @@ type ProviderSource = Callable[[AsyncSession, str], Awaitable[ProviderLookup]]
 
 # One user's sandboxes, on their own vendor account (ADR-072); None with the local workspace backend (ADR-035).
 type SandboxSource = Callable[[AsyncSession, str], Awaitable[Sandboxes | None]]
+
+
+def command_client(url: str, max_connections: int) -> Redis:
+    """A Redis client for commands, on at most `max_connections`: a burst waits its turn for one (ADR-075)."""
+    pool = BlockingConnectionPool.from_url(
+        url,
+        max_connections=max_connections,
+        timeout=POOL_WAIT_SECONDS,
+        decode_responses=True,
+        socket_timeout=COMMAND_TIMEOUT_SECONDS,
+    )
+    return Redis.from_pool(pool)
+
+
+def blocking_client(url: str) -> Redis:
+    """A Redis client for reads that block, which hold their connection while they wait; never for a command."""
+    # Its timeout is longer than the waits, or a quiet one would fail as a timeout.
+    return Redis.from_url(
+        url, decode_responses=True, socket_timeout=READ_TIMEOUT_SECONDS, max_connections=BLOCKING_READS
+    )
 
 
 async def local_workspaces(db: AsyncSession, user_id: str) -> Sandboxes | None:
@@ -98,18 +128,23 @@ class Services:
     """Each user's sandboxes, on their own Daytona account (ADR-072)."""
     providers: ProviderSource
     redis: Redis
-    """The one Redis client; run events go through `runs`, this is for other Streams (the test page's)."""
+    """The Redis client for commands, at most `redis_max_connections` at once; never for a read that blocks."""
+    hub: StreamHub
+    """Follows every Stream this process listens to with one Redis connection (ADR-075); run events go through
+    `runs`, this is for other Streams (the test page's)."""
     tasks: TaskManager
     """Background tasks started by this process's runs, and the sweep of dead servers' tasks (ADR-055)."""
     composio: Composio | None = None
     """Each user's built-in `composio` MCP server (ADR-067); None without `COMPOSIO_API_KEY`."""
 
 
+# TS: parameters after `*` must be passed by name (`drives_runs=False`), like a field of an options object.
 @asynccontextmanager
-async def open_services(settings: Settings) -> AsyncGenerator[Services]:
+async def open_services(settings: Settings, *, drives_runs: bool = True) -> AsyncGenerator[Services]:
     """Open everything, and on exit let runs finish for the grace period, interrupt the rest, and close it all.
 
-    Fails at once, with how to fix it, when Redis can't be reached.
+    `drives_runs` is False for an API server that leaves runs to workers: it checks in for none, so it opens no
+    heartbeat connection of its own (ADR-082). Fails at once, with how to fix it, when Redis can't be reached.
     """
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     # Before migrating: a migration encrypts the MCP env values saved before ADR-025.
@@ -120,8 +155,17 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         settings.database_url,
         pool_size=settings.database_pool_size,
         statement_timeout_ms=settings.database_statement_timeout_ms,
+        # Requests and runs through the transaction pooler when one is set (ADR-081); the migrations above and the
+        # heartbeat below keep `database_url`.
+        transaction_pooler_port=settings.database_transaction_pooler_port,
     )
-    db_factory = session_factory(engine)
+    # Where shown files and stored pictures keep their bytes (ADR-086): every DB session carries it. None keeps them in
+    # their rows, as locally.
+    db_factory = session_factory(engine, bucket=Bucket.from_settings(settings))
+    # One more connection, for heartbeats alone: a slow database that fills the pool above can't make this
+    # process's runs look dead to the others (ADR-079). A process that drives none only sweeps other servers' runs,
+    # which can wait for the pool: its share of the session pooler, where connections are scarcest, stays free.
+    beat_engine = create_heartbeat_engine(settings.database_url) if drives_runs else None
     if not settings.supabase_url:
         # Local mode pays with the local user's own keys like everyone else; `.env` only fills them once (ADR-026).
         for provider, env_key in (("openrouter", settings.openrouter_api_key), (DAYTONA, settings.daytona_api_key)):
@@ -132,9 +176,11 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
                     log.info("Saved the %s key from the environment as the local user's.", provider)
     # Langfuse traces of each run (ADR-018); a no-op without keys.
     tracer = Tracer.from_settings(settings)
-    # Run events, stop/steer requests and the queue's doorbell, shared by every process (ADR-029, ADR-037).
-    # redis-py's default 5 s socket timeout would cut off a read that blocks for 5 s waiting for events.
-    redis = Redis.from_url(settings.redis_url, decode_responses=True, socket_timeout=SOCKET_TIMEOUT_SECONDS)
+    # Run events, stop/steer requests and the queue's doorbell, shared by every process (ADR-029, ADR-037), on two
+    # clients (ADR-075): a few connections for commands, and one for the hub's read of every Stream (plus a worker's
+    # doorbell), so reads that wait never take the connections commands need.
+    redis = command_client(settings.redis_url, settings.redis_max_connections)
+    reader = blocking_client(settings.redis_url)
     try:
         await redis.ping()
     except RedisConnectionError as exc:
@@ -144,14 +190,22 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         raise RuntimeError(
             f"No Redis at {where}. Locally, `bash scripts/db.sh` (or `pnpm dev:api`) starts it."
         ) from exc
+    # The wake Stream is this process's alone: a random name, so a restart or a second process never shares it.
+    hub = StreamHub(reader, redis, wake_key=f"{settings.redis_prefix}hub:{uuid.uuid4().hex}:wake")
+    hub.open()
     runs = RunManager(
         db_factory,
         redis,
+        hub=hub,
+        reader=reader,
+        beat_db=session_factory(beat_engine) if beat_engine is not None else None,
         prefix=settings.redis_prefix,
         tracer=tracer,
         max_per_user=settings.max_runs_per_user,
         heartbeat_seconds=settings.run_heartbeat_seconds,
         stale_seconds=settings.run_stale_seconds,
+        metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
+        metrics_namespace=settings.worker_metrics_namespace,
     )
     runs.open()
     tasks = TaskManager(runs, settings)
@@ -167,7 +221,8 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
     # Sign-ins to remote MCP servers (ADR-047); through the manager's network, so a test's fake covers both.
     mcp_sign_in = McpSignIn(db_factory, box, make_transport=lambda: mcp.make_http_transport())
     mcp.auth_for = mcp_sign_in.auth_for
-    # A Daytona client per user's key (ADR-072); None keeps workspaces on this machine.
+    # A Daytona client per user's key, the unused ones closed past a bound (ADR-072, ADR-083); None keeps workspaces on
+    # this machine.
     daytona: DaytonaAccounts | None = None
     sandboxes: SandboxSource = local_workspaces
     if settings.workspace_backend == "daytona":
@@ -191,6 +246,7 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             sandboxes=sandboxes,
             providers=keyed_providers(settings, box),
             redis=redis,
+            hub=hub,
             tasks=tasks,
             composio=Composio(settings.composio_api_key, db_factory) if settings.composio_api_key else None,
         )
@@ -205,5 +261,10 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
             await daytona.close()  # after the runs, which use it until they stop
         # After the runs stop, so their last observations are sent too; off the event loop, since it blocks.
         await asyncify(tracer.shutdown)()
+        # After the runs too, which follow Streams until they stop; streams still open are cut, and resume elsewhere.
+        await hub.close()
+        await reader.aclose()
         await redis.aclose()
         await engine.dispose()
+        if beat_engine is not None:
+            await beat_engine.dispose()
