@@ -32,6 +32,7 @@ from loadtest.scenarios import (
     Outcome,
     ScenarioError,
     burst_send,
+    flood,
     long_chat,
     open_streams,
     schedule_burst,
@@ -164,6 +165,24 @@ def parse_args() -> argparse.Namespace:
         help="how long each scheduled run's reply streams, a piece every half second (20)",
     )
     add_shape(burst_schedules, ReplyShape())
+    flood_parser = scenarios.add_parser(
+        "flood", parents=[servers], help="people using the app while one script floods a route (item #11)"
+    )
+    flood_parser.add_argument("--users", type=int, default=10, help="people using the app meanwhile (10)")
+    flood_parser.add_argument("--duration", type=float, default=30, help="seconds the flood and the people last (30)")
+    flood_parser.add_argument(
+        "--rate", type=float, default=500, help="requests a second the flooder sends for its chat (500)"
+    )
+    flood_parser.add_argument(
+        "--think",
+        type=float,
+        nargs=2,
+        default=[2.0, 6.0],
+        metavar=("MIN", "MAX"),
+        help="seconds each person waits between a reply and the next prompt, picked at random between the two (2 6)",
+    )
+    flood_parser.add_argument("--seed", type=int, default=1, help="seeds their choices, so runs repeat (1)")
+    add_shape(flood_parser, ReplyShape())
 
     args = parser.parse_args()
     if args.apis is None:
@@ -214,13 +233,15 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.error(f"--{name.replace('_', '-')} must be from {low} to {high}")
     if args.scenario == "open-streams" and (args.hold <= 0 or args.ramp < 0):
         parser.error("--hold must be more than 0 and --ramp 0 or more")
-    timed = args.scenario in ("steady", "schedule-burst")
+    timed = args.scenario in ("steady", "schedule-burst", "flood")
     if timed and args.duration <= 0:
         parser.error("--duration must be more than 0")
     if timed and not 0 <= args.think[0] <= args.think[1]:
         parser.error("--think needs MIN <= MAX, both 0 or more")
     if args.scenario == "schedule-burst" and args.scheduled_seconds * 2 > LIMITS["pieces"][1]:
         parser.error(f"--scheduled-seconds must be at most {LIMITS['pieces'][1] // 2}")
+    if args.scenario == "flood" and args.rate <= 0:
+        parser.error("--rate must be more than 0")
     if args.scenario == "steady" and args.existing_chats < 0:
         parser.error("--existing-chats must be 0 or more")
     if args.sample_ms < 50:
@@ -344,6 +365,16 @@ def scenario(args: argparse.Namespace) -> Scenario:
                 scheduled=ReplyShape(pieces=args.scheduled_seconds * 2, piece_ms=500, piece_chars=20),
                 seed=args.seed,
             )
+        case "flood":
+            return partial(
+                flood,
+                users=args.users,
+                duration=args.duration,
+                rate=args.rate,
+                think=(args.think[0], args.think[1]),
+                shape=shape_of(args),
+                seed=args.seed,
+            )
         case _:
             think = (args.think[0], args.think[1])
             return partial(
@@ -424,7 +455,7 @@ def run_settings(args: argparse.Namespace, settings: Settings) -> dict[str, obje
     }
     if args.scenario == "open-streams":
         sizes["chats"] = args.chats or args.streams
-    if args.scenario in ("steady", "schedule-burst"):
+    if args.scenario in ("steady", "schedule-burst", "flood"):
         sizes["think"] = f"{args.think[0]:g}-{args.think[1]:g}"
     if args.api_url is not None:
         return {**sizes, "code": code_version(), "api": args.api_url}  # TS: { ...sizes, code: ..., api: ... }

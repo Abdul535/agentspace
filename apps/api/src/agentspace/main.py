@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from agentspace.api.agents import router as agents_router
 from agentspace.api.branches import router as branches_router
 from agentspace.api.composio_apps import router as composio_apps_router
+from agentspace.api.deps import rate_limited
 from agentspace.api.export import router as export_router
 from agentspace.api.files import router as files_router
 from agentspace.api.images import router as images_router
@@ -39,6 +40,7 @@ from agentspace.open_streams import CountOpenStreams, OpenStreams
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
+from agentspace.rate_limits import RateLimiter
 from agentspace.services import open_services
 from agentspace.terminal.computer import Computer, NoComputer, find_computer
 from agentspace.terminal.hub import TerminalHub
@@ -68,6 +70,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.runs = services.runs
             app.state.tasks = services.tasks
             app.state.mcp = services.mcp
+            # Each user's request budgets (ADR-085), counted on the command client.
+            app.state.rate_limiter = (
+                RateLimiter(services.redis, settings.redis_prefix, settings.rate_budgets, redis_url=settings.redis_url)
+                if settings.enable_rate_limits
+                else None
+            )
             # Dev runs everything from one command; production's API leaves runs to `agentspace-worker` (ADR-037).
             # The in-browser terminals this server runs or serves (ADR-062, ADR-080); leaving the block hands their
             # sandbox shells to other servers and ends the ones on this machine, before Redis closes.
@@ -125,8 +133,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """For load balancers and uptime checks; the only route open without a sign-in."""
         return {"status": "ok"}
 
-    # Every other route needs a signed-in user (a no-op in local mode).
-    signed_in = [Depends(require_user)]
+    # Every other route needs a signed-in user (a no-op in local mode), and spends a token of their budget for it
+    # (ADR-085): the routes left out work before a sign-in, and none of them can be told apart by address (§3).
+    signed_in = [Depends(require_user), Depends(rate_limited)]
     app.include_router(sessions_router, dependencies=signed_in)
     app.include_router(export_router, dependencies=signed_in)
     app.include_router(outputs_router, dependencies=signed_in)

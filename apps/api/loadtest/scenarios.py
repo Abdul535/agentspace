@@ -11,6 +11,8 @@
   item #8 (a shell only the server that started it could reach).
 - `schedule_burst`: hundreds of schedules due at the same moment while people keep typing, the problem of item #10
   (scheduled runs filling every worker slot ahead of people's prompts).
+- `flood`: people using the app while one more user's script asks for a chat hundreds of times a second, the problem
+  of item #11 (no request rate limit, so one client's flood is everyone's slowdown).
 """
 
 import asyncio
@@ -20,6 +22,7 @@ import json
 import random
 import re
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
@@ -30,7 +33,7 @@ from websockets.exceptions import WebSocketException
 from websockets.typing import Subprotocol
 
 from agentspace.evals.signin import SignIn
-from loadtest.client import SEND, Api
+from loadtest.client import FLOODED_SESSION, SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
 from loadtest.report import Call, Recorder, error_summary
 from loadtest.sampler import Sampler
@@ -64,6 +67,9 @@ FIRED_WITHIN_SECONDS = 120.0
 PERSON_WAIT_SECONDS = 30.0
 """How long a person's prompt in `schedule-burst` may take from sending to its reply's end before it counts as a
 `timeout`: long enough for a reply, far too long to wait for a free worker."""
+FLOOD_IN_FLIGHT = 64
+"""The most requests `flood`'s script has in flight at once, like a client's connection pool: with that many waiting it
+waits too, so an API that slows down slows it down instead of piling up sockets on both sides."""
 
 
 class ScenarioError(Exception):
@@ -386,6 +392,76 @@ async def schedule_burst(
         sampler=sampler,
         runs=sum(call.ok for call in sends),
     )
+
+
+async def flood(
+    bench: Bench,
+    *,
+    users: int,
+    duration: float,
+    rate: float,
+    think: tuple[float, float],
+    shape: ReplyShape,
+    seed: int,
+) -> Outcome:
+    """`users` people use the app as in `steady` for `duration` seconds while one more user's script asks for its chat
+    `rate` times a second whatever the answers, as a runaway client does: what one client's flood costs the others.
+
+    The people's routes are their own lines in the report; the script's is `FLOODED_SESSION`, where a 429 is an answer.
+    """
+    loop = asyncio.get_running_loop()
+    people = [bench.user() for _ in range(users)]
+    flooder = bench.user()
+    [target] = await new_chats(bench.recorder, [flooder])  # TS: const [target] = ...: exactly one, or it raises
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler, asyncio.TaskGroup() as group:
+        until = loop.time() + duration
+        ramp = min(10.0, duration / 4)
+        visits = [
+            group.create_task(visit(person, random.Random(seed + i), until, ramp, think, shape, []))
+            for i, person in enumerate(people)
+        ]
+        group.create_task(flood_until(flooder, target, rate, until))
+    replies = sum(task.result() for task in visits)
+    flooded = [call for call in bench.recorder.of("load") if call.route == FLOODED_SESSION]
+    # TS: Counter tallies the statuses, like a Map<number, number> of counts.
+    statuses = Counter(call.status for call in flooded)
+    answers = ", ".join(f"{count:,} {status or 'no answer'}" for status, count in statuses.most_common())
+    return Outcome(
+        title=(
+            f"flood: {users} {bench.people} for {duration:.0f} s while one more asks for a chat {rate:g} times a second"
+        ),
+        notes=[
+            f"The people read {replies} replies to the end ({replies / duration:.1f} a second).",
+            f"The flooder asked {len(flooded):,} times ({len(flooded) / duration:,.0f} a second); its answers by "
+            f"status: {answers or 'none'}.",
+        ],
+        sampler=sampler,
+        runs=replies,
+    )
+
+
+async def flood_until(user: Api, chat: str, rate: float, until: float) -> None:
+    """Ask for `chat` `rate` times a second until `until`, at most `FLOOD_IN_FLIGHT` at once, never waiting out a 429's
+    `Retry-After`."""
+    loop = asyncio.get_running_loop()
+    gate = asyncio.Semaphore(FLOOD_IN_FLIGHT)
+
+    async def ask() -> None:
+        """One request, its place in flight given back when it is answered."""
+        try:
+            await user.get_chat(chat, route=FLOODED_SESSION, fine={429})
+        finally:
+            gate.release()
+
+    async with asyncio.TaskGroup() as group:
+        due = loop.time()
+        while due < until:
+            await gate.acquire()
+            group.create_task(ask())
+            # A flooder held back by `FLOOD_IN_FLIGHT` goes on from now, rather than catching up in one burst.
+            due = max(due + 1 / rate, loop.time())
+            await asyncio.sleep(due - loop.time())
 
 
 async def until_fired(database_url: str, schedules: int) -> None:

@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, status
 from pydantic import BaseModel
 
-from agentspace.api.deps import DBDep, ServicesDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, ServicesDep, SettingsDep, UserDep, spends
 from agentspace.mcp.composio import App, Composio, ComposioError
 from agentspace.session.db import release
 
@@ -89,6 +89,7 @@ def public(app: App) -> AppPublic:
 
 
 @router.get("")
+@spends("sandbox")
 async def list_apps(
     composio: ComposioDep,
     settings: SettingsDep,
@@ -121,6 +122,7 @@ async def list_apps(
 
 
 @router.post("/{slug}/connect")
+@spends("sandbox")
 async def connect_app(slug: Slug, composio: ComposioDep, user: UserDep, db: DBDep) -> ConnectStart:
     """Start the caller's sign-in to one app: the page opens the returned address in a new tab."""
     await release(db)
@@ -131,6 +133,7 @@ async def connect_app(slug: Slug, composio: ComposioDep, user: UserDep, db: DBDe
 
 
 @router.delete("/{slug}/connection", status_code=status.HTTP_204_NO_CONTENT)
+@spends("sandbox")
 async def disconnect_app(slug: Slug, composio: ComposioDep, user: UserDep, db: DBDep) -> Response:
     """Remove the caller's sign-in to one app; 404 when they had none."""
     await release(db)

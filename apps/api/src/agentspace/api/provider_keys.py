@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from agentspace.ai.key_check import KeyVerdict, check_daytona_key, check_openrouter_key, check_tavily_key
 from agentspace.ai.providers import PROVIDER_LABELS, PROVIDERS
-from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, SecretBoxDep, SettingsDep, UserDep, spends
 from agentspace.config import Settings
 from agentspace.session.db import release
 from agentspace.session.keys import list_keys, save_key
@@ -106,6 +106,7 @@ async def list_provider_keys(db: DBDep, user: UserDep, settings: SettingsDep) ->
 
 
 @router.put("/{provider}")
+@spends("sandbox")
 async def save_provider_key(
     provider: str,
     body: ProviderKeySave,

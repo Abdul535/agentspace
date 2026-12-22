@@ -1,26 +1,16 @@
 "use client";
 
 import { RotateCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import type { AutoRetry } from "@/lib/api/client";
+import { useSecondsLeft } from "@/lib/use-seconds-left";
 
 // When the wait ends by this browser's clock: the server's `retry_at`, but never later than the delay from when
 // this tab got the event, so a browser clock running behind can't stretch the countdown.
 function useDeadline(retry: AutoRetry): number {
   const [deadline] = useState(() => Math.min(Date.parse(retry.retry_at), Date.now() + retry.delay_seconds * 1000));
   return deadline;
-}
-
-// Whole seconds until `deadline`, ticking; 0 once it has passed.
-function useSecondsLeft(deadline: number): number {
-  const [now, setNow] = useState(() => Date.now());
-  // An effect, not a query: it only ticks a clock for the display.
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, []);
-  return Math.max(0, Math.ceil((deadline - now) / 1000));
 }
 
 /** The run's failed reply is tried again (ADR-049): how long until the next try, which try it is, and why. */

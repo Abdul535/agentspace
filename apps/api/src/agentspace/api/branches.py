@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from agentspace.agent.messages import NoticeMessage
-from agentspace.api.deps import ProviderLookupDep, RunsDep, SessionRowDep, StoreDep, queue_run, runnable_session
+from agentspace.api.deps import ProviderLookupDep, RunsDep, SessionRowDep, StoreDep, queue_run, runnable_session, spends
 from agentspace.api.sessions import MessageCreate, SessionPublic, is_running, prompt_message, public
 from agentspace.branching.plan import branch_point, files_at
 from agentspace.session.store import SessionStore
@@ -48,6 +48,7 @@ async def grown_point(store: SessionStore, session_id: str, keep: int, length: i
     status_code=status.HTTP_201_CREATED,
     responses={409: {"description": "A run is going on the chat (or no API key, with `prompt`)."}},
 )
+@spends("runs")
 async def create_branch(
     body: BranchCreate, session: SessionRowDep, store: StoreDep, runs: RunsDep, lookup: ProviderLookupDep
 ) -> SessionPublic:

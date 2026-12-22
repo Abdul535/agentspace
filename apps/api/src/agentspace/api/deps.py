@@ -1,6 +1,7 @@
-"""FastAPI dependencies shared by the routes: settings, database, user, store, provider, catalog, runs and queueing."""
+"""FastAPI dependencies shared by the routes: settings, database, user, rate limits, store, provider, catalog, runs and
+queueing."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, status
@@ -15,6 +16,7 @@ from agentspace.ai.providers import PROVIDER_LABELS, MissingApiKeyError, Unknown
 from agentspace.auth import AuthUser, require_user
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, SecretError
+from agentspace.rate_limits import BudgetName, RateLimiter
 from agentspace.runs import Claim, QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
 from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
@@ -79,6 +81,46 @@ def get_user_id(auth: Annotated[AuthUser | None, Depends(require_user)]) -> str:
 
 
 UserIdDep = Annotated[str, Depends(get_user_id)]
+
+SPENDS = "__agentspace_budget__"
+"""The attribute `spends` puts on a route's function: the budget its requests spend."""
+
+
+# TS: a decorator factory: `@spends("runs")` returns the decorator; `[F: ...]` keeps the route function's own type.
+def spends[F: Callable[..., object]](budget: BudgetName) -> Callable[[F], F]:
+    """Mark a route as spending `budget` instead of `cheap` (ADR-085); put it under the route's own decorator."""
+
+    def mark(endpoint: F) -> F:
+        """Note the budget on the route's function, where `rate_limited` reads it."""
+        setattr(endpoint, SPENDS, budget)
+        return endpoint
+
+    return mark
+
+
+async def rate_limited(request: Request, user_id: UserIdDep) -> None:
+    """Spend a token of the caller's budget for this route (`cheap` unless it `spends` another), or 429 with
+    `Retry-After` past it (ADR-085).
+
+    It runs with the sign-in check, before the route's own dependencies: a refused request has touched nothing yet.
+    A stream counts once, when it opens.
+    """
+    limiter: RateLimiter | None = request.app.state.rate_limiter
+    if limiter is None:
+        return
+    # The matched route's function, which the router puts in the scope before any dependency runs.
+    budget: BudgetName = getattr(request.scope.get("endpoint"), SPENDS, "cheap")
+    refused = await limiter.spend(user_id, budget)
+    if refused is None:
+        return
+    seconds = refused.retry_after
+    detail = {
+        "code": "rate_limited",
+        "message": f"Too many requests: try again in {seconds} s.",
+        "retry_after": seconds,
+        "budget": budget,
+    }
+    raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail, headers={"Retry-After": str(seconds)})
 
 
 def get_store(db: DBDep, user: UserDep) -> SessionStore:

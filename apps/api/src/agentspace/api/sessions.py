@@ -40,6 +40,7 @@ from agentspace.api.deps import (
     TasksDep,
     UserIdDep,
     queue_run,
+    spends,
 )
 from agentspace.config import Settings
 from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
@@ -584,6 +585,7 @@ async def queue_compact(
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def send_message(
     queued: Annotated[QueuedRun, Depends(queue_prompt)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
@@ -609,6 +611,7 @@ async def send_message(
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def continue_run(
     queued: Annotated[QueuedRun, Depends(queue_continue)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
@@ -628,6 +631,7 @@ async def continue_run(
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def compact_session(
     queued: Annotated[QueuedRun, Depends(queue_compact)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
@@ -713,6 +717,7 @@ async def queue_message(
 
 
 @router.post("/{session_id}/steer", status_code=status.HTTP_202_ACCEPTED)
+@spends("runs")
 async def steer_run(body: PromptCreate, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> None:
     """Queue a message for the model to see after the current turn; it shows up as a `message_end` when it does.
 
@@ -722,6 +727,7 @@ async def steer_run(body: PromptCreate, session: SessionRowDep, store: StoreDep,
 
 
 @router.post("/{session_id}/follow-up", status_code=status.HTTP_202_ACCEPTED)
+@spends("runs")
 async def follow_up_run(body: PromptCreate, session: SessionRowDep, store: StoreDep, runs: RunsDep) -> None:
     """Queue a message for when the run would otherwise stop; the run then goes on with it."""
     await queue_message(session, store, runs, "follow_up", body.content)
@@ -759,6 +765,7 @@ async def abort_run(
     status_code=status.HTTP_202_ACCEPTED,
     responses={409: {"description": "That tool call isn't waiting for an answer (answered, timed out, or ended)."}},
 )
+@spends("runs")
 async def answer_approval(
     tool_call_id: str, body: Answer, session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> None:

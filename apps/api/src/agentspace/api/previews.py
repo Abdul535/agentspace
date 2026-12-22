@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, status
 from pydantic import BaseModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, refusal, spends
 from agentspace.config import Settings
 from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import (
@@ -100,6 +100,7 @@ async def opened(
 
 
 @router.get("/{session_id}/previews", responses=ERRORS)
+@spends("sandbox")
 async def list_previews(
     session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, parts: PartsDep, db: DBDep
 ) -> PreviewList | PreviewsAsleep:
@@ -121,6 +122,7 @@ async def list_previews(
         409: {"description": "Nothing listens on that port (`code: not_listening`), or the sandbox sleeps (`asleep`)."},
     },
 )
+@spends("sandbox")
 async def preview_link(
     port: Annotated[int, Path(ge=1, le=65535)],
     session: SessionRowDep,

@@ -41,6 +41,7 @@ import { modelNameFor } from "@/components/chat/model-list";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { RateLimitCue } from "@/components/chat/rate-limit-cue";
 import { RetryCue } from "@/components/chat/retry-cue";
 import { NO_USAGE, SessionCost } from "@/components/chat/session-cost";
 import { TaskPanel } from "@/components/chat/task-panel";
@@ -565,6 +566,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               </AlertDescription>
             </Alert>
           )}
+          {run.limitedUntil !== null && <RateLimitCue until={run.limitedUntil} />}
           {run.reconnecting && (
             <p role="status" className="mb-3 flex items-center gap-2 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />

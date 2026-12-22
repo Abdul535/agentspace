@@ -20,7 +20,7 @@ from agentspace.agent.compaction import build_context
 from agentspace.agent.loop import can_continue
 from agentspace.agent.messages import AgentMessage, PlaybookStepMessage
 from agentspace.agent.prompt_templates import TEMPLATE_NAME_PATTERN
-from agentspace.api.deps import DBDep, RunnableSessionDep, RunsDep, SessionRowDep, StoreDep, UserDep, queue_run
+from agentspace.api.deps import DBDep, RunnableSessionDep, RunsDep, SessionRowDep, StoreDep, UserDep, queue_run, spends
 from agentspace.api.sessions import RUN_EVENTS, no_transform, stream
 from agentspace.playbooks.follow import Follower, first_step
 from agentspace.playbooks.models import PlaybookRow
@@ -324,6 +324,7 @@ def _still_resumable(messages: list[AgentMessage]) -> str | None:
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def start_playbook(
     queued: Annotated[QueuedRun, Depends(queue_start)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:
@@ -342,6 +343,7 @@ async def start_playbook(
     responses=RUN_EVENTS,
     dependencies=[Depends(no_transform)],
 )
+@spends("runs")
 async def resume_playbook(
     queued: Annotated[QueuedRun, Depends(queue_resume)], session: SessionRowDep, store: StoreDep, runs: RunsDep
 ) -> AsyncIterable[ServerSentEvent]:

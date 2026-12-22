@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, StoreDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, StoreDep, refusal, spends
 from agentspace.api.outputs import SANDBOX_CSP, disposition
 from agentspace.config import Settings
 from agentspace.session.db import release
@@ -117,6 +117,7 @@ async def opened(
 
 
 @router.get("/{session_id}/files", responses=ERRORS)
+@spends("sandbox")
 async def list_folder(
     session: SessionRowDep,
     settings: SettingsDep,
@@ -151,6 +152,7 @@ MAX_MATCHES = 50
 
 
 @router.get("/{session_id}/files/search", responses=ERRORS)
+@spends("sandbox")
 async def search_files(
     session: SessionRowDep,
     settings: SettingsDep,
@@ -182,6 +184,7 @@ FILE_RESPONSES: dict[int | str, dict] = {
 
 
 @router.get("/{session_id}/files/content", response_class=Response, responses=FILE_RESPONSES)
+@spends("sandbox")
 async def read_file(
     session: SessionRowDep,
     settings: SettingsDep,
@@ -214,6 +217,7 @@ async def read_file(
 
 
 @router.get("/{session_id}/snapshots/{snapshot_id}/diff", responses={**ERRORS, 409: {"description": "Still going."}})
+@spends("sandbox")
 async def turn_diff(
     snapshot_id: str,
     session: SessionRowDep,
@@ -249,6 +253,7 @@ async def turn_diff(
 
 
 @router.post("/{session_id}/workspace/wake", responses=ERRORS)
+@spends("sandbox")
 async def wake_workspace(
     session: SessionRowDep, settings: SettingsDep, sandboxes: SandboxesDep, db: DBDep
 ) -> WakeResult:

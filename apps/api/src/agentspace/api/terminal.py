@@ -23,7 +23,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field, ValidationError
 
-from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal
+from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, UserDep, refusal, spends
 from agentspace.config import Settings
 from agentspace.session.db import release
 from agentspace.terminal.attachment import Attachment, Ended, Output, Ready
@@ -129,6 +129,7 @@ HubDep = Annotated[TerminalHub, Depends(get_hub)]
         502: {"description": "The sandbox couldn't be reached or started."},
     },
 )
+@spends("sandbox")
 async def terminal_ticket(
     session: SessionRowDep,
     body: TerminalRequest,

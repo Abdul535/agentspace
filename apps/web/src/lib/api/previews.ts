@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, errorMessage } from "@/lib/api/client";
+import { pollAfter } from "@/lib/api/rate-limit";
 import type { components } from "@/lib/api/schema";
 
 type Schemas = components["schemas"];
@@ -36,8 +37,9 @@ export function usePreviews(sessionId: string, live: boolean) {
       if (error || !data) throw new Error(errorMessage(error));
       return data;
     },
-    // Polling pauses in a hidden tab (TanStack's default), so a forgotten tab lets the sandbox sleep.
-    refetchInterval: live ? LIVE_POLL_MS : false,
+    // Polling pauses in a hidden tab (TanStack's default), so a forgotten tab lets the sandbox sleep. Refused over a
+    // rate limit, it waits for its budget (ADR-085).
+    refetchInterval: (query) => (live ? pollAfter(query.state.error, LIVE_POLL_MS) : false),
     staleTime: 0,
     retry: 1,
   });

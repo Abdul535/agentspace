@@ -2,6 +2,7 @@ import createClient from "openapi-fetch";
 
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
+import { noteRateLimit, rateLimitOf } from "./rate-limit";
 import type { components, paths } from "./schema";
 
 /** Typed client for the FastAPI backend, reached through the `/api` rewrite in next.config.ts. */
@@ -13,8 +14,15 @@ api.use({
     for (const [name, value] of Object.entries(await authHeaders())) request.headers.set(name, value);
     return request;
   },
-  onResponse: ({ response }) => {
+  onResponse: async ({ response }) => {
     if (response.status === 401) onSessionEnded();
+    // Over a rate limit (ADR-085): thrown like a network failure, so retries and polls wait it out; the notice says
+    // how long.
+    const refusal = await rateLimitOf(response);
+    if (refusal) {
+      noteRateLimit(refusal);
+      throw refusal;
+    }
     // An error without our JSON `detail` (a proxy's 502, a crash's plain-text 500) gets words a person can act on.
     if (!response.ok && !response.headers.get("content-type")?.includes("json")) {
       return new Response(JSON.stringify({ detail: statusMessage(response.status) }), {

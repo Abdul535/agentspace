@@ -18,6 +18,7 @@ LIST_SESSIONS = "GET /sessions"
 SESSION_STATUS = "GET /sessions/status"
 CREATE_SESSION = "POST /sessions"
 GET_SESSION = "GET /sessions/{id}"
+FLOODED_SESSION = "GET /sessions/{id} (the flooder)"
 GET_MESSAGES = "GET /sessions/{id}/messages"
 LIST_SNAPSHOTS = "GET /sessions/{id}/snapshots"
 LIST_TASKS = "GET /sessions/{id}/tasks"
@@ -129,6 +130,12 @@ class Api:
         await self._stream(call, "GET", path, None, stop_at=None, expect="idle", deadline=deadline)
         return call
 
+    async def get_chat(self, session_id: str, *, route: str = GET_SESSION, fine: set[int] | None = None) -> Call:
+        """Ask for the chat itself (`useSession`), recorded under `route`; an error status in `fine` is no failure."""
+        call = self.recorder.begin(route)
+        await self._json(call, "GET", f"/sessions/{session_id}", fine=fine)
+        return call
+
     async def terminal_ticket(self, session_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
         """The terminal panel's ticket request (ADR-062): a ticket, or why none (`status`); None when it failed."""
         call = self.recorder.begin(TERMINAL_TICKET)
@@ -161,6 +168,7 @@ class Api:
             return None
         call.mark("response")
         call.size = len(response.content)
+        call.status = response.status_code
         if response.is_error and response.status_code not in (fine or set()):
             call.fail(f"http {response.status_code}", response.text)
             return None
@@ -193,6 +201,7 @@ class Api:
             async with asyncio.timeout_at(deadline):
                 async with self.http.stream(method, path, json=body, headers=headers) as response:
                     call.mark("response")
+                    call.status = response.status_code
                     if response.is_error:
                         call.fail(f"http {response.status_code}", (await response.aread()).decode(errors="replace"))
                         return

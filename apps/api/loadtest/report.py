@@ -38,6 +38,8 @@ class Call:
     """The start of what the failure said, shown once per kind in the report."""
     size: int | None = None
     """The answer's body in bytes, for a plain (not streamed) answer; None for a stream or no answer."""
+    status: int | None = None
+    """The answer's HTTP status, such as 429 for a request the rate limit refused; None when none came."""
 
     @property
     def ok(self) -> bool:

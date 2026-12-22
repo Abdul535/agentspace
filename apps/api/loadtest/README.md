@@ -13,6 +13,7 @@ uv run python -m loadtest open-streams   # 150 chat streams held open while runs
 uv run python -m loadtest steady         # 20 people using the app for 60 s
 uv run python -m loadtest terminal-reload  # a terminal's page reloaded 20 times across 2 API servers (item #8)
 uv run python -m loadtest schedule-burst   # 500 schedules due at once while 4 people type (item #10)
+uv run python -m loadtest flood          # one script asks for a chat 500 times a second while 10 people type (item #11)
 uv run python -m loadtest steady --help  # every scenario's sizes, such as --users 50 --duration 120
 ```
 
@@ -51,7 +52,8 @@ Each simulated user is a real user with its own id and token. The tool makes a k
 with the production verifier against that public key (the eval API's mechanism, ADR-066 §2), and the user is created
 on its first request as in production. There is no auth backdoor, and per-user limits apply per simulated user as they
 do per person, so they stay at their defaults (`AGENTSPACE_MAX_RUNS_PER_USER` is 3; no scenario gives a user more than
-one run at a time).
+one run at a time; the request budgets of ADR-085 are far above what one simulated user sends, except `flood`'s
+flooder, whose refusals it counts).
 
 Settings that differ from a plain `pnpm dev:api`, and why:
 
@@ -82,7 +84,7 @@ docker exec supabase_db_agentspace psql -U postgres -c 'create database agentspa
 export AGENTSPACE_DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:55322/agentspace_loadtest_manual
 export AGENTSPACE_REDIS_PREFIX=agentspace-loadtest:manual: AGENTSPACE_DATA_DIR=loadtest/.runs/manual-data
 export AGENTSPACE_EMBEDDED_WORKER=false AGENTSPACE_MEMORY_REFLECTOR_ENABLED=false
-export AGENTSPACE_MAX_RUNS_PER_USER=1000 AGENTSPACE_WORKER_CONCURRENCY=50
+export AGENTSPACE_MAX_RUNS_PER_USER=1000 AGENTSPACE_WORKER_CONCURRENCY=50 AGENTSPACE_ENABLE_RATE_LIMITS=false
 uv run uvicorn --factory loadtest.server:create_app --port 8160 &
 until curl -sf localhost:8160/health >/dev/null; do sleep 0.5; done  # the API has migrated the database
 AGENTSPACE_AUTO_MIGRATE=false uv run python -m loadtest.worker &
@@ -90,7 +92,8 @@ uv run python -m loadtest burst-send --api-url http://127.0.0.1:8160 --api-pid "
 ```
 
 That API has no login, so every simulated user is the one local user, each with a chat of their own; hence the raised
-`AGENTSPACE_MAX_RUNS_PER_USER`, which would otherwise refuse that user's fourth run at once. The tool samples the
+`AGENTSPACE_MAX_RUNS_PER_USER`, which would otherwise refuse that user's fourth run at once, and the rate limits turned
+off, which would otherwise count every simulated user's requests as one person's. The tool samples the
 database named by the same `AGENTSPACE_DATABASE_URL`; `--api-pid` adds the API process's own numbers. Stop both
 servers and drop the database when done.
 
@@ -126,6 +129,11 @@ servers and drop the database when done.
   `--duration` seconds, `--think` seconds apart, each stopped if its reply hasn't ended within 30 s. The worker has
   production's 8 slots, far fewer than the burst. Measures item #10: whether a person's run starts while hundreds of
   scheduled ones wait (the route's `run started` line), and how long the scheduler took to fire them all.
+- `flood`: `--users` people (10) use the app as in `steady` for `--duration` seconds (30) while one more user's script
+  asks for its chat (`GET /sessions/{id}`) `--rate` times a second (500, more than one API server answers on a laptop),
+  at most 64 at once, never waiting out a refusal's `Retry-After`. Measures item #11: what one runaway client costs
+  everyone else. The people's routes are their own lines in the report; the flooder's is `GET /sessions/{id} (the
+  flooder)`, where a 429 counts as an answer, and the notes give its answers by status.
 
 ## Reading the report
 

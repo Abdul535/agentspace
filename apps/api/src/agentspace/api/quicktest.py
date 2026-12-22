@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from redis.asyncio import Redis
 from sqlmodel import col, select
 
-from agentspace.api.deps import DBDep, SettingsDep, UserDep
+from agentspace.api.deps import DBDep, SettingsDep, UserDep, spends
 from agentspace.session.db import release
 from agentspace.session.models import TodoRow
 from agentspace.stream_hub import ENTRY_ID, FeedCut, StreamHub
@@ -177,6 +177,7 @@ async def write_numbers(redis: Redis, key: str, body: NumberStreamCreate) -> Non
 
 
 @router.post("/streams", status_code=status.HTTP_201_CREATED)
+@spends("runs")
 async def create_number_stream(
     body: NumberStreamCreate, request: Request, redis: RedisDep, settings: SettingsDep, user: UserDep
 ) -> NumberStreamCreated:

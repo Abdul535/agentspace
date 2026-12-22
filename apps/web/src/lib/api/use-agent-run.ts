@@ -19,6 +19,7 @@ import { imagesOf, textOf, typedPrompt } from "./content";
 import { mayHaveWritten, refreshFiles } from "./files";
 import { primeImages } from "./images";
 import { queryKeys } from "./queries";
+import { RateLimitedError } from "./rate-limit";
 import {
   HttpError,
   type RunStreamEvent,
@@ -83,6 +84,8 @@ type RunState = {
   stopping: boolean;
   /** Reopening a dropped stream gave up while the run may still be going: `reattach` tries again. */
   lostConnection: boolean;
+  /** The run was refused over a rate limit before it started (ADR-085): when to try again; null when it wasn't. */
+  limitedUntil: number | null;
   error: string | null;
 };
 
@@ -107,6 +110,7 @@ const idle: RunState = {
   undoing: false,
   stopping: false,
   lostConnection: false,
+  limitedUntil: null,
   error: null,
 };
 
@@ -254,10 +258,15 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   }
 
   // Reads one run stream into state; when it ends, swaps the live copy for the saved transcript.
-  // A stream that drops before the run ends is reopened after the last event seen (ADR-028).
+  // A stream that drops before the run ends is reopened after the last event seen (ADR-028). `follows`: it attaches
+  // to a run the server already has, so a refusal over a rate limit waits and tries again instead of giving up.
   async function listen(
     open: (signal: AbortSignal) => AsyncGenerator<RunStreamItem>,
-    { undoing = false, sent = null }: { undoing?: boolean; sent?: UserMessage | null } = {},
+    {
+      undoing = false,
+      sent = null,
+      follows = false,
+    }: { undoing?: boolean; sent?: UserMessage | null; follows?: boolean } = {},
   ) {
     if (controller.current) return;
     const abort = new AbortController();
@@ -266,6 +275,9 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
     let error: string | null = null;
     let lost = false;
+    let limitedUntil: number | null = null;
+    // When the next try may open the stream again: after a refusal, not before its budget is back.
+    let notBefore = 0;
     let started = false;
     let lastId: string | null = null;
     let ended = false;
@@ -324,9 +336,18 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
             handle(event);
           }
         } catch (e) {
-          // Stopped on purpose, refused by the server, or failed before the run sent anything: don't retry.
+          // Stopped on purpose, refused by the server, or failed before the run sent anything: don't retry. A rate
+          // limit is the exception for a stream following a run: it opens again once the wait is over.
           if (abort.signal.aborted) break;
-          if (e instanceof HttpError || lastId === null) {
+          if (e instanceof RateLimitedError && lastId === null && !follows) {
+            // Over a rate limit before anything started (ADR-085): nothing was saved, and the chat says when to try
+            // again. A prompt's text goes back to the message box (`send`'s `onRefused`).
+            limitedUntil = e.retryAt;
+            setState((s) => ({ ...s, sent: null, limitedUntil: e.retryAt }));
+            break;
+          }
+          if (e instanceof RateLimitedError) notBefore = e.retryAt;
+          else if (e instanceof HttpError || lastId === null) {
             // fetch's own failure is a TypeError ("Failed to fetch"): name the cause instead.
             const reason = e instanceof TypeError ? UNREACHABLE : e instanceof Error ? e.message : String(e);
             error = reason;
@@ -335,16 +356,17 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
             break;
           }
         }
-        if (ended || abort.signal.aborted || lastId === null) break;
+        if (ended || abort.signal.aborted || (lastId === null && notBefore === 0)) break;
         if (attempt >= RECONNECT_DELAYS_MS.length) {
           error = "Lost the connection to the agent. It may still be running: reconnect to see it.";
           lost = true;
           break;
         }
         setState((s) => ({ ...s, reconnecting: true }));
-        await wait(RECONNECT_DELAYS_MS[attempt], abort.signal);
+        await wait(Math.max(RECONNECT_DELAYS_MS[attempt], notBefore - Date.now()), abort.signal);
+        notBefore = 0;
         attempt += 1;
-        const after = lastId;
+        const after = lastId ?? undefined;
         source = (signal) => attach(signal, after);
       }
     } finally {
@@ -372,6 +394,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
           ...idle,
           error,
           lostConnection: lost,
+          limitedUntil,
           ...(refreshed ? {} : { base: s.base, messages: s.messages }),
         }));
         // The run ended (max turns, error, stop) before reaching these: hand them back instead of losing them.
@@ -385,7 +408,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
   // An effect, not a query: it subscribes to a stream rather than fetching data.
   useEffect(() => {
     if (!serverRunning || controller.current) return;
-    void listen((signal) => attach(signal));
+    void listen((signal) => attach(signal), { follows: true });
     // Set synchronously by `listen`; the cast undoes TS narrowing it to null from the check above.
     const mine = controller.current as AbortController | null;
     return () => {
@@ -419,7 +442,7 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
 
   // Attach again after reopening the stream gave up (`lostConnection`), e.g. once the network is back.
   function reattach() {
-    void listen((signal) => attach(signal));
+    void listen((signal) => attach(signal), { follows: true });
   }
 
   // Have the agent answer the transcript as it stands, e.g. after an error, a stop or a server restart.
@@ -459,12 +482,19 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
     const item = { kind, content };
     updateQueued([...queuedRef.current, item]);
     const path = kind === "steer" ? "/sessions/{session_id}/steer" : "/sessions/{session_id}/follow-up";
-    const { error } = await api.POST(path, { params: { path: { session_id: sessionId } }, body: { content } });
-    if (error) {
-      updateQueued(queuedRef.current.filter((q) => q !== item));
-      onUnsent([content]);
-      setState((s) => ({ ...s, error: errorMessage(error) }));
+    let reason: string | null;
+    try {
+      const { error } = await api.POST(path, { params: { path: { session_id: sessionId } }, body: { content } });
+      if (!error) return;
+      reason = errorMessage(error);
+    } catch (e) {
+      // The network failed, or a rate limit refused it, which the notice already counts down (ADR-085).
+      reason = e instanceof RateLimitedError ? null : errorMessage(e);
     }
+    // Not queued: the text goes back to the message box.
+    updateQueued(queuedRef.current.filter((q) => q !== item));
+    onUnsent([content]);
+    if (reason !== null) setState((s) => ({ ...s, error: reason }));
   }
 
   // Stop the run on the server; the stream then ends on its own with `agent_end` (reason "aborted"), and the run's end

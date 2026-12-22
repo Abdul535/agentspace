@@ -6,7 +6,7 @@ from typing import Annotated
 from asyncer import asyncify
 from fastapi import APIRouter, Query, Response
 
-from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep
+from agentspace.api.deps import RunsDep, SessionRowDep, StoreDep, spends
 from agentspace.outputs.store import owned_bytes
 from agentspace.session.db import release
 from agentspace.session.export import ExportFormat, export_session, shown_images
@@ -24,6 +24,7 @@ FILE_RESPONSES: dict[int | str, dict] = {
 
 
 @router.get("/{session_id}/export", response_class=Response, responses=FILE_RESPONSES)
+@spends("sandbox")
 async def export_session_file(
     session: SessionRowDep,
     store: StoreDep,

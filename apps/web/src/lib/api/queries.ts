@@ -35,6 +35,7 @@ import {
   type ThinkingLevel,
 } from "./client";
 import { mcpAdminHeaders } from "./mcp-admin-token";
+import { pollAfter } from "./rate-limit";
 import { catchUpTranscript } from "./transcript";
 
 export const queryKeys = {
@@ -138,7 +139,9 @@ export function useSessionStatus() {
         return { ...data, list_version: before.list_version };
       }
     },
-    refetchInterval: (query) => (query.state.data?.running.length ? STATUS_POLL_RUNNING_MS : STATUS_POLL_IDLE_MS),
+    // Refused over a rate limit, it waits for its budget instead (ADR-085).
+    refetchInterval: (query) =>
+      pollAfter(query.state.error, query.state.data?.running.length ? STATUS_POLL_RUNNING_MS : STATUS_POLL_IDLE_MS),
   });
 }
 
@@ -262,7 +265,8 @@ export function useTasks(sessionId: string) {
       }
       return data;
     },
-    refetchInterval: (query) => (query.state.data?.some((t) => t.status === "running") ? 2000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.some((t) => t.status === "running") ? pollAfter(query.state.error, 2000) : false,
   });
 }
 
@@ -735,9 +739,12 @@ export function useSchedules() {
       return data;
     },
     refetchInterval: (query) =>
-      query.state.data?.some((s) => s.last_fire?.run_status === "queued" || s.last_fire?.run_status === "running")
-        ? 3000
-        : 15000,
+      pollAfter(
+        query.state.error,
+        query.state.data?.some((s) => s.last_fire?.run_status === "queued" || s.last_fire?.run_status === "running")
+          ? 3000
+          : 15000,
+      ),
   });
 }
 

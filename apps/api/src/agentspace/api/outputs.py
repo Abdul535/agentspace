@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from agentspace.api.deps import StoreDep
+from agentspace.api.deps import StoreDep, spends
 from agentspace.outputs.store import owned_output
 
 router = APIRouter(prefix="/outputs", tags=["outputs"])
@@ -31,6 +31,7 @@ def disposition(name: str) -> str:
 
 
 @router.get("/{output_id}", response_class=Response, responses=FILE_RESPONSES)
+@spends("sandbox")
 async def download_output(output_id: str, store: StoreDep) -> Response:
     """The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's."""
     row = await owned_output(store.db, store.user_id, output_id)

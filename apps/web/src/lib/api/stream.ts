@@ -1,6 +1,7 @@
 import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
 import { type AgentEvent, errorMessage, type Mention, type RunSnapshot, statusMessage } from "./client";
+import { rateLimitOf } from "./rate-limit";
 import type { components } from "./schema";
 
 type MessageCreate = components["schemas"]["MessageCreate"];
@@ -133,10 +134,15 @@ async function* readEvents(response: Response): AsyncGenerator<RunStreamItem> {
   yield* readSse<RunStreamEvent>(response);
 }
 
-/** Yield each SSE event of a fetch response, its `data` parsed as JSON into `T`; throws `HttpError` on an error status. */
+/**
+ * Yield each SSE event of a fetch response, its `data` parsed as JSON into `T`; throws `HttpError` on an error status,
+ * or `RateLimitedError` over a rate limit (ADR-085), for the caller to show the wait next to what was refused.
+ */
 export async function* readSse<T>(response: Response): AsyncGenerator<{ id: string | null; event: T }> {
   if (!response.ok || !response.body) {
     if (response.status === 401) onSessionEnded();
+    const refusal = await rateLimitOf(response);
+    if (refusal) throw refusal;
     const body = await response.json().catch(() => null);
     throw new HttpError(body ? errorMessage(body) : statusMessage(response.status));
   }

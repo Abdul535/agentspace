@@ -7,6 +7,7 @@ from typing import Literal, Self
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from agentspace.rate_limits import BudgetName, RateBudget
 from agentspace.tools import ToolSetName
 
 
@@ -225,6 +226,26 @@ class Settings(BaseSettings):
     terminal_reconnect_seconds: float = Field(default=60, gt=0)
     """How long a terminal's shell waits for its browser to reconnect after the connection drops."""
 
+    enable_rate_limits: bool = True
+    """Count every signed-in request against its user's budgets, and refuse it with a 429 past them (ADR-085)."""
+    # Each budget is a token bucket per user (`rate_limits.py`), set as JSON, such as
+    # AGENTSPACE_RATE_LIMIT_RUNS='{"per_minute": 2, "burst": 2}'. Sized from what the web app sends, with room to
+    # spare, so a person never meets them: a script or a runaway client does.
+    rate_limit_cheap: RateBudget = RateBudget(per_minute=600, burst=300)
+    """Every route not marked otherwise: reads and writes of the app's own rows. A busy person sends about 150 a
+    minute (three tabs, each polling a running chat's status every 3 s and its tasks every 2 s); opening a chat sends
+    10-60 at once (the chat, a page of messages and their pictures, its undo points and tasks), and a browser that
+    brings back five tabs, five of those."""
+    rate_limit_sandbox: RateBudget = RateBudget(per_minute=300, burst=150)
+    """Routes that reach a sandbox or another service with the user's keys (files, previews, terminals, MCP and
+    Composio sign-ins, a key check) or send a large file (an export, an output). The files panel asks again for each
+    open folder and file every time a tool writes, and the previews every 3 s: about 120 a minute while an agent
+    writes a file a second with the panel open; an `@` search sends one each time typing pauses."""
+    rate_limit_runs: RateBudget = RateBudget(per_minute=60, burst=30)
+    """Routes that start, steer or answer a model run (send, continue, steer, follow-up, an approval, a branch, a
+    playbook, an undo, an agent draft). A person sends a few a minute; answering a run's questions one after another
+    sends a burst of 10 or so. `max_runs_per_user` still caps how many run at once."""
+
     openrouter_api_key: str | None = Field(default=None, validation_alias="OPENROUTER_API_KEY")
     """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-026).
     Runs never read it; every user, the local one too, pays with their own saved key."""
@@ -259,6 +280,11 @@ class Settings(BaseSettings):
         """
         pool = 0 if self.database_transaction_pooler_port is not None else 2 * self.database_pool_size
         return pool + 1
+
+    @property
+    def rate_budgets(self) -> dict[BudgetName, RateBudget]:
+        """Each budget by name, for the limiter."""
+        return {"cheap": self.rate_limit_cheap, "sandbox": self.rate_limit_sandbox, "runs": self.rate_limit_runs}
 
     @property
     def mcp_on(self) -> bool:

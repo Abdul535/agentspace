@@ -31,7 +31,7 @@ them).
 - [x] 8. Terminals break once there is more than one API server
 - [x] 9. One Daytona client per user key, kept forever
 - [x] 10. Scheduled runs queue ahead of people typing
-- [ ] 11. No request rate limits
+- [x] 11. No request rate limits
 - [ ] 12. Big files held in memory; output files stored in Postgres
 - [x] 13. Database connections multiply with every server
 - [ ] 14. The memory reflector scans every chat and falls behind with many users
@@ -378,6 +378,8 @@ create sandboxes, so each request costs real time and money.
 - **A coarse backstop at the edge:** a rate-based rule per IP on the load balancer (AWS WAF).
 
 **Done when:** a test proves the 429 path, and the web app shows a clear "try again in N s".
+
+**Fixed:** every signed-in request spends a token from one of its user's three budgets (`cheap` 600 a minute in bursts of 300, `sandbox` 300/150, `runs` 60/30, a route marked by `@spends`), a GCRA token bucket in Redis counted by one script call per request or stream, past which the API answers `429` with `Retry-After`; Redis trouble lets requests through after 0.2 s, and the web app counts down "Too many requests: try again in N s" (a notice, or in the chat for a refused run) while retries and polls wait it out (ADR-085). `flood` (10 people while one more user's script asks 500 times a second): the people's median went from 191-244 ms to 5-18 ms and the API's average CPU from 67% to 23%, 599 of the script's 13,309 requests answered; `steady` met no 429 and 1-2 ms more at the median. Left out: a limit by address before sign-in (no address can be trusted behind Vercel, and those routes are bounded otherwise), a WAF rule (ADR-085 proposes one keyed on a secret header from Vercel), and the JWKS refetch an unknown signing key causes in `auth.py`, which comes before any budget.
 
 ## 12. Big files held in memory; output files stored in Postgres
 
