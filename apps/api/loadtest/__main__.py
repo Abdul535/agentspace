@@ -82,7 +82,8 @@ def parse_args() -> argparse.Namespace:
         "burst-send", parents=[servers], help="many prompts sent at the same moment (scaling item #1)"
     )
     burst.add_argument("--sends", type=int, default=10, help="prompts, each from its own user and chat (10)")
-    add_shape(burst, pieces=10, piece_ms=20)
+    # Short, big pieces as before: it measures queueing, not streaming.
+    add_shape(burst, ReplyShape(pieces=10, piece_ms=20, piece_chars=20))
     streams = scenarios.add_parser(
         "open-streams", parents=[servers], help="many chat streams held open while runs start and stop (item #2)"
     )
@@ -113,7 +114,7 @@ def parse_args() -> argparse.Namespace:
         default=0,
         help="chats each person already has, made before the load, so their chat list is long (0)",
     )
-    add_shape(steady_parser, pieces=40, piece_ms=50)
+    add_shape(steady_parser, ReplyShape())
     long = scenarios.add_parser(
         "long-chat", parents=[servers], help="one chat of thousands of messages, opened again and again (item #5)"
     )
@@ -126,10 +127,14 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def add_shape(parser: argparse.ArgumentParser, *, pieces: int, piece_ms: int) -> None:
-    """The reply-shape flags, with the scenario's defaults."""
+def add_shape(parser: argparse.ArgumentParser, default: ReplyShape) -> None:
+    """The reply-shape flags, with the scenario's default shape."""
+    pieces, piece_ms, piece_chars = default.pieces, default.piece_ms, default.piece_chars
     parser.add_argument("--pieces", type=int, default=pieces, help=f"pieces in each reply ({pieces})")
     parser.add_argument("--piece-ms", type=int, default=piece_ms, help=f"milliseconds before each piece ({piece_ms})")
+    parser.add_argument(
+        "--piece-chars", type=int, default=piece_chars, help=f"characters in each piece ({piece_chars})"
+    )
 
 
 def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -142,7 +147,7 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.error(f"--{name} must be at least {least}")
     if args.scenario == "open-streams" and args.chats is not None and args.chats > args.streams:
         parser.error("--chats can't be more than --streams: each chat is followed by at least one stream")
-    for name in ("pieces", "piece_ms"):
+    for name in ("pieces", "piece_ms", "piece_chars"):
         low, high = LIMITS[name]
         value = getattr(args, name, None)
         if value is not None and not low <= value <= high:
@@ -234,7 +239,7 @@ def scenario(args: argparse.Namespace) -> Scenario:
     """The scenario the command line names, with its sizes."""
     match args.scenario:  # TS: like a switch on the value
         case "burst-send":
-            return partial(burst_send, sends=args.sends, shape=ReplyShape(args.pieces, args.piece_ms))
+            return partial(burst_send, sends=args.sends, shape=shape_of(args))
         case "open-streams":
             chats = args.chats or args.streams
             return partial(
@@ -243,17 +248,21 @@ def scenario(args: argparse.Namespace) -> Scenario:
         case "long-chat":
             return partial(long_chat, messages=args.messages, images=args.images, opens=args.opens)
         case _:
-            shape = ReplyShape(args.pieces, args.piece_ms)
             think = (args.think[0], args.think[1])
             return partial(
                 steady,
                 users=args.users,
                 duration=args.duration,
                 think=think,
-                shape=shape,
+                shape=shape_of(args),
                 seed=args.seed,
                 existing=args.existing_chats,
             )
+
+
+def shape_of(args: argparse.Namespace) -> ReplyShape:
+    """The reply shape the reply-shape flags ask for."""
+    return ReplyShape(args.pieces, args.piece_ms, args.piece_chars)
 
 
 def worker_slots(args: argparse.Namespace) -> int:

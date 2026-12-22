@@ -32,8 +32,14 @@ def test_a_prompt_gets_the_pieces_it_asks_for_and_one_saved_text_block() -> None
     assert done.message.content == [TextContent(text="".join(deltas))]
 
 
-def test_a_prompt_without_a_directive_gets_the_default_reply() -> None:
+async def no_wait(delay: float) -> None:
+    """`asyncio.sleep` without the wait."""
+
+
+def test_a_prompt_without_a_directive_gets_the_default_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     """Plain text, as when someone types into a load-test chat by hand."""
+    # The default is paced like a real model, 6 s in all: this counts its pieces, it doesn't wait for them.
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
     streamed = events(MODEL, "hello")
 
     assert sum(isinstance(event, TextDeltaEvent) for event in streamed) == ReplyShape().pieces

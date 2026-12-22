@@ -2,8 +2,9 @@
 
 A chat whose model is `loadtest/fake` gets a text reply of `pieces` pieces, `piece_chars` characters each, one every
 `piece_ms` milliseconds, the way a streaming model sends tokens. A directive in the prompt sets those numbers, such as
-`[loadtest pieces=40 piece_ms=50 piece_chars=20]`; a prompt without one gets the defaults. `use_fake_model` switches
-a server process to it, and `load_test_settings` turns off everything that could reach a paid or remote service.
+`[loadtest pieces=40 piece_ms=50 piece_chars=20]`; a prompt without one gets the defaults, which stream like a real
+model. `use_fake_model` switches a server process to it, and `load_test_settings` turns off everything that could reach
+a paid or remote service.
 """
 
 import asyncio
@@ -38,11 +39,15 @@ FILLER = "The load test streams this reply piece by piece, the way a model strea
 # TS: @dataclass writes the constructor from the fields; frozen=True makes instances read-only, like Readonly<T>.
 @dataclass(frozen=True)
 class ReplyShape:
-    """How long a load-test reply is and how fast it streams."""
+    """How long a load-test reply is and how fast it streams.
 
-    pieces: int = 40
-    piece_ms: int = 50
-    piece_chars: int = 20
+    By default like a real model's reply (scaling to-do #6): a token of about 4 characters every 15 ms (some 65 tokens
+    a second, a Claude Sonnet's pace), 1,600 characters in 6 s. Bigger, slower pieces would hide what each piece costs.
+    """
+
+    pieces: int = 400
+    piece_ms: int = 15
+    piece_chars: int = 4
 
     def reply(self) -> AssistantMessage:
         """The reply as `FakeProvider` streams it: one text block per piece, so each block is one delta."""

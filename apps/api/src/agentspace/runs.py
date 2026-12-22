@@ -59,7 +59,7 @@ from agentspace.agent.messages import AgentMessage, PlaybookStepMessage, TaskRes
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
-from agentspace.run_log import Control, Entry, RunLog
+from agentspace.run_log import Control, Entry, RunLog, RunWriter
 from agentspace.session.db import release
 from agentspace.session.images import load_image_bytes
 from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
@@ -212,6 +212,8 @@ class ActiveRun:
     streaming: AssistantMessage | None = None
     pending_tools: list[str] = field(default_factory=list)
     task: asyncio.Task[None] | None = None
+    writer: RunWriter | None = None
+    """Writes the run's events to its Stream once `RunManager.start` sets it; None on a snapshot's state."""
     reason: EndReason | None = None
     """Why the loop said it ended, from its latest `agent_end`; None while it hasn't."""
     stop_reason: EndReason = "aborted"
@@ -604,12 +606,14 @@ class RunManager:
         """Start the claimed run in the background; its events go to the session's Stream from `run.start_id` on."""
         run.results = lambda: self.read_results(run.session_id)
         run.trace = self.tracer.start_run(run.session_id, run.messages)
+        # One writer for the whole run, so pieces that come close together go out as one entry (ADR-078).
+        run.writer = self.log.writer(run.session_id, run.run_id)
         # TS: like starting a promise without awaiting it; the task runs on its own until done or cancelled.
-        run.task = asyncio.create_task(self.drive(run, loop), name=f"run:{run.session_id}")
+        run.task = asyncio.create_task(self.drive(run, loop, run.writer), name=f"run:{run.session_id}")
         # A done-callback, not a `finally` in `drive`: it runs even if the task is cancelled before it starts.
         run.task.add_done_callback(lambda task: self.finished(run, task))
 
-    async def drive(self, run: ActiveRun, loop: LoopFn) -> None:
+    async def drive(self, run: ActiveRun, loop: LoopFn, writer: RunWriter) -> None:
         """Run the loop with an `emit` that saves finished messages, tracks state and writes each event to Redis."""
         # The run outlives the request, so it can't use the request's DB session: it opens its own.
         async with self.db_factory() as db:
@@ -638,7 +642,8 @@ class RunManager:
                 run.track(event)
                 run.trace.observe(event)
                 # A finished message is a checkpoint: a snapshot starts from Postgres up to it, then replays the rest.
-                await self.log.append(run.session_id, run.run_id, event, saved=saved, pending=run.pending_tools)
+                # A text or thinking piece may be held back a moment, to go out with the ones after it.
+                await writer.write(event, saved=saved, pending=run.pending_tools)
 
             await loop(emit)
 
@@ -683,9 +688,15 @@ class RunManager:
                 ours = result.first() is not None
                 await db.commit()
             # The row first, so a client that sees the stream end and reloads finds the session idle.
-            # Not ours any more means a sweeper already ended it, closing event and all.
-            if ours:
+            if ours and run.writer is not None:
+                # With the pieces it still held back (a Stop, a crash, a shutdown mid-reply), ahead of the end.
+                await run.writer.end(closing)
+            elif ours:
+                # Never started (`fail`): it wrote nothing of its own.
                 await self.log.end(run.session_id, run.run_id, closing)
+            elif run.writer is not None:
+                # Not ours any more means a sweeper already ended it, closing event and all: nothing may follow that.
+                await run.writer.abandon()
         except Exception:
             log.exception("Couldn't record the end of run %s of session %s", run.run_id, run.session_id)
         finally:

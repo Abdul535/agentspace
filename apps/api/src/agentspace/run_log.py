@@ -1,11 +1,13 @@
 """Run events and control requests as Redis Streams, so any API server can serve any run (ADR-029).
 
 Each session has one Stream for its run. Only the server driving the run writes to
-it, and every SSE stream reads from it, so a client can watch from any server and
-resume from the last entry id it saw. Each server also has a control Stream, where
-other servers leave stop, steer and follow-up requests for the runs it drives. A
-doorbell list wakes an idle worker when a run is queued (ADR-037). Streams are read
-live through the process's one `StreamHub` read (ADR-075).
+it, through the run's `RunWriter`, and every SSE stream reads from it, so a client
+can watch from any server and resume from the last entry id it saw. The writer joins
+text and thinking pieces that come close together into one entry (ADR-078). Each
+server also has a control Stream, where other servers leave stop, steer and
+follow-up requests for the runs it drives. A doorbell list wakes an idle worker when
+a run is queued (ADR-037). Streams are read live through the process's one
+`StreamHub` read (ADR-075).
 """
 
 import asyncio
@@ -18,11 +20,21 @@ from pydantic import TypeAdapter
 from redis.asyncio import Redis
 from redis.typing import EncodableT, FieldT
 
-from agentspace.agent.events import AgentEvent
+from agentspace.agent.events import AgentEvent, MessageUpdateEvent
+from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent
 from agentspace.stream_hub import ENTRY_ID, Feed, StreamHub
 
 REPLAY_SIZE = 10_000
 """Entries a session's Stream keeps at least; a client that missed more gets a snapshot instead."""
+PIECE_SECONDS = 0.1
+"""The most often a run writes its text and thinking pieces. A model sends a few characters every 10 to 30 ms, and an
+entry for each made Redis commands grow with every token and every server watching (scaling to-do #6). 100 ms is about
+where a wait starts to show (opencode batches its deltas at 100 ms too), and the web app fades each new word in one
+after another, so a reply still streams smoothly. A piece after a quiet spell goes out at once: replies start as soon
+as before."""
+PIECE_BYTES = 2048
+"""The most piece text (UTF-8) a run holds back before writing it, even within `PIECE_SECONDS`: a fast model or a
+burst still streams in steps of 2 KB, and no entry grows big however fast the text comes."""
 KEEP_SECONDS = 3600
 """How long a Stream outlives the run that wrote it, or the server that read it."""
 KEEP_EVERY_SECONDS = 30.0
@@ -82,6 +94,26 @@ class Control:
 # Stream entries as the client returns them: `decode_responses=True` makes every value a `str`.
 type StreamEntries = list[tuple[str, dict[str, str]]]
 
+# One entry's fields as written: the run, then its event, a checkpoint's fields, or the end marker.
+type Fields = dict[FieldT, EncodableT]
+
+# The pieces a run holds back and joins: reply text and reasoning. Every other event is written as it comes.
+type PieceKind = Literal["text_delta", "thinking_delta"]
+
+
+def event_fields(run_id: str, event: AgentEvent, *, saved: int | None = None, pending: Sequence[str] = ()) -> Fields:
+    """The fields of the entry for one of the run's events, a checkpoint too when `saved` is given."""
+    fields: Fields = {"run": run_id, "event": event.model_dump_json()}
+    if saved is not None:
+        fields |= {"saved": str(saved), "pending": json.dumps(list(pending))}  # TS: Object.assign(fields, {...})
+    return fields
+
+
+def _read_failure(write: asyncio.Task[None]) -> None:
+    """Read a finished write's error, if any, so asyncio doesn't warn it went unread: the run's next write raises it."""
+    if not write.cancelled():
+        write.exception()
+
 
 class RunLog:
     """Reads and writes the run Streams of one app, under its key prefix."""
@@ -119,21 +151,30 @@ class RunLog:
     async def append(
         self, session_id: str, run_id: str, event: AgentEvent, *, saved: int | None = None, pending: Sequence[str] = ()
     ) -> str:
-        """Add one event (a checkpoint too when `saved` is given); returns its entry id, the event's SSE id."""
-        fields: dict[FieldT, EncodableT] = {"run": run_id, "event": event.model_dump_json()}
-        if saved is not None:
-            fields |= {"saved": str(saved), "pending": json.dumps(list(pending))}  # TS: Object.assign(fields, {...})
+        """Add one event (a checkpoint too when `saved` is given); returns its entry id, the event's SSE id.
+
+        For writes outside a run's own loop (queueing a prompt, say); the run's loop writes through its `writer`.
+        """
+        fields = event_fields(run_id, event, saved=saved, pending=pending)
         # `approximate` trims in whole blocks, which is much cheaper and keeps at least `REPLAY_SIZE`.
         entry_id = await self.redis.xadd(self.events_key(session_id), fields, maxlen=REPLAY_SIZE, approximate=True)
         return cast(str, entry_id)
 
-    async def end(self, session_id: str, run_id: str, closing: AgentEvent | None = None) -> None:
-        """Mark the run over, after a closing event if the loop never sent its own; the Stream then expires."""
+    def writer(self, session_id: str, run_id: str) -> "RunWriter":
+        """The writer of the run's events on the server driving it, which joins pieces that come close (ADR-078)."""
+        return RunWriter(self, session_id, run_id)
+
+    # TS: `*closing` gathers the arguments after `run_id` into a tuple, like a `...closing` rest parameter.
+    async def end(self, session_id: str, run_id: str, *closing: AgentEvent | None) -> None:
+        """Mark the run over after its last events, if any (None ones are skipped); the Stream then expires.
+
+        The run's last pieces and a closing event the loop never sent itself, say: one transaction with the marker.
+        """
         key = self.events_key(session_id)
         async with self.redis.pipeline(transaction=True) as pipe:
-            if closing is not None:
-                closing_fields: dict[FieldT, EncodableT] = {"run": run_id, "event": closing.model_dump_json()}
-                pipe.xadd(key, closing_fields, maxlen=REPLAY_SIZE, approximate=True)
+            for event in closing:
+                if event is not None:
+                    pipe.xadd(key, event_fields(run_id, event), maxlen=REPLAY_SIZE, approximate=True)
             pipe.xadd(key, {"run": run_id, "end": "1"})
             pipe.expire(key, KEEP_SECONDS)
             await pipe.execute()
@@ -255,3 +296,139 @@ class RunLog:
     async def keep(self, owner: str) -> None:
         """Push back the expiry of `owner`'s control Stream; the server calls it while it is alive."""
         await self.redis.expire(self.control_key(owner), KEEP_SECONDS)
+
+
+class RunWriter:
+    """Writes one run's events to its session's Stream, joining the text and thinking pieces that come close together.
+
+    A piece goes out at once when no piece went out in the last `PIECE_SECONDS`. The ones after it are held back and
+    joined, until `PIECE_SECONDS` after that write or `PIECE_BYTES` of them, whichever comes first. A piece of the
+    other kind, any other event and the run's end write the held pieces first, in the same round trip. Only pieces of
+    one kind with nothing between them are joined and nothing changes place, so a reader that appends pieces (the web
+    app, a snapshot) sees the same reply in far fewer entries (ADR-078).
+
+    Writes land in the order they were made: each waits for the one before it. A write goes on even if the run is
+    cancelled meanwhile (Stop), so none is cut in half or overtaken by the run's end.
+    """
+
+    def __init__(self, log: RunLog, session_id: str, run_id: str) -> None:
+        """A writer of the run `run_id`'s events to the Stream of session `session_id`."""
+        self.log = log
+        self.session_id = session_id
+        self.run_id = run_id
+        self._kind: PieceKind = "text_delta"
+        self._held: list[str] = []
+        """The pieces held back, oldest first, all of `_kind`."""
+        self._held_bytes = 0
+        self._last_out = float("-inf")
+        """When pieces last went out, on the event loop's clock."""
+        self._timer: asyncio.TimerHandle | None = None
+        self._tail: asyncio.Task[None] | None = None
+        """The newest write: the next one waits for it."""
+        self._failed: Exception | None = None
+        self._closed = False
+
+    async def write(self, event: AgentEvent, *, saved: int | None = None, pending: Sequence[str] = ()) -> None:
+        """Write the event (a checkpoint too when `saved` is given), after the pieces held back; a piece may be held.
+
+        Raises the error of a write that failed, this one or an earlier one nobody waited for: the run then fails, as
+        it would on any Redis error. Raises `RuntimeError` once the run has ended here.
+        """
+        if self._closed:
+            raise RuntimeError(f"Run {self.run_id} has ended here: nothing more goes to its Stream.")
+        if self._failed is not None:
+            raise self._failed
+        # TS: `match` on classes is a switch over `instanceof` checks; `as piece` names the matched part.
+        match event:
+            case MessageUpdateEvent(event=TextDeltaEvent() | ThinkingDeltaEvent() as piece) if saved is None:
+                await self._hold(piece.type, piece.delta)
+            case _:
+                await self._wait(self._queue(event_fields(self.run_id, event, saved=saved, pending=pending)))
+
+    async def end(self, closing: AgentEvent | None = None) -> None:
+        """The run is over here: write the pieces held back, `closing` if given, and the end marker, in one
+        transaction, after every write before them. Nothing is written after."""
+        self._closed = True
+        held = self._take()
+        if self._tail is not None:
+            await asyncio.wait([self._tail])  # TS: like `await Promise.allSettled([tail])`: done, whatever the outcome
+        await self.log.end(self.session_id, self.run_id, held, closing)
+
+    async def abandon(self) -> None:
+        """The run was ended elsewhere (a sweep wrote its end marker): drop the pieces held back, write nothing more.
+
+        Waits for the writes already on their way, so none is still going once the run is let go.
+        """
+        self._closed = True
+        self._take()
+        if self._tail is not None:
+            await asyncio.wait([self._tail])
+
+    async def _hold(self, kind: PieceKind, delta: str) -> None:
+        """Hold the piece back with the ones before it, or write them all now when it is time."""
+        queued: asyncio.Task[None] | None = None
+        if self._held and kind != self._kind:
+            # Another kind of piece starts another block: the held ones go first, never joined with it.
+            queued = self._queue()
+        self._kind = kind
+        self._held.append(delta)
+        self._held_bytes += len(delta.encode())
+        loop = asyncio.get_running_loop()
+        if self._held_bytes >= PIECE_BYTES or loop.time() - self._last_out >= PIECE_SECONDS:
+            queued = self._queue()
+        elif self._timer is None:
+            # TS: like setTimeout, but at a time on the loop's clock: `PIECE_SECONDS` after pieces last went out.
+            self._timer = loop.call_at(self._last_out + PIECE_SECONDS, self._on_timer)
+        # Only a piece that queued a write waits, for that write (it lands after any before it): a slow Redis then slows
+        # the model's stream down instead of piling writes up, as one write per piece did.
+        if queued is not None:
+            await self._wait(queued)
+
+    def _on_timer(self) -> None:
+        """`PIECE_SECONDS` since pieces last went out: write the ones held back since."""
+        self._timer = None
+        if self._held and not self._closed:
+            self._queue()
+
+    def _take(self) -> MessageUpdateEvent | None:
+        """The pieces held back as one piece (None if there are none); the next ones are held afresh."""
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if not self._held:
+            return None
+        delta = "".join(self._held)
+        self._held, self._held_bytes = [], 0
+        self._last_out = asyncio.get_running_loop().time()
+        piece = TextDeltaEvent(delta=delta) if self._kind == "text_delta" else ThinkingDeltaEvent(delta=delta)
+        return MessageUpdateEvent(event=piece)
+
+    def _queue(self, *events: Fields) -> asyncio.Task[None]:
+        """Start one round trip: the pieces held back, taken now (later ones wait for the next), then `events`."""
+        held = self._take()
+        entries = [*([event_fields(self.run_id, held)] if held else []), *events]  # TS: `[...a, ...b]`
+        task = asyncio.create_task(self._send(self._tail, entries), name=f"run-log:{self.run_id}")
+        task.add_done_callback(_read_failure)  # TS: like `.finally(...)`, handed the finished task
+        self._tail = task
+        return task
+
+    async def _send(self, previous: asyncio.Task[None] | None, entries: list[Fields]) -> None:
+        """Write `entries` in one round trip once the write before has landed; fail if it, or one before, failed."""
+        if previous is not None:
+            await asyncio.wait([previous])
+        if self._failed is not None:
+            raise self._failed
+        key = self.log.events_key(self.session_id)
+        try:
+            async with self.log.redis.pipeline(transaction=False) as pipe:
+                for fields in entries:
+                    # `approximate` trims in whole blocks, which is much cheaper and keeps at least `REPLAY_SIZE`.
+                    pipe.xadd(key, fields, maxlen=REPLAY_SIZE, approximate=True)
+                await pipe.execute()
+        except Exception as exc:
+            self._failed = exc
+            raise
+
+    async def _wait(self, write: asyncio.Task[None]) -> None:
+        """Wait for a write to land; shielded, so cancelling the run (Stop) never cuts it in half."""
+        await asyncio.shield(write)

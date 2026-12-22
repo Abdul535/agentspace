@@ -26,7 +26,7 @@ them).
 - [ ] 3. The API is one process on half a CPU, set back to one task by every deploy; runs top out at 32
 - [x] 4. The sidebar downloads every chat, unpaged, every 2 seconds
 - [x] 5. The whole chat history is reloaded and re-checked on every open, send and run
-- [ ] 6. One Redis write for every streamed piece of text
+- [x] 6. One Redis write for every streamed piece of text
 - [ ] 7. A slow database can get healthy runs marked dead
 - [ ] 8. Terminals break once there is more than one API server
 - [ ] 9. One Daytona client per user key, kept forever
@@ -267,6 +267,8 @@ chat's Stream keeps up to 10,000 entries.
 
 **Done when:** Redis commands per streamed reply drop at least 5× in a measured run, and streaming still looks
 smooth.
+
+**Fixed:** each run writes through one `RunWriter` that sends a reply's first text or thinking piece at once, then joins the next pieces of one kind into one entry every 100 ms or 2 KB, written in one pipeline ahead of any other event and of the run's end (Stop, crash and shutdown too), so order, ids and resume are unchanged (ADR-078); the load test's fake model now streams like a real one, 4 characters every 15 ms. `steady` at that pace: 454 → 115 Redis commands per run, `XADD` 411 → 75 (64 piece entries per reply instead of 400), so a streamed reply's own commands, beyond the 31 a one-piece run costs, went from 423 to 84 (5.0×); in the app the reply grows in steps about 100 ms apart, each word faded in. Left out: the total per run drops 3.9×, as its fixed commands stay, the hub's `XREAD`s among them (about 27 a run here, capped at 50 a second per server); a model at 30 ms a piece gains only about 3×.
 
 ## 7. A slow database can get healthy runs marked dead
 

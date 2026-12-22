@@ -36,7 +36,9 @@ Load-test chats use the model id `loadtest/fake`. The stock app has no setting o
 (`server.py` for the API, `worker.py` for the worker) start the real app and swap its provider source and model catalog
 for `fake_model.py`: `FakeProvider` replies paced like a streaming model. A prompt's directive sets a reply's shape,
 such as `[loadtest pieces=40 piece_ms=50 piece_chars=20]` (40 pieces of 20 characters, one every 50 ms); the scenarios
-set it with `--pieces` and `--piece-ms`. Any other model id gets an error reply, and the servers ignore the OpenRouter,
+set it with `--pieces`, `--piece-ms` and `--piece-chars`. Without a directive, a reply streams like a real model's: 400
+pieces of 4 characters, one every 15 ms. Bigger, slower pieces would hide what each piece costs, such as the Redis
+writes of scaling item #6 (ADR-078). Any other model id gets an error reply, and the servers ignore the OpenRouter,
 Daytona, Composio and Langfuse keys and the hosted Supabase URL in `.env`.
 
 ## Users and settings

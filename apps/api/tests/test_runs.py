@@ -2,11 +2,13 @@
 can be stopped, from any server."""
 
 import asyncio
+import contextlib
 import json
 import os
+import random
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, cast
@@ -22,6 +24,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 from transcript import transcript
 
+import agentspace.run_log
 import agentspace.runs
 import agentspace.stream_hub
 from agentspace.agent.events import (
@@ -29,13 +32,22 @@ from agentspace.agent.events import (
     AgentEvent,
     MessageEndEvent,
     MessageStartEvent,
+    MessageUpdateEvent,
     RunQueuedEvent,
     TurnStartEvent,
 )
 from agentspace.agent.loop import Emit
 from agentspace.agent.messages import AgentMessage
-from agentspace.ai.messages import AssistantMessage, TextContent, UserMessage
-from agentspace.ai.provider import AssistantEvent, Context, DoneEvent, StartEvent, TextDeltaEvent
+from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, ToolCall, UserMessage
+from agentspace.ai.provider import (
+    AssistantEvent,
+    Context,
+    DoneEvent,
+    StartEvent,
+    TextDeltaEvent,
+    ThinkingDeltaEvent,
+    ToolCallEndEvent,
+)
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.run_log import ENTRY_ID, Entry, RunLog
@@ -792,3 +804,333 @@ def test_a_server_that_shuts_down_ends_its_runs_as_interrupted(tmp_path: Path, p
         events = sse_events(b.get(f"/sessions/{session_id}/events", headers={"Last-Event-ID": seen}).text)
         assert events[-1]["type"] == "agent_end" and events[-1]["reason"] == "interrupted"
         assert b.get(f"/sessions/{session_id}").json()["running"] is False
+
+
+# Pieces written together (scaling to-do #6, ADR-078): a model sends a few characters every 10 to 30 ms, and each
+# piece used to be its own Redis write, read again by every server that watched the chat.
+
+
+def text(delta: str) -> MessageUpdateEvent:
+    """A piece of reply text, as the loop emits it."""
+    return MessageUpdateEvent(event=TextDeltaEvent(delta=delta))
+
+
+def thinking(delta: str) -> MessageUpdateEvent:
+    """A piece of the model's reasoning, as the loop emits it."""
+    return MessageUpdateEvent(event=ThinkingDeltaEvent(delta=delta))
+
+
+def updates(events: list[AgentEvent]) -> list[tuple[str, str]]:
+    """The reply's streamed updates among the events: each one's kind, and its text (a tool call's id)."""
+    found: list[tuple[str, str]] = []
+    for event in events:
+        if isinstance(event, MessageUpdateEvent):
+            piece = event.event
+            found.append((piece.type, piece.tool_call.id if isinstance(piece, ToolCallEndEvent) else piece.delta))
+    return found
+
+
+def joined(events: list[AgentEvent]) -> list[tuple[str, str]]:
+    """Each event as (type, content), with pieces of one kind next to each other joined: what a reader that appends
+    pieces (the web app, a snapshot) makes of them."""
+    out: list[tuple[str, str]] = []
+    for event in events:
+        if isinstance(event, MessageUpdateEvent) and not isinstance(event.event, ToolCallEndEvent):
+            kind, delta = event.event.type, event.event.delta
+            if out and out[-1][0] == kind:
+                out[-1] = (kind, out[-1][1] + delta)
+                continue
+            out.append((kind, delta))
+        else:
+            out.append((event.type, event.model_dump_json()))
+    return out
+
+
+def reply_of(*blocks: TextContent | ThinkingContent | ToolCall) -> AssistantMessage:
+    """A finished reply of these blocks."""
+    return AssistantMessage(provider="test", model="test", content=list(blocks))
+
+
+async def streamed(runs: RunManager, session_id: str, loop: Callable[[Emit], Any]) -> list[AgentEvent]:
+    """Queue a run of the session, drive it with `loop` as a worker would, and return the events its Stream got."""
+    active, start_id = await queue_and_take(runs, session_id)
+    runs.start(active, loop)
+    async with asyncio.timeout(10):
+        events = [entry.event async for entry in runs.follow(session_id, active.run_id, start_id) if entry.event]
+        await active.done.wait()
+    return events
+
+
+def test_a_reply_streamed_in_small_pieces_reaches_its_stream_in_a_few_entries(bare: TestClient) -> None:
+    client = bare
+    session_id = client.post("/sessions", json={}).json()["id"]
+    words = [f"word{i} " for i in range(200)]
+    reply = reply_of(TextContent(text="".join(words)))
+
+    async def loop(emit: Emit) -> None:
+        """A model that streams 200 pieces with no pause between them."""
+        await emit(MessageStartEvent(message=reply_of()))
+        for word in words:
+            await emit(text(word))
+        await emit(MessageEndEvent(message=reply))
+        await emit(AgentEndEvent(reason="done", new_messages=[reply]))
+
+    events = portal(client).call(streamed, runs_of(client), session_id, loop)
+
+    # The first piece at once, so the reply starts as soon as it did; the rest as one entry, with the event after it.
+    assert updates(events) == [("text_delta", words[0]), ("text_delta", "".join(words[1:]))]
+    assert [event.type for event in events] == [
+        "run_queued",
+        "message_start",
+        "message_update",
+        "message_update",
+        "message_end",
+        "agent_end",
+    ]
+
+
+def test_pieces_join_only_the_pieces_of_their_kind_right_before_them(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Held back until something else writes them, so what goes together doesn't depend on the machine's speed.
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 60)
+    client = bare
+    session_id = client.post("/sessions", json={}).json()["id"]
+    call = ToolCall(id="call-1", name="ls", arguments={})
+    pieces = [
+        thinking("Let me"),
+        thinking(" think."),
+        text("Hel"),
+        text("lo"),
+        MessageUpdateEvent(event=ToolCallEndEvent(tool_call=call)),
+        text("Done"),
+        text("."),
+    ]
+    reply = reply_of(ThinkingContent(thinking="Let me think."), TextContent(text="Hello"), call, TextContent(text="."))
+
+    async def loop(emit: Emit) -> None:
+        """Reasoning, then text, a tool call and more text, all in one reply."""
+        await emit(MessageStartEvent(message=reply_of()))
+        for piece in pieces:
+            await emit(piece)
+        await emit(MessageEndEvent(message=reply))
+        await emit(AgentEndEvent(reason="done", new_messages=[reply]))
+
+    events = portal(client).call(streamed, runs_of(client), session_id, loop)
+
+    assert updates(events) == [
+        ("thinking_delta", "Let me"),  # at once: the reply's first piece
+        ("thinking_delta", " think."),  # alone: the text after it starts another block
+        ("text_delta", "Hello"),
+        ("tool_call_end", "call-1"),  # never joined across
+        ("text_delta", "Done."),
+    ]
+
+    def folded(updates: Sequence[AgentEvent]) -> list[ThinkingContent | TextContent | ToolCall]:
+        """The blocks of the reply as far as these updates go, folded as a snapshot folds a Stream."""
+        state = ActiveRun(session_id=session_id, messages=[], history_size=0)
+        for event in [MessageStartEvent(message=reply_of()), *updates]:
+            state.track(event)
+        assert state.streaming is not None
+        return state.streaming.content
+
+    written = [event for event in events if isinstance(event, MessageUpdateEvent)]
+    assert folded(written) == folded(pieces)
+
+
+def test_pieces_held_back_reach_the_stream_while_the_model_pauses(bare: TestClient) -> None:
+    client = bare
+    session_id = client.post("/sessions", json={}).json()["id"]
+    runs = runs_of(client)
+
+    async def scenario() -> list[tuple[str, str]]:
+        """Three pieces, then a model that thinks for a long while: the last two must not wait for it."""
+        active, start_id = await queue_and_take(runs, session_id)
+        gate = asyncio.Event()
+
+        async def loop(emit: Emit) -> None:
+            """Streams, pauses at the gate, then finishes."""
+            await emit(MessageStartEvent(message=reply_of()))
+            for piece in ("a", "b", "c"):
+                await emit(text(piece))
+            await gate.wait()
+            await emit(AgentEndEvent(reason="done", new_messages=[]))
+
+        runs.start(active, loop)
+        seen: list[AgentEvent] = []
+        async with asyncio.timeout(2):
+            async for entry in runs.follow(session_id, active.run_id, start_id):
+                assert entry.event is not None
+                seen.append(entry.event)
+                if len(updates(seen)) == 2:
+                    break
+        gate.set()
+        await active.done.wait()
+        return updates(seen)
+
+    assert portal(client).call(scenario) == [("text_delta", "a"), ("text_delta", "bc")]
+
+
+@pytest.mark.parametrize(("ending", "reason"), [("stop", "aborted"), ("crash", "error"), ("shutdown", "interrupted")])
+def test_pieces_held_back_when_a_run_ends_early_come_before_its_end(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch, ending: str, reason: str
+) -> None:
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 60)
+    client = bare
+    session_id = client.post("/sessions", json={}).json()["id"]
+    runs = runs_of(client)
+
+    async def scenario() -> list[AgentEvent]:
+        """Stream three pieces, then stop, crash, or have the server shut down."""
+        active, start_id = await queue_and_take(runs, session_id)
+        parked = asyncio.Event()
+
+        async def loop(emit: Emit) -> None:
+            """The first piece goes out at once and the other two are held back when the run ends."""
+            await emit(MessageStartEvent(message=reply_of()))
+            for piece in ("a", "b", "c"):
+                await emit(text(piece))
+            if ending == "crash":
+                raise RuntimeError("boom")
+            parked.set()
+            await asyncio.Event().wait()
+
+        runs.start(active, loop)
+        if ending != "crash":
+            await parked.wait()
+            await (runs.abort(session_id) if ending == "stop" else runs.shutdown(0))
+        async with asyncio.timeout(5):
+            return [entry.event async for entry in runs.follow(session_id, active.run_id, start_id) if entry.event]
+
+    events = portal(client).call(scenario)
+    assert updates(events) == [("text_delta", "a"), ("text_delta", "bc")]
+    assert isinstance(events[-1], AgentEndEvent) and events[-1].reason == reason
+
+
+def test_pieces_held_back_are_written_once_they_reach_the_size_limit(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 60)
+    monkeypatch.setattr(agentspace.run_log, "PIECE_BYTES", 12)
+    client = bare
+    session_id = client.post("/sessions", json={}).json()["id"]
+    reply = reply_of(TextContent(text="ab€€€€cd"))
+
+    async def loop(emit: Emit) -> None:
+        """Pieces that reach the limit in bytes, not in characters: the euro sign is 3 bytes in UTF-8."""
+        await emit(MessageStartEvent(message=reply_of()))
+        for piece in ("ab", "€€", "€€", "cd"):
+            await emit(text(piece))
+        await emit(MessageEndEvent(message=reply))
+        await emit(AgentEndEvent(reason="done", new_messages=[reply]))
+
+    events = portal(client).call(streamed, runs_of(client), session_id, loop)
+    assert updates(events) == [("text_delta", "ab"), ("text_delta", "€€€€"), ("text_delta", "cd")]
+
+
+def test_a_run_writer_keeps_every_event_in_order_whatever_the_timing(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Timers fire while other writes wait their turn, and two tasks write at once (a reply's tool calls run side by
+    # side): the Stream must still hold every event once, in the order they were written, only with pieces joined.
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.002)
+    log = runs_of(bare).log
+    # Its own seeded generator, so a failing order comes back on every run.
+    rng = random.Random(78)
+
+    def any_event(number: int) -> AgentEvent:
+        """A text or thinking piece, or another event, at random."""
+        roll = rng.random()
+        if roll < 0.45:
+            return text(f"t{number} ")
+        return thinking(f"h{number} ") if roll < 0.75 else TurnStartEvent(turn=number)
+
+    async def scenario() -> tuple[list[AgentEvent], list[AgentEvent]]:
+        """Two writers of 300 events each, with short random pauses; what they wrote, and what the Stream got."""
+        writer = log.writer("s", "run1")
+        written: list[AgentEvent] = []
+
+        async def write_some(first: int) -> None:
+            """Write 300 events, now and then pausing for up to 4 ms."""
+            for number in range(first, first + 300):
+                event = any_event(number)
+                written.append(event)  # in the order the writes are made
+                await writer.write(event)
+                if rng.random() < 0.3:
+                    await asyncio.sleep(rng.uniform(0, 0.004))
+
+        await asyncio.gather(write_some(0), write_some(1000))
+        await writer.end()
+        entries = cast(list[tuple[str, dict[str, str]]], await log.redis.xrange(log.events_key("s")))
+        # TS: `(event := ...)` assigns and gives the value in one expression, like `(event = ...)` would in JS.
+        return written, [event for entry_id, fields in entries if (event := Entry.parse(entry_id, fields).event)]
+
+    written, stored = portal(bare).call(scenario)
+    assert joined(stored) == joined(written)
+    assert len(stored) < len(written)  # and pieces were joined
+
+
+def test_a_write_that_fails_meanwhile_fails_the_runs_next_one(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.01)
+    log = runs_of(bare).log
+
+    async def scenario() -> list[tuple[str, dict[str, str]]]:
+        """A piece held back while the Stream can't be written to: nobody waits for its write, yet the run learns."""
+        writer = log.writer("s", "run1")
+        key = log.events_key("s")
+        await writer.write(text("a"))
+        await writer.write(text("b"))
+        # A key of the wrong type makes Redis refuse the write that the timer starts for "b".
+        await log.redis.delete(key)
+        await log.redis.set(key, "not a stream")
+        await asyncio.sleep(0.1)
+        # Redis takes writes again, but "b" is lost: the next write fails the run rather than leave a gap behind.
+        await log.redis.delete(key)
+        with pytest.raises(redis.ResponseError, match="WRONGTYPE"):
+            await writer.write(TurnStartEvent(turn=2))
+        return cast(list[tuple[str, dict[str, str]]], await log.redis.xrange(key))
+
+    assert portal(bare).call(scenario) == []
+
+
+def test_a_write_under_way_when_the_run_is_stopped_still_lands_before_its_end(bare: TestClient) -> None:
+    log = runs_of(bare).log
+
+    async def scenario() -> list[tuple[str, str]]:
+        """Stop the run while it waits for a piece's write: the write must not be cut off with it."""
+        writer = log.writer("s", "run1")
+        writing = asyncio.create_task(writer.write(text("a")))
+        await asyncio.sleep(0)  # the run now waits for the write it queued, which hasn't started yet
+        writing.cancel()
+        # TS: like `try { await writing } catch (e) { if (!(e instanceof CancelledError)) throw e }`.
+        with contextlib.suppress(asyncio.CancelledError):
+            await writing
+        await writer.end(AgentEndEvent(reason="aborted", new_messages=[]))
+        entries = cast(list[tuple[str, dict[str, str]]], await log.redis.xrange(log.events_key("s")))
+        return updates([event for entry_id, fields in entries if (event := Entry.parse(entry_id, fields).event)])
+
+    assert portal(bare).call(scenario) == [("text_delta", "a")]
+
+
+def test_a_run_ended_elsewhere_gets_nothing_more_from_its_writer(
+    bare: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sweep ended the run and wrote its end marker (its server went silent): whatever this server still held back
+    # must not land after that marker, where a newer run of the chat may already be writing.
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 60)
+    log = runs_of(bare).log
+
+    async def scenario() -> list[tuple[str, str]]:
+        """Write a piece, hold one back, then drop the writer as `finish` does for a swept run."""
+        writer = log.writer("s", "run1")
+        await writer.write(text("a"))
+        await writer.write(text("b"))
+        await writer.abandon()
+        with pytest.raises(RuntimeError, match="ended"):
+            await writer.write(text("c"))
+        entries = cast(list[tuple[str, dict[str, str]]], await log.redis.xrange(log.events_key("s")))
+        return updates([event for entry_id, fields in entries if (event := Entry.parse(entry_id, fields).event)])
+
+    assert portal(bare).call(scenario) == [("text_delta", "a")]
