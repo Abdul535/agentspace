@@ -11,7 +11,16 @@ from pathlib import Path
 
 import pg
 from fastapi.testclient import TestClient
-from test_runs import in_background, make_client, portal, run_statuses, sse_events, stop_saying_alive, wait_for
+from test_runs import (
+    in_background,
+    make_client,
+    portal,
+    run_priorities,
+    run_statuses,
+    sse_events,
+    stop_saying_alive,
+    wait_for,
+)
 from test_subagents import HoldingProvider
 from transcript import transcript
 
@@ -19,6 +28,7 @@ from agentspace.agent.messages import TaskResultMessage, task_note
 from agentspace.ai.messages import AssistantMessage, ToolCall
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers.fake import FakeProvider, Reply, text_reply, tool_reply
+from agentspace.session.models import RunPriority
 from agentspace.subagents import SUBAGENT_NOTE
 from agentspace.tasks.manager import TaskManager
 
@@ -105,6 +115,8 @@ def test_a_result_that_lands_after_the_run_ended_starts_a_run_that_reads_it(tmp_
         ]
         wait_for(lambda: idle(client, session_id))
         assert run_statuses(session_id) == ["done", "done"]
+        # The prompt's run was a person's; the one that delivers the result is background work (ADR-084).
+        assert run_priorities(session_id) == [RunPriority.PERSON, RunPriority.BACKGROUND]
         # The model read the result as a note from the app, with the output.
         last = provider.contexts[2].messages[-1]
         assert last.role == "user" and task_id in str(last.content) and "built" in str(last.content)

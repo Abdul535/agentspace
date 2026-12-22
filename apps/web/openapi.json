@@ -8332,6 +8332,18 @@
             ],
             "title": "Pause Reason"
           },
+          "next_due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due At"
+          },
           "next_fire_at": {
             "anyOf": [
               {
@@ -8371,6 +8383,7 @@
           "timezone",
           "status",
           "pause_reason",
+          "next_due_at",
           "next_fire_at",
           "created_at",
           "last_fire"

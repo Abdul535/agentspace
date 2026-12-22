@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +30,7 @@ from test_runs import (
     in_background,
     make_client,
     portal,
+    run_priorities,
     run_statuses,
     runs_of,
     silence,
@@ -44,11 +46,11 @@ from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.run_log import RunLog
-from agentspace.runs import QueueStats, RunManager, RunSnapshot
+from agentspace.runs import BACKGROUND_WAIT, QueueStats, RunManager, RunSnapshot
 from agentspace.services import ProviderLookup
-from agentspace.session.models import RunRow, SessionRow
+from agentspace.session.models import RunPriority, RunRow, SessionRow
 from agentspace.session.store import SessionStore
-from agentspace.worker import metric_record
+from agentspace.worker import background_slots, metric_record
 
 
 class RecordingProvider(GatedProvider):
@@ -118,6 +120,8 @@ def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
     session_id = api.post("/sessions", json={}).json()["id"]
     post = prompt(api, session_id)
     wait_for(lambda: run_statuses(session_id) == ["queued"])
+    # Someone typed it, so a worker takes it ahead of background work (ADR-084).
+    assert run_priorities(session_id) == [RunPriority.PERSON]
     asyncio.run(asyncio.sleep(0.3))
 
     # Before any worker: the session counts as running, the prompt is saved, and a watcher sees it waiting.
@@ -141,17 +145,32 @@ def test_a_queued_run_waits_for_a_worker_then_streams_its_reply(
     assert run_statuses(session_id) == ["done"]
 
 
-def queue_directly(session_id: str, queued_at: str) -> str:
+def queue_directly(session_id: str, queued_at: str, priority: RunPriority = RunPriority.PERSON) -> str:
     """A queued `runs` row for the session, put straight into the table; returns its id."""
     run_id = f"run-{session_id[:8]}"
     pg.db_rows(
-        "INSERT INTO runs (id, session_id, user_id, status, heartbeat_at, queued_at) "
-        "SELECT $1, id, user_id, 'queued', now(), ($2::text)::timestamptz FROM sessions WHERE id = $3",
+        "INSERT INTO runs (id, session_id, user_id, status, heartbeat_at, queued_at, priority) "
+        "SELECT $1, id, user_id, 'queued', now(), ($2::text)::timestamptz, $4 FROM sessions WHERE id = $3",
         run_id,
         queued_at,
         session_id,
+        int(priority),
     )
     return run_id
+
+
+def take_all(client: TestClient, *, people_only: bool = False) -> list[str]:
+    """Every run this process can take, in the order it takes them, from the app's event loop."""
+    runs = runs_of(client)
+
+    async def go() -> list[str]:
+        """Take until the queue is empty."""
+        taken = []
+        while (run := await runs.take(people_only=people_only)) is not None:
+            taken.append(run.run_id)
+        return taken
+
+    return portal(client).call(go)
 
 
 def test_a_take_skips_a_run_another_worker_is_taking(api: TestClient) -> None:
@@ -184,16 +203,35 @@ def test_runs_are_taken_oldest_first(api: TestClient) -> None:
     ids = {
         day: queue_directly(api.post("/sessions", json={}).json()["id"], f"2026-01-0{day}T00:00:00Z") for day in days
     }
-    runs = runs_of(api)
+    assert take_all(api) == [ids[1], ids[2], ids[3]]
 
-    async def take_all() -> list[str]:
-        """Every queued run, in the order this process takes them."""
-        taken = []
-        while (run := await runs.take()) is not None:
-            taken.append(run.run_id)
-        return taken
 
-    assert portal(api).call(take_all) == [ids[1], ids[2], ids[3]]
+def test_peoples_runs_go_ahead_of_background_ones_until_those_have_waited_their_extra_while(api: TestClient) -> None:
+    # A schedule's run at 09:00, then people's prompts around it; queued out of order on purpose.
+    nine = datetime(2026, 1, 1, 9, tzinfo=UTC)
+    after = {
+        "soon": timedelta(minutes=1),
+        "tie": BACKGROUND_WAIT,
+        "long": BACKGROUND_WAIT + timedelta(minutes=1),
+    }
+    people = {
+        name: queue_directly(api.post("/sessions", json={}).json()["id"], (nine + wait).isoformat())
+        for name, wait in after.items()
+    }
+    background = queue_directly(api.post("/sessions", json={}).json()["id"], nine.isoformat(), RunPriority.BACKGROUND)
+
+    # The background run counts as queued `BACKGROUND_WAIT` later: people who came sooner go first, a person on
+    # that same moment too, and one who came after it waits behind it, so it can't be held back for ever.
+    assert take_all(api) == [people["soon"], people["tie"], background, people["long"]]
+
+
+def test_a_take_for_people_only_leaves_background_runs_queued(api: TestClient) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    queue_directly(session_id, "2026-01-01T09:00:00Z", RunPriority.BACKGROUND)
+    person = queue_directly(api.post("/sessions", json={}).json()["id"], "2026-01-01T10:00:00Z")
+    # What a worker whose background share is full asks for: the person's run, though it came an hour later.
+    assert take_all(api, people_only=True) == [person]
+    assert run_statuses(session_id) == ["queued"]
 
 
 def test_two_workers_taking_at_once_share_the_queue_without_overlap(
@@ -205,18 +243,6 @@ def test_two_workers_taking_at_once_share_the_queue_without_overlap(
         make_client(tmp_path, provider, embedded_worker=False) as a,
         make_client(tmp_path, provider, embedded_worker=False) as b,
     ):
-
-        def take_all(client: TestClient) -> list[str]:
-            """Take until the queue is empty, from this process's event loop."""
-
-            async def go() -> list[str]:
-                taken = []
-                while (run := await runs_of(client).take()) is not None:
-                    taken.append(run.run_id)
-                return taken
-
-            return portal(client).call(go)
-
         # TS: two threads, so the two processes' takes run at the same time against Postgres.
         first, second = in_background(lambda: take_all(a)), in_background(lambda: take_all(b))
         first["thread"].join(10)
@@ -404,26 +430,43 @@ def test_a_run_whose_key_went_missing_after_queueing_ends_with_a_message_saying_
 
 def test_queue_stats_count_waiting_runs_and_the_oldest_wait(api: TestClient) -> None:
     runs: RunManager = runs_of(api)
-    assert portal(api).call(runs.queue_stats) == QueueStats(queued=0, oldest_seconds=0)
+    assert portal(api).call(runs.queue_stats) == QueueStats(queued=0, oldest_seconds=0, oldest_background_seconds=0)
     for _ in range(2):
         session_id = api.post("/sessions", json={}).json()["id"]
         prompt(api, session_id)
         wait_for(lambda session_id=session_id: run_statuses(session_id) == ["queued"])
     pg.db_rows("UPDATE runs SET queued_at = now() - interval '90 seconds' WHERE session_id = $1", session_id)
+    # A schedule's run that has waited far longer: background work, so it isn't what people feel (ADR-084).
+    background = api.post("/sessions", json={}).json()["id"]
+    queue_directly(background, "2026-01-01T09:00:00Z", RunPriority.BACKGROUND)
 
     stats = portal(api).call(runs.queue_stats)
-    assert stats.queued == 2 and 89 < stats.oldest_seconds < 120
+    assert stats.queued == 3 and 89 < stats.oldest_seconds < 120 and stats.oldest_background_seconds > 3600
     record = metric_record(stats, in_flight=3, slots=8, namespace="agentspace-staging")
     assert {k: record[k] for k in ("QueuedRuns", "RunsInFlight", "WorkerSlots")} == {
-        "QueuedRuns": 2,
+        "QueuedRuns": 3,
         "RunsInFlight": 3,
         "WorkerSlots": 8,
     }
+    assert 89 < cast(float, record["OldestQueuedSeconds"]) < 120
+    assert cast(float, record["OldestBackgroundSeconds"]) > 3600
     # The `_aws` block is what makes CloudWatch read the other fields as metrics.
     declared = cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Metrics"]
     # Each environment reports to its own namespace, so staging's queue never scales production (ADR-040).
     assert cast(Any, record["_aws"])["CloudWatchMetrics"][0]["Namespace"] == "agentspace-staging"
-    assert {m["Name"] for m in declared} == {"QueuedRuns", "OldestQueuedSeconds", "RunsInFlight", "WorkerSlots"}
+    assert {m["Name"] for m in declared} == {
+        "QueuedRuns",
+        "OldestQueuedSeconds",
+        "OldestBackgroundSeconds",
+        "RunsInFlight",
+        "WorkerSlots",
+    }
+
+
+def test_background_runs_get_their_share_of_a_workers_slots_and_always_at_least_one() -> None:
+    # Half of each worker's slots by default; one even on the smallest worker, or its scheduled runs would never start.
+    assert [background_slots(slots, 0.5) for slots in (1, 2, 3, 4, 8)] == [1, 1, 1, 2, 4]
+    assert background_slots(8, 1) == 8
 
 
 class RecordingAgent:

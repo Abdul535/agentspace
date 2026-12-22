@@ -3008,6 +3008,8 @@ export interface components {
             status: components["schemas"]["ScheduleStatus"];
             /** Pause Reason */
             pause_reason: string | null;
+            /** Next Due At */
+            next_due_at: string | null;
             /** Next Fire At */
             next_fire_at: string | null;
             /**

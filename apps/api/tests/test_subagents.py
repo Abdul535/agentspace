@@ -11,13 +11,25 @@ from pathlib import Path
 
 import pg
 from fastapi.testclient import TestClient
-from test_runs import in_background, make_client, portal, run_statuses, runs_of, silence, sse_events, wait_for
+from test_runs import (
+    in_background,
+    make_client,
+    portal,
+    run_priorities,
+    run_statuses,
+    runs_of,
+    silence,
+    sse_events,
+    wait_for,
+)
+from test_schedules import make_due, make_schedule
 from test_worker import snapshot
 from transcript import transcript
 
 from agentspace.ai.messages import AssistantMessage, Cost, ToolCall, Usage
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers.fake import FakeProvider, Reply, text_reply, tool_reply
+from agentspace.session.models import RunPriority
 
 
 class HoldingProvider(FakeProvider):
@@ -110,6 +122,49 @@ def test_a_subagent_answers_in_its_own_hidden_session_and_the_parent_gets_only_t
         # The card heard how the child was doing, with the id to open its chat.
         updates = [e for e in events if e["type"] == "tool_execution_update"]
         assert updates and all(u["partial"]["details"]["session_id"] == child_id for u in updates)
+
+
+def test_a_subagent_of_a_scheduled_run_is_background_work_like_its_parent(tmp_path: Path) -> None:
+    # Two parents in turn, each delegating once: the scheduled one, then a person's.
+    script = [delegate(), text_reply("2, 3 and 5."), text_reply("It said 2, 3 and 5.")]
+    provider = HoldingProvider([*script, *script])
+    with server(tmp_path, provider, scheduler_tick_seconds=0.1) as client:
+        session_id = client.post("/sessions", json={}).json()["id"]
+        make_due(make_schedule(client, session_id)["id"])
+        wait_for(lambda: run_statuses(session_id) == ["done"])
+        [child_id] = children(session_id)
+        # So it counts toward the worker's share for background runs, as its parent does (ADR-084).
+        assert run_priorities(session_id) == run_priorities(child_id) == [RunPriority.BACKGROUND]
+        # A person's prompt, by contrast, gets a person's child.
+        person_id, _ = run_to_end(client)
+        assert run_priorities(children(person_id)[0]) == [RunPriority.PERSON]
+
+
+def test_a_scheduled_runs_subagent_past_the_background_share_leaves_people_their_slots(tmp_path: Path) -> None:
+    # Two slots, one of them background's: the scheduled run and its parked child hold both.
+    replies: list[Reply] = [
+        delegate(),
+        text_reply("Hello."),
+        text_reply("2, 3 and 5."),
+        text_reply("It said 2, 3 and 5."),
+    ]
+    provider = HoldingProvider(replies, hold=frozenset({2}))
+    with server(tmp_path, provider, worker_concurrency=2, scheduler_tick_seconds=0.1) as client:
+        scheduled_id = client.post("/sessions", json={}).json()["id"]
+        make_due(make_schedule(client, scheduled_id)["id"])
+        assert provider.waiting.wait(5)
+        [child_id] = children(scheduled_id)
+
+        person_id, post = start(client, "hi")
+        post["thread"].join(5)
+        started = not post["thread"].is_alive()
+        if not started:
+            client.post(f"/sessions/{person_id}/abort")
+        provider.gate.set()
+        # The child is past the background share, so it doesn't count against people's slots (ADR-084).
+        assert started, "the person's prompt waited for the scheduled run's subagent"
+        assert sse_events(post["result"].text)[-1]["reason"] == "done"
+        wait_for(lambda: run_statuses(scheduled_id) == run_statuses(child_id) == ["done"])
 
 
 def test_the_child_is_never_offered_subagent_and_a_call_to_it_is_refused(tmp_path: Path) -> None:

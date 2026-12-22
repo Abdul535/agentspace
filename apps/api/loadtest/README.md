@@ -12,6 +12,7 @@ uv run python -m loadtest burst-send     # 10 prompts at the same moment (item #
 uv run python -m loadtest open-streams   # 150 chat streams held open while runs start and stop (item #2)
 uv run python -m loadtest steady         # 20 people using the app for 60 s
 uv run python -m loadtest terminal-reload  # a terminal's page reloaded 20 times across 2 API servers (item #8)
+uv run python -m loadtest schedule-burst   # 500 schedules due at once while 4 people type (item #10)
 uv run python -m loadtest steady --help  # every scenario's sizes, such as --users 50 --duration 120
 ```
 
@@ -55,7 +56,8 @@ one run at a time).
 Settings that differ from a plain `pnpm dev:api`, and why:
 
 - `AGENTSPACE_WORKER_CONCURRENCY`: one slot per simulated user who can have a run going (production: 8 per worker
-  task), so runs never wait for a free slot and the API is what gets measured. Change it with `--worker-slots`.
+  task), so runs never wait for a free slot and the API is what gets measured; `schedule-burst` keeps production's 8,
+  since waiting for a slot is what it measures. Change it with `--worker-slots`.
 - `AGENTSPACE_EMBEDDED_WORKER=false`, as in production; the memory reflector, web tools, MCP and bash are off, so a
   run measures only the scenario's load whatever your `.env` turns on. `terminal-reload` turns bash on, since its
   terminals are shells on this machine (the local workspace backend).
@@ -116,6 +118,14 @@ servers and drop the database when done.
   doesn't pin a browser would send it. Each reload asks that server for a ticket to resume the terminal, opens its
   socket, waits for `ready` and types `echo $$`. Measures item #8: how many reloads got the same shell back (the
   milestones: `terminal attached (ready)` and `the shell answered`). It can't run with `--api-url`.
+- `schedule-burst`: `--schedules` chats (500), each its own user's, get a daily schedule set for the current minute
+  and written straight into the database (the API allows 20 a person and makes each due at its next time), with no
+  offset, so all are due at the same moment: the worst case, as schedules the API makes start spread over the 5
+  minutes after their time (ADR-084). The worker's scheduler, ticking every second here, fires them all; each scheduled
+  run's reply streams for `--scheduled-seconds` (20). Then `--users` people (4) send prompts on chats of their own for
+  `--duration` seconds, `--think` seconds apart, each stopped if its reply hasn't ended within 30 s. The worker has
+  production's 8 slots, far fewer than the burst. Measures item #10: whether a person's run starts while hundreds of
+  scheduled ones wait (the route's `run started` line), and how long the scheduler took to fire them all.
 
 ## Reading the report
 

@@ -1,6 +1,6 @@
 # ADR-046 — Scheduled runs: a `schedules` row is claimed once per due time and fires through the run queue
 
-- **Status:** Accepted
+- **Status:** Accepted; §1 and §3 superseded in part by ADR-084 (a tick fires everything due, 4 at a time; each schedule starts at its own moment up to 5 minutes after its time, and is late a minute after that)
 - **Date:** 2026-12-14
 - **Deciders:** project owner (skipped the prediction step; the defaults below are recorded for review)
 

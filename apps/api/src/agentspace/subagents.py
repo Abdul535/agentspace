@@ -203,7 +203,7 @@ class Subagents:
         if isinstance(child, ToolResult):
             return child
         try:
-            run = await self.runs.start_child(child, UserMessage(content=args.task))
+            run = await self.runs.start_child(child, UserMessage(content=args.task), priority=parent.priority)
         except TooManyRunsError as exc:
             runs = "1 run" if exc.limit == 1 else f"{exc.limit} runs"
             return refused(

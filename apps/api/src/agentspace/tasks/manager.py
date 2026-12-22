@@ -21,7 +21,7 @@ from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import TextContent
 from agentspace.config import Settings
 from agentspace.runs import ABORT_WAIT_SECONDS, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
-from agentspace.session.models import SessionRow, UserRow
+from agentspace.session.models import RunPriority, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.tasks.models import TaskKind, TaskRow, TaskStatus
 from agentspace.tasks.port import Background, TaskLimitError, Work
@@ -265,8 +265,13 @@ class TaskManager:
                     if row is None or session is None or row.delivered_at is not None:
                         return
                     try:
+                        # Nobody is waiting on it: it queues as background work (ADR-084).
                         await self.runs.enqueue(
-                            session, SessionStore(db, session.user_id), "continue", refuse=task_results_only
+                            session,
+                            SessionStore(db, session.user_id),
+                            "continue",
+                            priority=RunPriority.BACKGROUND,
+                            refuse=task_results_only,
                         )
                         return
                     except RunRefusedError:

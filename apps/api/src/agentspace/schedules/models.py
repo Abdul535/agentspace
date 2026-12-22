@@ -1,13 +1,14 @@
 """Tables for scheduled runs (ADR-046): each schedule, and a row per time it fired."""
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import Column, Index, String, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, Column, Index, Integer, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
+from agentspace.schedules.timing import SPREAD
 from agentspace.session.models import utcnow
 
 # `active` schedules fire; `paused` ones wait for the user (paused by them, or by repeated failures).
@@ -24,6 +25,10 @@ class ScheduleRow(SQLModel, table=True):
     __table_args__ = (
         # The due schedules, soonest first: what every scheduler's tick scans.
         Index("schedules_due", "next_fire_at", postgresql_where=text("status = 'active'")),
+        # Inside the spread (ADR-084), so each run starts before the schedule's next time.
+        CheckConstraint(
+            f"offset_seconds >= 0 AND offset_seconds < {int(SPREAD.total_seconds())}", name="schedules_offset_in_spread"
+        ),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -39,11 +44,20 @@ class ScheduleRow(SQLModel, table=True):
     pause_reason: str | None = None
     """Why it paused itself (repeated failures, archived session); None when the user paused it or it is active."""
     next_fire_at: datetime
-    """When it is due next; kept while paused, recomputed on resume."""
+    """When its next run starts: its next time plus `offset_seconds`. Kept while paused, recomputed on resume."""
+    offset_seconds: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    """How long after each of its times it starts (`timing.offset_seconds`, ADR-084); set when made, never changed.
+    0 for one made by the code before it, during a deploy."""
     counting_from: datetime = Field(default_factory=utcnow)
     """Failures before this don't count toward pausing it; moved on resume."""
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
+
+    # TS: like a getter (`get offset()`): read as `row.offset`, computed each time, never stored.
+    @property
+    def offset(self) -> timedelta:
+        """`offset_seconds` as a duration."""
+        return timedelta(seconds=self.offset_seconds)
 
 
 class ScheduleFireRow(SQLModel, table=True):
@@ -61,6 +75,7 @@ class ScheduleFireRow(SQLModel, table=True):
     schedule_id: str = Field(foreign_key="schedules.id", ondelete="CASCADE")
     user_id: str = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
     due_at: datetime
+    """The schedule's time this fire was for, as the user set it (09:00), not the moment it started (ADR-084)."""
     fired_at: datetime
     outcome: FireOutcome = Field(default="firing", sa_column=Column(String, nullable=False))
     detail: str | None = None

@@ -34,6 +34,7 @@ from loadtest.scenarios import (
     burst_send,
     long_chat,
     open_streams,
+    schedule_burst,
     steady,
     terminal_reload,
 )
@@ -73,7 +74,8 @@ def parse_args() -> argparse.Namespace:
     servers.add_argument(
         "--worker-slots",
         type=int,
-        help="runs the worker takes at once; default: one per simulated user, so runs never wait for a free slot",
+        help="runs the worker takes at once; default: one per simulated user, so runs never wait for a free slot "
+        "(schedule-burst: production's 8)",
     )
     servers.add_argument(
         "--env",
@@ -140,6 +142,28 @@ def parse_args() -> argparse.Namespace:
         "terminal-reload", parents=[servers], help="a terminal's page reloaded on each API server in turn (item #8)"
     )
     terminal.add_argument("--reloads", type=int, default=20, help="times the page is reloaded (20)")
+    burst_schedules = scenarios.add_parser(
+        "schedule-burst", parents=[servers], help="hundreds of schedules due at once while people type (item #10)"
+    )
+    burst_schedules.add_argument("--schedules", type=int, default=500, help="schedules due at once, one a user (500)")
+    burst_schedules.add_argument("--users", type=int, default=4, help="people typing meanwhile (4)")
+    burst_schedules.add_argument("--duration", type=float, default=60, help="seconds they type for (60)")
+    burst_schedules.add_argument(
+        "--think",
+        type=float,
+        nargs=2,
+        default=[2.0, 6.0],
+        metavar=("MIN", "MAX"),
+        help="seconds each waits between a reply and the next prompt, picked at random between the two (2 6)",
+    )
+    burst_schedules.add_argument("--seed", type=int, default=1, help="seeds their choices, so runs repeat (1)")
+    burst_schedules.add_argument(
+        "--scheduled-seconds",
+        type=int,
+        default=20,
+        help="how long each scheduled run's reply streams, a piece every half second (20)",
+    )
+    add_shape(burst_schedules, ReplyShape())
 
     args = parser.parse_args()
     if args.apis is None:
@@ -161,7 +185,21 @@ def add_shape(parser: argparse.ArgumentParser, default: ReplyShape) -> None:
 
 def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Stop with a usage error for a size out of range or flags that don't go together."""
-    names = ("sends", "streams", "chats", "churn", "users", "messages", "images", "opens", "reloads", "apis", "workers")
+    names = (
+        "sends",
+        "streams",
+        "chats",
+        "churn",
+        "users",
+        "messages",
+        "images",
+        "opens",
+        "reloads",
+        "apis",
+        "workers",
+        "schedules",
+        "scheduled_seconds",
+    )
     sizes = {name: getattr(args, name, None) for name in names}
     for name, value in sizes.items():
         least = 0 if name in ("churn", "images") else 1
@@ -176,10 +214,13 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
             parser.error(f"--{name.replace('_', '-')} must be from {low} to {high}")
     if args.scenario == "open-streams" and (args.hold <= 0 or args.ramp < 0):
         parser.error("--hold must be more than 0 and --ramp 0 or more")
-    if args.scenario == "steady" and args.duration <= 0:
+    timed = args.scenario in ("steady", "schedule-burst")
+    if timed and args.duration <= 0:
         parser.error("--duration must be more than 0")
-    if args.scenario == "steady" and not 0 <= args.think[0] <= args.think[1]:
+    if timed and not 0 <= args.think[0] <= args.think[1]:
         parser.error("--think needs MIN <= MAX, both 0 or more")
+    if args.scenario == "schedule-burst" and args.scheduled_seconds * 2 > LIMITS["pieces"][1]:
+        parser.error(f"--scheduled-seconds must be at most {LIMITS['pieces'][1] // 2}")
     if args.scenario == "steady" and args.existing_chats < 0:
         parser.error("--existing-chats must be 0 or more")
     if args.sample_ms < 50:
@@ -258,6 +299,10 @@ async def start_servers(args: argparse.Namespace, settings: Settings, run_dir: P
         if args.scenario == "terminal-reload":
             # The terminal needs local shells; `--env` can still turn them off, to see the refusal.
             extra_env = {"AGENTSPACE_ENABLE_BASH": "true", **extra_env}
+        if args.scenario == "schedule-burst":
+            # The worker's scheduler looks for due schedules every second instead of every 15, so the burst fires as
+            # soon as it is seeded; `--env` can still set it.
+            extra_env = {"AGENTSPACE_SCHEDULER_TICK_SECONDS": "1", **extra_env}
         async with launch(
             run_dir,
             settings,
@@ -287,6 +332,18 @@ def scenario(args: argparse.Namespace) -> Scenario:
             return partial(long_chat, messages=args.messages, images=args.images, opens=args.opens)
         case "terminal-reload":
             return partial(terminal_reload, reloads=args.reloads)
+        case "schedule-burst":
+            return partial(
+                schedule_burst,
+                schedules=args.schedules,
+                users=args.users,
+                duration=args.duration,
+                think=(args.think[0], args.think[1]),
+                shape=shape_of(args),
+                # A piece every half second, so a scheduled run holds its worker slot for `--scheduled-seconds`.
+                scheduled=ReplyShape(pieces=args.scheduled_seconds * 2, piece_ms=500, piece_chars=20),
+                seed=args.seed,
+            )
         case _:
             think = (args.think[0], args.think[1])
             return partial(
@@ -306,7 +363,8 @@ def shape_of(args: argparse.Namespace) -> ReplyShape:
 
 
 def worker_slots(args: argparse.Namespace) -> int:
-    """The worker's slots: `--worker-slots`, or one per simulated user who can have a run going at once."""
+    """The worker's slots: `--worker-slots`, or one per simulated user who can have a run going at once (production's
+    8 for `schedule-burst`)."""
     if args.worker_slots is not None:
         return args.worker_slots
     match args.scenario:
@@ -316,6 +374,8 @@ def worker_slots(args: argparse.Namespace) -> int:
             return (args.chats or args.streams) + args.churn
         case "long-chat" | "terminal-reload":
             return 1  # they start no runs
+        case "schedule-burst":
+            return 8  # production's (ADR-037 §9): far fewer than the burst, which is what it measures
         case _:
             return args.users
 
@@ -364,7 +424,7 @@ def run_settings(args: argparse.Namespace, settings: Settings) -> dict[str, obje
     }
     if args.scenario == "open-streams":
         sizes["chats"] = args.chats or args.streams
-    if args.scenario == "steady":
+    if args.scenario in ("steady", "schedule-burst"):
         sizes["think"] = f"{args.think[0]:g}-{args.think[1]:g}"
     if args.api_url is not None:
         return {**sizes, "code": code_version(), "api": args.api_url}  # TS: { ...sizes, code: ..., api: ... }

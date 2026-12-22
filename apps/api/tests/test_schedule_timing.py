@@ -1,10 +1,21 @@
-"""When a schedule fires next (ADR-046 §2, §3): intervals keep their phase, cron follows the wall clock through DST."""
+"""When a schedule fires next (ADR-046 §2, §3): intervals keep their phase, cron follows the wall clock through DST;
+each schedule starts at its own fixed moment after its time (ADR-084)."""
 
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from agentspace.schedules.timing import Cron, Interval, ScheduleError, check, first_fire, next_fire
+from agentspace.schedules.timing import (
+    MIN_MINUTES,
+    SPREAD,
+    Cron,
+    Interval,
+    ScheduleError,
+    check,
+    first_fire,
+    next_fire,
+    offset_seconds,
+)
 
 
 def utc(*args: int) -> datetime:
@@ -96,3 +107,17 @@ def test_a_schedule_that_would_misfire_is_refused(spec: Interval | Cron, zone: s
 def test_a_valid_schedule_passes_the_check() -> None:
     check(Cron(expression="*/5 * * * *"), "Asia/Karachi", utc(2026, 1, 1))
     check(Interval(minutes=5), "UTC", utc(2026, 1, 1))
+
+
+def test_a_schedules_offset_comes_from_its_id_and_stays_inside_the_spread() -> None:
+    offsets = [offset_seconds(f"schedule-{n}") for n in range(1000)]
+    assert offsets == [offset_seconds(f"schedule-{n}") for n in range(1000)]
+    assert all(0 <= offset < SPREAD.total_seconds() for offset in offsets)
+    # Spread evenly: each of the five minutes gets about a fifth of them, so a 09:00 crowd starts a fifth at a time.
+    per_minute = [sum(1 for offset in offsets if offset // 60 == minute) for minute in range(5)]
+    assert all(150 < count < 250 for count in per_minute), per_minute
+
+
+def test_the_spread_is_never_longer_than_the_shortest_gap_between_two_runs() -> None:
+    # Longer, and a run could start after the time of the one that follows it.
+    assert timedelta(minutes=MIN_MINUTES) >= SPREAD

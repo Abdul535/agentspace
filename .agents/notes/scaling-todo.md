@@ -30,7 +30,7 @@ them).
 - [x] 7. A slow database can get healthy runs marked dead
 - [x] 8. Terminals break once there is more than one API server
 - [x] 9. One Daytona client per user key, kept forever
-- [ ] 10. Scheduled runs queue ahead of people typing
+- [x] 10. Scheduled runs queue ahead of people typing
 - [ ] 11. No request rate limits
 - [ ] 12. Big files held in memory; output files stored in Postgres
 - [x] 13. Database connections multiply with every server
@@ -358,6 +358,8 @@ scheduler also fires at most 20 per worker every 15 s, one at a time.
   up the queue.
 
 **Done when:** with 500 schedules due at 9:00, a typed prompt still starts within a few seconds.
+
+**Fixed:** runs carry a priority (a person's, or background: schedules' prompts and background tasks' results, with subagents taking their parent's), `take()` takes a person's run ahead of any background run queued less than 5 minutes before it, so neither side waits for ever, background runs hold at most half of each worker's slots (`AGENTSPACE_WORKER_BACKGROUND_SHARE`), each schedule starts at its own fixed moment 0 to 5 minutes after its time (an offset from its id; the app says "around 09:00"), and a scheduler tick fires everything due, 4 at a time (ADR-084). `schedule-burst` (500 schedules due at once, one worker of 8 slots, 4 people typing for 60 s): all 500 fired in 3.4 s and 24 of 24 prompts started, each within 92 ms (before: 35.5 s to fire, 0 of 8 prompts started within 30 s). Left out: fairness between users, since `max_runs_per_user` already holds one account to 3 places in the queue and a least-recently-served order would slow every take.
 
 ## 11. No request rate limits
 

@@ -11,6 +11,10 @@ dropped stream from its last id (ADR-028), or rebuild the run so far as a
 `RunSnapshot`. Stop, steer and follow-up requests reach the driving worker through
 its control Stream, or the queued row.
 
+A worker takes people's runs before background ones (scheduled prompts, background results): a background run
+counts as queued `BACKGROUND_WAIT` later than it was, so it goes ahead of people who came after that, and each
+worker gives background runs only its share of slots (ADR-084).
+
 While a run is going, the user can queue messages (ADR-003 step 14): steering goes
 in after the current turn, follow-ups once the run would otherwise stop. Background tasks' results
 (ADR-055) go in at the same polls, read from Postgres, so a run on any worker gets them; a run queued
@@ -26,17 +30,18 @@ import socket
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import ColumnElement, and_, func, insert, or_, update
+from sqlalchemy import ColumnElement, Float, and_, func, insert, or_, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import Select
 
 from agentspace.agent.approval import Answer, ApprovalGate
 from agentspace.agent.events import (
@@ -65,7 +70,7 @@ from agentspace.metrics import MetricSink, swept_record
 from agentspace.run_log import Control, Entry, RunLog, RunWriter
 from agentspace.session.db import release
 from agentspace.session.images import load_image_bytes
-from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
+from agentspace.session.models import LOCAL_USER_ID, RunKind, RunPriority, RunRow, RunStatus, SessionRow, UserRow
 from agentspace.session.store import RunHistory, SessionStore, Tail
 from agentspace.stream_hub import FeedCut, StreamHub
 from agentspace.tasks.models import TaskRow
@@ -76,6 +81,10 @@ log = logging.getLogger(__name__)
 
 ABORT_WAIT_SECONDS = 10.0
 """How long a stop request for another server's run waits for it to end before answering "on its way"."""
+BACKGROUND_WAIT = timedelta(minutes=5)
+"""How much later than it was queued a background run counts as queued (ADR-084): people who come up to this much
+after it go first, everyone later waits behind it, so it is never held back for ever. As long as the spread of
+schedules set for the same time (`schedules.timing.SPREAD`), so people typing during a burst go ahead of all of it."""
 
 # How each way a run can end is recorded on its row.
 STATUS: dict[EndReason, RunStatus] = {
@@ -175,8 +184,11 @@ class QueueStats:
     """How far behind the workers are (ADR-037 §10)."""
 
     queued: int
+    """Every queued run, people's and background ones."""
     oldest_seconds: float
-    """How long the oldest queued run has waited; 0 with none."""
+    """How long the oldest queued run of a person's has waited; 0 with none. What people feel, so it is alarmed on."""
+    oldest_background_seconds: float
+    """How long the oldest queued background run has waited; 0 with none (ADR-084)."""
 
 
 CHILD_REFUSAL = "This is a subagent's chat: it only runs for its parent chat's call. Talk to the parent chat instead."
@@ -210,6 +222,8 @@ class ActiveRun:
     """The run's `runs` row; every entry it writes to the session's Stream carries it."""
     kind: RunKind = "continue"
     """What the worker runs (ADR-037)."""
+    priority: RunPriority = RunPriority.PERSON
+    """Whose wait it is (ADR-084): a worker gives background runs only its share of slots."""
     queued: bool = False
     """Waiting for a worker: a snapshot folded from the Stream says so until the run's `agent_start`."""
     # TS: `field(default_factory=...)` gives each instance a fresh value; a plain `= []` would be shared.
@@ -342,6 +356,17 @@ class ActiveRun:
 RUNNING = col(RunRow.status) == "running"
 # The filter for runs that hold their session's slot: queued or running.
 ACTIVE = col(RunRow.status).in_(("queued", "running"))
+
+
+def head(priority: RunPriority) -> Select[str, datetime, int]:
+    """The oldest queued run of `priority` that no other take holds: its id, when it was queued, and the priority."""
+    return (
+        select(col(RunRow.id), col(RunRow.queued_at), col(RunRow.priority))
+        .where(col(RunRow.status) == "queued", col(RunRow.priority) == priority)
+        .order_by(col(RunRow.queued_at), col(RunRow.id))
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
 
 
 class RunManager:
@@ -496,11 +521,14 @@ class RunManager:
         store: SessionStore,
         kind: RunKind,
         *,
+        priority: RunPriority,
         prompt: UserMessage | PlaybookStepMessage | None = None,
         refuse: Refuse | None = None,
         claim: Claim | None = None,
     ) -> QueuedRun:
         """Queue a run of the session for a worker, saving `prompt` with it: one transaction (ADR-037 §3, ADR-074).
+
+        `priority` says whether a person waits for it to start or it is background work (ADR-084).
 
         Runs on `store.db`, the caller's own DB session, so a request that queues a run holds one connection,
         never two. It commits what the caller left open there, then queues in a transaction of its own.
@@ -537,6 +565,7 @@ class RunManager:
                         user_id=user_id,
                         status="queued",
                         kind=kind,
+                        priority=priority,
                         heartbeat_at=func.now(),
                         queued_at=func.now(),
                     )
@@ -581,12 +610,13 @@ class RunManager:
         if mine >= self.max_per_user:
             raise TooManyRunsError(self.max_per_user)
 
-    async def start_child(self, child: SessionRow, task: UserMessage) -> ActiveRun:
+    async def start_child(self, child: SessionRow, task: UserMessage, *, priority: RunPriority) -> ActiveRun:
         """Save a subagent's session and its task, and claim its run for this process: one transaction (ADR-052).
 
         Never queued: the parent's worker drives it inside the parent's tool call, so it can't wait for a slot
         that the parent holds. It counts against the user's cap like any run, and raises `TooManyRunsError`
-        there, with nothing saved. The caller starts it with `start` and owns it until it is done.
+        there, with nothing saved. The caller starts it with `start` and owns it until it is done. `priority` is
+        the parent's, so a scheduled run's children count toward the worker's background share (ADR-084).
         """
         run_id = uuid.uuid4().hex
         user_id = child.user_id
@@ -604,6 +634,7 @@ class RunManager:
                     user_id=user_id,
                     status="running",
                     owner=self.owner,
+                    priority=priority,
                     heartbeat_at=func.now(),
                     queued_at=func.now(),
                     started_at=func.now(),
@@ -614,38 +645,52 @@ class RunManager:
             await SessionStore(db, user_id).append(child, task)  # commits the session, the run and the task
         await self.log.append(child.id, run_id, MessageStartEvent(message=task))
         await self.log.append(child.id, run_id, MessageEndEvent(message=task, seq=0), saved=1)
-        run = ActiveRun(session_id=child.id, messages=[task], history_size=1, user_id=user_id, run_id=run_id)
+        run = ActiveRun(
+            session_id=child.id, messages=[task], history_size=1, user_id=user_id, run_id=run_id, priority=priority
+        )
         self.runs[child.id] = run
         return run
 
-    async def take(self) -> ActiveRun | None:
-        """Take the oldest queued run for this process to drive, with its transcript; None if the queue is empty.
+    async def take(self, *, people_only: bool = False) -> ActiveRun | None:
+        """Take the next queued run for this process to drive, with its transcript; None if the queue is empty.
 
-        `SKIP LOCKED` hands each queued row to one taker only, so two workers never drive the same run.
+        The next is the oldest of a person's runs or of the background ones, a background run counting as queued
+        `BACKGROUND_WAIT` later than it was; a tie goes to the person (ADR-084). `people_only` (a worker whose
+        background share is full) takes only people's runs. `SKIP LOCKED` hands each queued row to one taker only,
+        so two workers never drive the same run.
         """
-        oldest = (
-            select(RunRow.id)
-            .where(col(RunRow.status) == "queued")
-            .order_by(col(RunRow.queued_at), col(RunRow.id))
-            .limit(1)
-            .with_for_update(skip_locked=True)
-            .scalar_subquery()
-        )
+        # Each queue's head is one step down `runs_queued_by_priority`, however long the queues are.
+        person = head(RunPriority.PERSON).cte("person")
+        heads = [select(person.c.id, person.c.queued_at.label("turn"), person.c.priority)]
+        if not people_only:
+            background = head(RunPriority.BACKGROUND).cte("background")
+            turn = (background.c.queued_at + BACKGROUND_WAIT).label("turn")
+            heads.append(select(background.c.id, turn, background.c.priority))
+        candidates = union_all(*heads).subquery("candidates")
+        chosen = select(candidates.c.id).order_by(candidates.c.turn, candidates.c.priority).limit(1).scalar_subquery()
         async with self.db_factory() as db:
             result = await db.exec(
                 update(RunRow)
                 # The status again, so even a row the subquery saw a moment too early can't be taken twice.
-                .where(col(RunRow.id) == oldest, col(RunRow.status) == "queued")
+                .where(col(RunRow.id) == chosen, col(RunRow.status) == "queued")
                 .values(status="running", owner=self.owner, heartbeat_at=func.now(), started_at=func.now())
-                .returning(col(RunRow.id), col(RunRow.session_id), col(RunRow.user_id), col(RunRow.kind))
+                .returning(
+                    col(RunRow.id), col(RunRow.session_id), col(RunRow.user_id), col(RunRow.kind), col(RunRow.priority)
+                )
             )
             taken = result.first()
             await db.commit()
             if taken is None:
                 return None
-            run_id, session_id, user_id, kind = taken
+            run_id, session_id, user_id, kind, priority = taken
             run = ActiveRun(
-                session_id=session_id, messages=[], history_size=0, user_id=user_id, run_id=run_id, kind=kind
+                session_id=session_id,
+                messages=[],
+                history_size=0,
+                user_id=user_id,
+                run_id=run_id,
+                kind=kind,
+                priority=RunPriority(priority),
             )
             # Registered before anything can fail, so a failure below ends it like any run of ours.
             self.runs[session_id] = run
@@ -946,17 +991,22 @@ class RunManager:
         return stopped
 
     async def queue_stats(self) -> QueueStats:
-        """How many runs wait for a worker, and how long the oldest has waited (ADR-037 §10)."""
+        """How many runs wait for a worker, and how long the oldest of each priority has waited (ADR-037 §10)."""
+
+        def waited(priority: RunPriority) -> ColumnElement[float]:
+            """Seconds the oldest queued run of `priority` has waited, or 0."""
+            oldest = func.min(col(RunRow.queued_at)).filter(col(RunRow.priority) == priority)
+            return func.coalesce(func.extract("epoch", func.now() - oldest), 0).cast(Float)
+
         async with self.db_factory() as db:
-            count, oldest = (
+            count, people, background = (
                 await db.exec(
-                    select(
-                        func.count(),
-                        func.coalesce(func.extract("epoch", func.now() - func.min(col(RunRow.queued_at))), 0),
-                    ).where(col(RunRow.status) == "queued")
+                    select(func.count(), waited(RunPriority.PERSON), waited(RunPriority.BACKGROUND)).where(
+                        col(RunRow.status) == "queued"
+                    )
                 )
             ).one()
-        return QueueStats(queued=count, oldest_seconds=float(oldest))
+        return QueueStats(queued=count, oldest_seconds=float(people), oldest_background_seconds=float(background))
 
     async def keep_alive(self) -> None:
         """Every `heartbeat_seconds`: check in for this server's runs, and end runs whose server went silent."""

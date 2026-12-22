@@ -45,17 +45,40 @@ export function describeFrequency(frequency: Frequency): string {
   return `Cron ${frequency.expression}`;
 }
 
-/** A moment as "Today 09:00", "Tomorrow 09:00" or "Mon 12 Jan, 09:00", in the browser's zone. */
-export function formatWhen(iso: string, now = new Date()): string {
+/** How long after its time each schedule may start, at a moment of its own; in step with the API's `SPREAD` (ADR-084). */
+export const SPREAD_MINUTES = 5;
+
+// Midnight of the day `d` falls on, in the browser's zone, as a number to compare days by.
+const dayOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+// A moment's day in words ("Today", "Tomorrow", "Mon 12 Jan,") and its time ("09:00"), in the browser's zone.
+function whenParts(iso: string, now: Date): { day: string; time: string } {
   const date = new Date(iso);
   const time = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((day(date) - day(now)) / 86_400_000);
-  if (days === 0) return `Today ${time}`;
-  if (days === 1) return `Tomorrow ${time}`;
-  if (days === -1) return `Yesterday ${time}`;
+  const days = Math.round((dayOf(date) - dayOf(now)) / 86_400_000);
+  if (days === 0) return { day: "Today", time };
+  if (days === 1) return { day: "Tomorrow", time };
+  if (days === -1) return { day: "Yesterday", time };
   const label = date.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-  return `${label}, ${time}`;
+  return { day: `${label},`, time };
+}
+
+/** A moment as "Today 09:00", "Tomorrow 09:00" or "Mon 12 Jan, 09:00", in the browser's zone. */
+function formatWhen(iso: string, now = new Date()): string {
+  const { day, time } = whenParts(iso, now);
+  return `${day} ${time}`;
+}
+
+/** A schedule's time as "Today around 09:00": its runs start at their own moment a few minutes after it (ADR-084). */
+export function formatAround(iso: string, now = new Date()): string {
+  const { day, time } = whenParts(iso, now);
+  return `${day} around ${time}`;
+}
+
+/** The exact moment a run starts or started, for after "Starts": "at 09:03" on its time's day, else "tomorrow 00:02". */
+export function formatExactly(iso: string, due: string, now = new Date()): string {
+  if (dayOf(new Date(iso)) === dayOf(new Date(due))) return `at ${whenParts(iso, now).time}`;
+  return formatWhen(iso, now).replace(/^(Today|Tomorrow|Yesterday)/, (word) => word.toLowerCase());
 }
 
 /** How a fire went: a short label, a tone for its colour, and the reason when there is one. */

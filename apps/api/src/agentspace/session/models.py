@@ -9,6 +9,7 @@ copies a prefix of another's chain and records where it came from.
 import secrets
 import uuid
 from datetime import UTC, datetime
+from enum import IntEnum
 from typing import Any, Literal
 
 from sqlalchemy import (
@@ -18,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     LargeBinary,
+    SmallInteger,
     String,
     UniqueConstraint,
     func,
@@ -348,6 +350,17 @@ type RunStatus = Literal["queued", "running", "done", "aborted", "error", "inter
 # an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054).
 type RunKind = Literal["continue", "compact", "undo", "branch", "playbook"]
 
+
+# TS: like `enum RunPriority { Person = 0, Background = 1 }`; each member is also a plain int.
+class RunPriority(IntEnum):
+    """Who waits for a run to start, which decides when a worker takes it (ADR-084); the lower goes first."""
+
+    PERSON = 0
+    """Someone is watching for it: a prompt they typed, a continue, compact, undo, branch or playbook."""
+    BACKGROUND = 1
+    """Nobody is watching it start: a schedule's prompt, a background task's result coming back."""
+
+
 # A run that holds its session's slot: waiting for a worker or driven by one.
 ACTIVE_STATUSES = "status IN ('queued', 'running')"
 
@@ -361,8 +374,8 @@ class RunRow(SQLModel, table=True):
         Index("runs_one_active", "session_id", unique=True, postgresql_where=text(ACTIVE_STATUSES)),
         # The user's active runs, counted against their cap (ADR-026).
         Index("runs_active_by_user", "user_id", postgresql_where=text(ACTIVE_STATUSES)),
-        # The queue, oldest first: what a worker's take scans (ADR-037).
-        Index("runs_queued", "queued_at", "id", postgresql_where=text("status = 'queued'")),
+        # The queue of each priority, oldest first: a worker's take reads the head of each (ADR-037, ADR-084).
+        Index("runs_queued_by_priority", "priority", "queued_at", "id", postgresql_where=text("status = 'queued'")),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -383,3 +396,8 @@ class RunRow(SQLModel, table=True):
     ended_at: datetime | None = None
     awaiting_approval: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default="false"))
     """A tool call of the run waits for the user's answer (ADR-039), so the sidebar can say so."""
+    # A server default too: during a deploy the old code still inserts rows without it, all as people's.
+    priority: int = Field(
+        default=RunPriority.PERSON, sa_column=Column(SmallInteger, nullable=False, server_default="0")
+    )
+    """A `RunPriority`: a person's runs are taken first, background ones once they've waited longer (ADR-084)."""

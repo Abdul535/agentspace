@@ -9,6 +9,8 @@
   read for every open).
 - `terminal_reload`: a terminal's page reloaded again and again, each reload landing on another API server, the bug of
   item #8 (a shell only the server that started it could reach).
+- `schedule_burst`: hundreds of schedules due at the same moment while people keep typing, the problem of item #10
+  (scheduled runs filling every worker slot ahead of people's prompts).
 """
 
 import asyncio
@@ -32,7 +34,7 @@ from loadtest.client import SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
 from loadtest.report import Call, Recorder, error_summary
 from loadtest.sampler import Sampler
-from loadtest.seed import seed_transcript
+from loadtest.seed import fire_counts, seed_due_schedules, seed_transcript
 
 SETUP_AT_ONCE = 4
 """Setup calls in flight at once: few enough that setting up never trips the limits a scenario measures."""
@@ -57,6 +59,11 @@ OPEN_TERMINAL = "WS /terminal/connect (new shell)"
 RELOAD_TERMINAL = "WS /terminal/connect (reload)"
 SHELL_PID = re.compile(rb"PID=(\d+)")
 """What `echo PID=$$` prints: the shell's process id, which says which shell answered."""
+FIRED_WITHIN_SECONDS = 120.0
+"""How long the worker's scheduler may take to fire every seeded schedule before `schedule-burst` gives up."""
+PERSON_WAIT_SECONDS = 30.0
+"""How long a person's prompt in `schedule-burst` may take from sending to its reply's end before it counts as a
+`timeout`: long enough for a reply, far too long to wait for a free worker."""
 
 
 class ScenarioError(Exception):
@@ -324,6 +331,91 @@ async def visit(
             sidebar.refresh()
             await user.load_chat(chat)
     return replies
+
+
+async def schedule_burst(
+    bench: Bench,
+    *,
+    schedules: int,
+    users: int,
+    duration: float,
+    think: tuple[float, float],
+    shape: ReplyShape,
+    scheduled: ReplyShape,
+    seed: int,
+) -> Outcome:
+    """`schedules` schedules, each on a chat of its own user, fall due at the same moment; once the worker's scheduler
+    has fired them all, `users` people send prompts on their own chats for `duration` seconds, with `think` seconds
+    (a random span) between a reply and their next prompt.
+
+    Measures how soon a person's run starts while the scheduled runs, `scheduled`-shaped replies, wait for a worker.
+    """
+    loop = asyncio.get_running_loop()
+    owners = [bench.user() for _ in range(schedules)]
+    people = [bench.user() for _ in range(users)]
+    owned = await new_chats(bench.recorder, owners)
+    theirs = await new_chats(bench.recorder, people)
+    begun = loop.time()
+    await seed_due_schedules(bench.database_url, owned, prompt(scheduled, "A scheduled check."))
+    await until_fired(bench.database_url, schedules)
+    fired_in = loop.time() - begun
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler, asyncio.TaskGroup() as group:
+        until = loop.time() + duration
+        for i, (person, chat) in enumerate(zip(people, theirs, strict=True)):
+            group.create_task(keep_prompting(person, chat, random.Random(seed + i), until, think, shape))
+    outcomes, statuses = await fire_counts(bench.database_url)
+    sends = [call for call in bench.recorder.of("load") if call.route == SEND]
+    started = sum("agent_start" in call.marks for call in sends)
+    never = f", {len(sends) - started} never did within {PERSON_WAIT_SECONDS:.0f} s." if started < len(sends) else "."
+    # TS: like Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(", "), largest first.
+    by_status = ", ".join(f"{count} {status}" for status, count in statuses.most_common())
+    return Outcome(
+        title=(
+            f"schedule-burst: {schedules} schedules due at once, then {users} {bench.people} typing for "
+            f"{duration:.0f} s"
+        ),
+        notes=[
+            f"The scheduler fired all {schedules} in {fired_in:.1f} s: "
+            + ", ".join(f"{count} {outcome}" for outcome, count in outcomes.most_common())
+            + ".",
+            f"People sent {len(sends)} prompts: {started} started{never}"
+            + " The time each waited for a worker is the route's `run started` line.",
+            f"The scheduled runs at the end: {by_status}.",
+        ],
+        sampler=sampler,
+        runs=sum(call.ok for call in sends),
+    )
+
+
+async def until_fired(database_url: str, schedules: int) -> None:
+    """Wait until the scheduler has settled a fire for each of the `schedules` schedules; `ScenarioError` if it is
+    still at it after `FIRED_WITHIN_SECONDS`."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + FIRED_WITHIN_SECONDS
+    while True:
+        outcomes, _ = await fire_counts(database_url)
+        settled = outcomes.total() - outcomes["firing"]
+        if settled >= schedules:
+            return
+        if loop.time() > deadline:
+            raise ScenarioError(f"the scheduler fired {settled} of {schedules} schedules in {FIRED_WITHIN_SECONDS} s")
+        await asyncio.sleep(0.25)
+
+
+async def keep_prompting(
+    user: Api, chat: str, rng: random.Random, until: float, think: tuple[float, float], shape: ReplyShape
+) -> None:
+    """Send a prompt on `chat`, read the reply to its end, think, and again, until `until`."""
+    loop = asyncio.get_running_loop()
+    while True:
+        await asyncio.sleep(rng.uniform(*think))
+        if loop.time() >= until:
+            return
+        call = await user.send(chat, prompt(shape), timeout=PERSON_WAIT_SECONDS)
+        if call.error is not None:
+            # Stopped, as its person would once tired of waiting, so the chat can take the next prompt.
+            await user.stop(chat)
 
 
 async def long_chat(bench: Bench, *, messages: int, images: int, opens: int) -> Outcome:

@@ -19,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { DialogCloseButton, DiscardChanges, useUnsavedChanges } from "@/components/unsaved-changes";
 import type { ScheduleCreate, SessionListItem } from "@/lib/api/client";
-import { browserTimeZone, describeFrequency, type Preset, toFrequency } from "@/lib/schedules";
+import { browserTimeZone, describeFrequency, type Preset, SPREAD_MINUTES, toFrequency } from "@/lib/schedules";
 import { cn } from "@/lib/utils";
 
 type Kind = Preset["kind"];
@@ -263,6 +263,7 @@ function Fields({
                   : `${describeFrequency(toFrequency(preset))}, on your clock (${timezone}).`}
             {/* Only these two can be set to run more often than that. */}
             {(kind === "interval" || kind === "cron") && " At most every 5 minutes."}
+            {` Each run starts at the schedule's own moment, up to ${SPREAD_MINUTES} minutes after its time.`}
           </p>
         </fieldset>
 

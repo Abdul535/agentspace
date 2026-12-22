@@ -234,7 +234,8 @@ With `export AWS_PROFILE=agentspace AWS_REGION=ap-southeast-1 E=prod` set (or `E
 | See live logs | `aws logs tail /ecs/agentspace-$E-api --follow`, workers: `aws logs tail /ecs/agentspace-$E-worker --follow` |
 | How many API tasks, how busy? | `aws ecs describe-services --cluster agentspace-$E --services agentspace-$E-api --query 'services[0].[desiredCount,runningCount]'`; their CPU in CloudWatch → ECS, their open streams in CloudWatch → Metrics → `agentspace-$E` → `OpenStreams` |
 | How many workers, how busy? | `aws ecs describe-services --cluster agentspace-$E --services agentspace-$E-worker --query 'services[0].[desiredCount,runningCount]'`; the queue: CloudWatch → Metrics → `agentspace-$E` |
-| Alarm `agentspace-$E-runs-waiting` | Runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
+| Alarm `agentspace-$E-runs-waiting` | People's runs waited over a minute, or no worker reports at all. Check the worker logs; a full house at `workers_max` means raising it |
+| Alarm `agentspace-$E-background-runs-waiting` | Scheduled runs or background tasks' results waited over 30 minutes: they use only part of each worker's slots (ADR-084). A full house at `workers_max` means raising it, or `AGENTSPACE_WORKER_BACKGROUND_SHARE` |
 | Is it up? | `curl https://api.hackerlab.network/health` (staging: `https://api-staging.hackerlab.network/health`) |
 | Roll back the code | `aws ecs list-task-definitions --family-prefix agentspace-$E-api --sort DESC --max-items 3`, then `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --task-definition agentspace-$E-api:<previous number>` (same for `-worker`) |
 | Restart the tasks | `aws ecs update-service --cluster agentspace-$E --service agentspace-$E-api --force-new-deployment` (workers: `--service agentspace-$E-worker`; protected busy ones wait until idle, up to an hour) |

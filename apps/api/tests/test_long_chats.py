@@ -30,7 +30,7 @@ from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.runs import ActiveRun
 from agentspace.session.migrate import API_ROOT
-from agentspace.session.models import LOCAL_USER_ID
+from agentspace.session.models import LOCAL_USER_ID, RunPriority
 from agentspace.session.store import SessionStore, message_adapter
 
 
@@ -210,7 +210,9 @@ def queue(client: TestClient, session_id: str, text: str) -> None:
             store = SessionStore(db, LOCAL_USER_ID)
             session = await store.get(session_id)
             assert session is not None
-            await runs.enqueue(session, store, "continue", prompt=UserMessage(content=text))
+            await runs.enqueue(
+                session, store, "continue", priority=RunPriority.PERSON, prompt=UserMessage(content=text)
+            )
 
     portal(client).call(go)
 

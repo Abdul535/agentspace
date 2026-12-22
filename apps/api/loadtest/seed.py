@@ -1,7 +1,11 @@
-"""Writes a long transcript straight into a chat's rows, for the `long-chat` scenario (scaling item #5).
+"""Writes rows straight into the database under test, for scenarios that need more history than the API makes fast.
 
-Saving thousands of messages through the API would take a run for every prompt, so the scenario makes the chat
-through the API and then adds its transcript here, in the shapes the app saves.
+- `seed_transcript`: a long transcript in a chat, for the `long-chat` scenario (scaling item #5). Saving thousands of
+  messages through the API would take a run for every prompt, so the scenario makes the chat through the API and then
+  adds its transcript here, in the shapes the app saves.
+- `seed_due_schedules` and `fire_counts`: hundreds of schedules due at once and what came of them, for the
+  `schedule-burst` scenario (item #10). The API refuses more than 20 schedules per person, and makes each one due at its
+  next time, not now.
 """
 
 import base64
@@ -9,6 +13,7 @@ import io
 import json
 import random
 import secrets
+from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
@@ -34,13 +39,56 @@ async def seed_transcript(database_url: str, session_id: str, *, messages: int, 
     The pictures are inline base64 in the prompt (ADR-015), as every chat saved them before images had a table of
     their own: the shape the chats people already have keep.
     """
-    url = make_url(database_url).set(drivername="postgresql").render_as_string(hide_password=False)
-    connection = await asyncpg.connect(url, timeout=10)
+    connection = await connect(database_url)
     try:
         rows = list(transcript(session_id, messages=messages, images=images))
         await connection.executemany(INSERT, rows)
     finally:
         await connection.close()
+
+
+# One daily schedule per chat, set for this minute (UTC), which has come: as if every one of them were set for the same
+# time. None gets an offset (ADR-084), so all start at that moment, the worst case: schedules the API makes start
+# spread over the minutes after it.
+INSERT_SCHEDULES = """
+INSERT INTO schedules (id, user_id, session_id, name, prompt, frequency, timezone, status, next_fire_at,
+                       offset_seconds, counting_from, created_at, updated_at)
+SELECT md5(sessions.id || ':load-test-schedule'), sessions.user_id, sessions.id, 'Load test', $2,
+       jsonb_build_object('type', 'cron', 'expression', format('%s %s * * *',
+           extract(minute FROM due.slot AT TIME ZONE 'UTC'), extract(hour FROM due.slot AT TIME ZONE 'UTC'))),
+       'UTC', 'active', due.slot, 0, due.slot, now(), now()
+FROM sessions CROSS JOIN (SELECT date_trunc('minute', now()) AS slot) AS due
+WHERE sessions.id = ANY($1::text[])
+"""
+
+
+async def seed_due_schedules(database_url: str, session_ids: list[str], prompt: str) -> None:
+    """Give each chat a schedule that sends `prompt` and is due now, so the next scheduler tick fires them all."""
+    connection = await connect(database_url)
+    try:
+        await connection.execute(INSERT_SCHEDULES, session_ids, prompt)
+    finally:
+        await connection.close()
+
+
+async def fire_counts(database_url: str) -> tuple[Counter[str], Counter[str]]:
+    """How the schedules' fires came out (`queued`, `skipped`...), and the status of the runs they queued."""
+    connection = await connect(database_url)
+    try:
+        outcomes = await connection.fetch("SELECT outcome, count(*) FROM schedule_fires GROUP BY outcome")
+        statuses = await connection.fetch(
+            "SELECT r.status, count(*) FROM schedule_fires f JOIN runs r ON r.id = f.run_id GROUP BY r.status"
+        )
+    finally:
+        await connection.close()
+    # TS: like new Map(rows.map(([key, count]) => [key, count])), with 0 for a key never seen.
+    return Counter({key: count for key, count in outcomes}), Counter({key: count for key, count in statuses})
+
+
+async def connect(database_url: str) -> asyncpg.Connection:
+    """A connection to the database under test; asyncpg takes the URL without SQLAlchemy's `+asyncpg`."""
+    url = make_url(database_url).set(drivername="postgresql").render_as_string(hide_password=False)
+    return await asyncpg.connect(url, timeout=10)
 
 
 def transcript(session_id: str, *, messages: int, images: int) -> Iterator[tuple[Any, ...]]:

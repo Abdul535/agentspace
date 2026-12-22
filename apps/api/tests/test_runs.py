@@ -53,7 +53,7 @@ from agentspace.main import create_app
 from agentspace.run_log import ENTRY_ID, Entry, RunLog
 from agentspace.runs import ActiveRun, MessageQueue, RunManager
 from agentspace.session.db import session_factory
-from agentspace.session.models import LOCAL_USER_ID, SessionRow
+from agentspace.session.models import LOCAL_USER_ID, RunPriority, SessionRow
 from agentspace.session.store import SessionStore
 
 
@@ -107,7 +107,7 @@ async def queue_and_take(runs: RunManager, session_id: str) -> tuple[ActiveRun, 
     async with runs.db_factory() as db:
         session = await db.get(SessionRow, session_id)
         assert session is not None
-        queued = await runs.enqueue(session, SessionStore(db, session.user_id), "continue")
+        queued = await runs.enqueue(session, SessionStore(db, session.user_id), "continue", priority=RunPriority.PERSON)
     active = await runs.take()
     assert active is not None and active.run_id == queued.run_id
     return active, queued.start_id
@@ -210,6 +210,12 @@ def stream_entries(session_id: str) -> list[tuple[str, dict[str, str]]]:
 def run_statuses(session_id: str) -> list[str]:
     """The status of each of the session's `runs` rows, oldest first."""
     return [status for (status,) in pg.db_rows("SELECT status FROM runs WHERE session_id = $1", session_id)]
+
+
+def run_priorities(session_id: str) -> list[int]:
+    """The priority of each of the session's `runs` rows, oldest first: 0 a person's, 1 background (ADR-084)."""
+    rows = pg.db_rows("SELECT priority FROM runs WHERE session_id = $1 ORDER BY queued_at, id", session_id)
+    return [priority for (priority,) in rows]
 
 
 def open_gate_soon(provider: GatedProvider) -> Callable[[], object]:
@@ -466,7 +472,9 @@ def test_a_request_holding_the_only_connection_can_queue_steer_and_stop_a_run(
                 store = SessionStore(db, LOCAL_USER_ID)
                 session = await store.get(session_id)
                 assert session is not None
-                await runs.enqueue(session, store, "continue", prompt=UserMessage(content="hi"))
+                await runs.enqueue(
+                    session, store, "continue", priority=RunPriority.PERSON, prompt=UserMessage(content="hi")
+                )
                 # No worker took it, so the message joins the queued run's transcript.
                 assert await runs.send(session, store, "steer", "shorter please")
             return await runs.abort(session_id)
@@ -626,7 +634,9 @@ def test_hundreds_of_open_streams_leave_redis_free_to_start_and_stop_runs(bare: 
         async with runs.db_factory() as db:
             session = await db.get(SessionRow, watched)
             assert session is not None
-            queued = await runs.enqueue(session, SessionStore(db, LOCAL_USER_ID), "continue")
+            queued = await runs.enqueue(
+                session, SessionStore(db, LOCAL_USER_ID), "continue", priority=RunPriority.PERSON
+            )
 
         async def watch() -> list[str]:
             """The types of the events one stream gets, until its run ends."""

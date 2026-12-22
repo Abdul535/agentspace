@@ -1,7 +1,8 @@
 """One user's schedules and their past fires (ADR-046); scoped to that user like `SessionStore` (ADR-025)."""
 
+import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import cast
 
 from sqlalchemy import func
@@ -10,8 +11,8 @@ from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.schedules.models import ScheduleFireRow, ScheduleRow, ScheduleStatus
-from agentspace.schedules.scheduler import frequency_adapter
-from agentspace.schedules.timing import Cron, Interval, check, first_fire, next_fire
+from agentspace.schedules.scheduler import due_time, frequency_adapter
+from agentspace.schedules.timing import Cron, Interval, check, first_fire, next_fire, offset_seconds
 from agentspace.session.models import RunRow, RunStatus, SessionRow, UserRow, utcnow
 
 
@@ -72,14 +73,19 @@ class ScheduleStore:
         if count >= limit:
             await self.db.rollback()
             raise TooManySchedulesError(limit)
+        # Its own moment after each of its times, fixed by its id for good (ADR-084).
+        schedule_id = uuid.uuid4().hex
+        offset = offset_seconds(schedule_id)
         row = ScheduleRow(
+            id=schedule_id,
             user_id=self.user_id,
             session_id=session.id,
             name=name,
             prompt=prompt,
             frequency=frequency.model_dump(),
             timezone=timezone,
-            next_fire_at=first_fire(frequency, timezone, now),
+            next_fire_at=first_fire(frequency, timezone, now) + timedelta(seconds=offset),
+            offset_seconds=offset,
             counting_from=now,
         )
         self.db.add(row)
@@ -128,7 +134,9 @@ class ScheduleStore:
         now = await self.now()
         if status == "active":
             frequency = frequency_adapter.validate_python(locked.frequency)
-            locked.next_fire_at = next_fire(frequency, locked.timezone, due=locked.next_fire_at, now=now)
+            # Its next time after now, at the same moment after it as before (ADR-084).
+            following = next_fire(frequency, locked.timezone, due=due_time(locked), now=now)
+            locked.next_fire_at = following + locked.offset
             locked.counting_from = now
         locked.status = status
         locked.pause_reason = None

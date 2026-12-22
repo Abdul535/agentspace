@@ -18,7 +18,7 @@ from agentspace.encryption import SecretBox, SecretError
 from agentspace.runs import Claim, QueuedRun, Refuse, RunManager, RunRefusedError, SessionBusyError, TooManyRunsError
 from agentspace.services import ProviderLookup, Services
 from agentspace.session.db import open_db
-from agentspace.session.models import LOCAL_USER_ID, RunKind, SessionRow, UserRow
+from agentspace.session.models import LOCAL_USER_ID, RunKind, RunPriority, SessionRow, UserRow
 from agentspace.session.store import SessionStore
 from agentspace.tasks.manager import TaskManager
 from agentspace.workspace.sandboxes import Sandboxes
@@ -207,7 +207,7 @@ async def queue_run(
     claim: Claim | None = None,
 ) -> QueuedRun:
     """Queue a run of the session for a worker (ADR-037), or say why not: 409 busy or agent deleted, 429 at the cap,
-    422 no work."""
+    422 no work. A request's run is a person's: they wait for it, so it goes ahead of background work (ADR-084)."""
     if session.agent_deleted and kind != "undo":
         # Running it as the default agent would quietly give it every tool (ADR-059 §2). Undo only puts files back.
         detail = refusal(
@@ -216,7 +216,9 @@ async def queue_run(
         )
         raise HTTPException(status.HTTP_409_CONFLICT, detail)
     try:
-        return await runs.enqueue(session, store, kind, prompt=prompt, refuse=refuse, claim=claim)
+        return await runs.enqueue(
+            session, store, kind, priority=RunPriority.PERSON, prompt=prompt, refuse=refuse, claim=claim
+        )
     except SessionBusyError as exc:
         # TS: raising HTTPException ends the request with that status, like `throw new HTTPException(409)` in Hono.
         raise HTTPException(status.HTTP_409_CONFLICT, "This session is already running a prompt.") from exc

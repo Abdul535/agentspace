@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     whose runs are taken by separate `agentspace-worker` processes."""
     worker_concurrency: int = Field(default=8, ge=1)
     """Runs one worker drives at once; a run mostly waits on the model, so one process holds several."""
+    worker_background_share: float = Field(default=0.5, gt=0, le=1)
+    """The share of a worker's slots background runs (schedules, background results) may hold at once, rounded down
+    but at least one; the rest wait for people's runs (ADR-084). 1 lets background runs fill every slot."""
     worker_poll_seconds: float = Field(default=2, gt=0)
     """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
     worker_metrics: Literal["off", "cloudwatch"] = "off"
