@@ -27,7 +27,7 @@ them).
 - [x] 4. The sidebar downloads every chat, unpaged, every 2 seconds
 - [x] 5. The whole chat history is reloaded and re-checked on every open, send and run
 - [x] 6. One Redis write for every streamed piece of text
-- [ ] 7. A slow database can get healthy runs marked dead
+- [x] 7. A slow database can get healthy runs marked dead
 - [ ] 8. Terminals break once there is more than one API server
 - [ ] 9. One Daytona client per user key, kept forever
 - [ ] 10. Scheduled runs queue ahead of people typing
@@ -292,6 +292,8 @@ dies", even though the workers were fine.
 - **A metric and an alarm** for "runs swept as interrupted", so a spike gets noticed.
 
 **Done when:** a test that freezes database answers for 40 s doesn't interrupt live runs.
+
+**Fixed:** check-ins and the sweeps in them run on a connection of their own (one per process, 5 s timeouts) and renew only the runs and tasks the server drives; a row goes stale after 90 s instead of 30, and a sweep ends it only once Redis has stopped hearing from its server too (a key each busy server renews), logging each with its server and silence and counting them in a `RunsSwept` metric with an alarm (ADR-079). `tests/test_heartbeats.py` at production timings, every connection of the server driving a run held for 40 s, its heartbeat's too: the run ended `done` (before: swept as `interrupted` 30.2 s into the freeze). Left out: the extra connection per process is for #13's budget to count, swept tasks are logged but not counted, and a connection that hangs with no answer at all still has no client-side timeout (the Redis key covers it); the load test has no freeze scenario, since only code inside a server can starve its pool.
 
 ## 8. Terminals break once there's more than one API server
 

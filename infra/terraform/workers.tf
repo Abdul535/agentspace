@@ -69,9 +69,9 @@ resource "aws_ecs_task_definition" "worker" {
     command     = ["agentspace-worker"]
     essential   = true
     stopTimeout = local.stop_timeout
+    # Each worker logs the queue depth every minute (`AGENTSPACE_WORKER_METRICS`, shared with the API); the scaling
+    # policy below reads it (ADR-037 §10).
     environment = concat(local.app_environment, [
-      # Each worker logs the queue depth every minute; the scaling policy below reads it (ADR-037 §10).
-      { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
       { name = "AGENTSPACE_WORKER_CONCURRENCY", value = tostring(var.worker_slots) },
       { name = "AGENTSPACE_WORKER_SCALE_IN_PROTECTION", value = "true" },
     ])
@@ -223,6 +223,24 @@ resource "aws_cloudwatch_metric_alarm" "runs_waiting" {
   threshold           = 60
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+
+# Runs ended as interrupted because their server went silent in Postgres and in Redis (ADR-079): a server crashed, was
+# killed before its drain, or lost both. A slow database no longer gets a healthy server's runs swept, so the usual
+# count is 0 and even one swept run is worth a look. Either service may sweep; the metric adds them up.
+resource "aws_cloudwatch_metric_alarm" "runs_swept" {
+  alarm_name          = "${local.name}-runs-swept"
+  alarm_description   = "Runs were ended as interrupted because their server went silent. Check: aws logs tail ${aws_cloudwatch_log_group.worker.name} --since 15m --filter-pattern '\"was silent for\"', and the same for ${aws_cloudwatch_log_group.api.name}"
+  namespace           = local.name
+  metric_name         = "RunsSwept"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }

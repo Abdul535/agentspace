@@ -4,11 +4,12 @@ The HTTP request that starts a run only queues it and is its first watcher: clos
 it stops the listening, not the run. A `runs` row in Postgres is the run's job: the
 API inserts it `queued`, and a worker (`worker.py`) takes it, turning it `running`
 under its own name. The driving worker checks in every few seconds; a run whose
-worker goes silent is marked interrupted by whichever process notices, never run
-again. The worker writes the run's events to the session's Redis Stream
-(`run_log.py`), so any server can stream them, resume a dropped stream from its last
-id (ADR-028), or rebuild the run so far as a `RunSnapshot`. Stop, steer and follow-up
-requests reach the driving worker through its control Stream, or the queued row.
+worker goes silent, in Postgres and in Redis (ADR-079), is marked interrupted by
+whichever process notices, never run again. The worker writes the run's events to
+the session's Redis Stream (`run_log.py`), so any server can stream them, resume a
+dropped stream from its last id (ADR-028), or rebuild the run so far as a
+`RunSnapshot`. Stop, steer and follow-up requests reach the driving worker through
+its control Stream, or the queued row.
 
 While a run is going, the user can queue messages (ADR-003 step 14): steering goes
 in after the current turn, follow-ups once the run would otherwise stop. Background tasks' results
@@ -23,14 +24,15 @@ import logging
 import os
 import socket
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Literal
 
 from pydantic import BaseModel
 from redis.asyncio import Redis
-from sqlalchemy import ColumnElement, func, insert, or_, update
+from redis.exceptions import RedisError
+from sqlalchemy import ColumnElement, and_, func, insert, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel import col, select
@@ -59,12 +61,14 @@ from agentspace.agent.messages import AgentMessage, PlaybookStepMessage, TaskRes
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
+from agentspace.metrics import MetricSink, swept_record
 from agentspace.run_log import Control, Entry, RunLog, RunWriter
 from agentspace.session.db import release
 from agentspace.session.images import load_image_bytes
 from agentspace.session.models import LOCAL_USER_ID, RunKind, RunRow, RunStatus, SessionRow, UserRow
 from agentspace.session.store import RunHistory, SessionStore, Tail
 from agentspace.stream_hub import FeedCut, StreamHub
+from agentspace.tasks.models import TaskRow
 from agentspace.tasks.store import mark_delivered, pending_results
 from agentspace.tracing import RunTrace, Tracer
 
@@ -350,20 +354,32 @@ class RunManager:
         *,
         hub: StreamHub,
         reader: Redis,
+        beat_db: async_sessionmaker[AsyncSession] | None = None,
         prefix: str = "agentspace:",
         tracer: Tracer | None = None,
         max_per_user: int | None = None,
         heartbeat_seconds: float = 5.0,
-        stale_seconds: float = 30.0,
+        stale_seconds: float = 90.0,
+        metrics: MetricSink | None = None,
+        metrics_namespace: str = "agentspace",
     ) -> None:
-        """`redis` runs commands, `hub` follows Streams and `reader` waits for the doorbell (ADR-075)."""
+        """`redis` runs commands, `hub` follows Streams and `reader` waits for the doorbell (ADR-075).
+
+        `beat_db` opens the heartbeat's own connection (`create_heartbeat_engine`, ADR-079), so the app's traffic
+        can't hold up a check-in; without it, heartbeats share `db_factory`'s pool. `metrics` gets how many runs
+        each sweep ends, for the alarm on swept runs.
+        """
         self.db_factory = db_factory
+        self.beat_db = beat_db or db_factory
+        """For check-ins and the sweeps that read them, this process's and its task manager's (ADR-079)."""
         self.log = RunLog(redis, prefix, hub=hub, reader=reader)
         self.tracer = tracer or Tracer(None)
         self.max_per_user = max_per_user
         """`None` = no cap."""
         self.heartbeat_seconds = heartbeat_seconds
         self.stale_seconds = stale_seconds
+        self.metrics = metrics
+        self.metrics_namespace = metrics_namespace
         self.owner = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
         """This process, as the rows of runs it drives name it; new on every start, so a restart inherits no runs."""
         self.runs: dict[str, ActiveRun] = {}
@@ -372,19 +388,26 @@ class RunManager:
         self.finishing: set[asyncio.Task[None]] = set()
         self.stop_task: StopTask | None = None
         """Set by the task manager of this process, so other servers' stop requests reach its tasks (ADR-055)."""
+        self.drives_tasks: Callable[[], bool] = lambda: False
+        """Set by the task manager of this process: whether it drives a task, which other servers mustn't sweep."""
         self.over_at_last_beat: set[str] = set()
         """Followed runs the last beat found over: a stream of one still open at the next beat has lost its end."""
 
     def open(self) -> None:
-        """Start checking in for this server's runs and reading the requests other servers send it."""
+        """Start checking in for this server's runs, saying in Redis that it lives, and reading its requests."""
         self.background = [
             asyncio.create_task(self.keep_alive(), name="runs:heartbeat"),
             asyncio.create_task(self.listen(), name="runs:control"),
+            asyncio.create_task(self.keep_saying_alive(), name="runs:alive"),
         ]
 
     def owns(self, session_id: str) -> bool:
         """Whether this server drives the session's run (claimed or started)."""
         return session_id in self.runs
+
+    def busy(self) -> bool:
+        """Whether this process drives a run or a task: work that other servers mustn't sweep while it lives."""
+        return bool(self.runs) or self.drives_tasks()
 
     async def active(self, db: AsyncSession, session_id: str) -> RunRow | None:
         """The session's queued or running run, on whichever worker drives it."""
@@ -396,24 +419,73 @@ class RunManager:
             await db.exec(update(RunRow).where(col(RunRow.id) == run_id).values(awaiting_approval=awaiting))
             await db.commit()
 
+    async def silent(
+        self,
+        db: AsyncSession,
+        table: type[RunRow] | type[TaskRow],
+        driven: Collection[str],
+        *where: ColumnElement[bool],
+    ) -> ColumnElement[bool] | None:
+        """A filter for `table`'s running rows (among `where`) whose server has gone silent; None if none has.
+
+        Silent takes two witnesses (ADR-079): no check-in in Postgres for `stale_seconds`, and no word in Redis that
+        the server lives, so a database too slow to take check-ins can't end a live server's work on its own. This
+        process's own rows count once stale and not in `driven`: it no longer drives them, so it never will check
+        in for them (their end couldn't be saved). Commits `db` either way.
+        """
+        # The database's clock decides, so servers whose clocks disagree still agree on what is stale.
+        stale = and_(
+            col(table.status) == "running",
+            col(table.heartbeat_at) < func.now() - timedelta(seconds=self.stale_seconds),
+            *where,
+        )
+        owners = set((await db.exec(select(col(table.owner)).where(stale).distinct())).all())
+        # Committed before asking Redis, so no connection waits on it (ADR-074).
+        await release(db)
+        # TS: `{x for x in xs if ...}` is `new Set(xs.filter(...))`, and `-` on sets is the difference.
+        others = {owner for owner in owners if owner is not None and owner != self.owner}
+        gone = others - await self.log.still_alive(others)
+        ways: list[ColumnElement[bool]] = [col(table.owner).in_(gone)] if gone else []
+        if self.owner in owners:
+            mine = col(table.owner) == self.owner
+            ways.append(and_(mine, col(table.id).not_in(driven)) if driven else mine)
+        # Checked again where the rows are updated: one that checks in meanwhile is no longer stale.
+        return and_(stale, or_(*ways)) if ways else None
+
     async def sweep(self, db: AsyncSession, *where: ColumnElement[bool], status: RunStatus = "interrupted") -> bool:
         """End the running runs whose server has gone silent (among `where`); True if there were any.
 
         Every open stream of each gets an `agent_end` and the end marker, so its client knows what happened.
+        Commits `db` either way.
         """
-        # The database's clock decides, so servers whose clocks disagree still agree on what is stale.
-        stale = col(RunRow.heartbeat_at) < func.now() - timedelta(seconds=self.stale_seconds)
+        silent = await self.silent(db, RunRow, [run.run_id for run in self.runs.values()], *where)
+        if silent is None:
+            return False
         result = await db.exec(
             update(RunRow)
-            .where(RUNNING, stale, *where)
+            .where(silent)
             .values(status=status, ended_at=func.now())
-            .returning(col(RunRow.id), col(RunRow.session_id))
+            .returning(
+                col(RunRow.id),
+                col(RunRow.session_id),
+                col(RunRow.owner),
+                func.extract("epoch", func.now() - col(RunRow.heartbeat_at)),
+            )
         )
         # Row locks hand each stale row to one sweeper only, so each run gets one closing event.
         swept = result.all()
         await db.commit()
-        for run_id, session_id in swept:
-            log.warning("Run %s of session %s lost its server; ended as %s", run_id, session_id, status)
+        if swept and self.metrics is not None:
+            self.metrics(swept_record(len(swept), self.metrics_namespace))
+        for run_id, session_id, owner, silent_seconds in swept:
+            log.warning(
+                "Run %s of session %s ended as %s: its server %s was silent for %.0f s",
+                run_id,
+                session_id,
+                status,
+                owner,
+                silent_seconds,
+            )
             reason: EndReason = "aborted" if status == "aborted" else "interrupted"
             await self.log.end(session_id, run_id, AgentEndEvent(reason=reason, new_messages=[]))
         return bool(swept)
@@ -895,19 +967,44 @@ class RunManager:
                 log.exception("Run heartbeat failed")
             await asyncio.sleep(self.heartbeat_seconds)
 
+    async def keep_saying_alive(self) -> None:
+        """While this process drives runs or tasks, keep its word in Redis that it lives: the sweep's second witness.
+
+        It says so within a heartbeat of taking work, so before that work can go stale, then every third of
+        `stale_seconds`, each word lasting `stale_seconds`: two lost renewals in a row still leave it standing, and a
+        dead server's word is gone by about when its check-ins go stale. An idle process says nothing, since it has
+        nothing to sweep: an idle server's Redis commands stay as few as ADR-030 §6 counts.
+        """
+        loop = asyncio.get_running_loop()
+        # When it last said so, on the loop's clock. Not forgotten while idle: a word said under a third of
+        # `stale_seconds` ago still stands for work taken now.
+        said_at: float | None = None
+        while True:
+            try:
+                if self.busy() and (said_at is None or loop.time() - said_at >= self.stale_seconds / 3):
+                    await self.log.mark_alive(self.owner, self.stale_seconds)
+                    said_at = loop.time()
+            except Exception:
+                log.exception("Saying in Redis that this server lives failed")
+            await asyncio.sleep(self.heartbeat_seconds)
+
     async def beat(self) -> None:
         """One check-in and sweep, then the end of open streams whose run is over though Redis never said so."""
         # Only runs registered before the update: a claim that lands meanwhile may not be in its result yet.
         before = {run.run_id: run for run in self.runs.values()}
-        async with self.db_factory() as db:
-            result = await db.exec(
-                update(RunRow)
-                .where(col(RunRow.owner) == self.owner, RUNNING)
-                .values(heartbeat_at=func.now())
-                .returning(col(RunRow.id))
-            )
-            alive = set(result.scalars().all())
-            await db.commit()
+        async with self.beat_db() as db:
+            alive: set[str] = set()
+            if before:
+                # Not every row this process owns: one whose end it couldn't save is over here, and must go stale so
+                # a sweep ends it and frees its chat. A reliable heartbeat would keep it `running` for good.
+                result = await db.exec(
+                    update(RunRow)
+                    .where(col(RunRow.owner) == self.owner, RUNNING, col(RunRow.id).in_(list(before)))
+                    .values(heartbeat_at=func.now())
+                    .returning(col(RunRow.id))
+                )
+                alive = set(result.scalars().all())
+                await db.commit()
             await self.sweep(db)
         for run_id, run in before.items():
             # Swept while we were silent (paused, cut off): another server already ended it, so stop driving it.
@@ -926,7 +1023,8 @@ class RunManager:
         followed = self.log.followed()
         over: set[str] = set()
         if followed:
-            async with self.db_factory() as db:
+            # On the heartbeat's connection: it runs in the beat, which must not wait for the app's pool.
+            async with self.beat_db() as db:
                 # shortcut: one bind parameter per run, so past about 30,000 followed runs per server (asyncpg's
                 # limit) this needs `= ANY(:ids)`; servers hold a few thousand streams at most today.
                 going = await db.exec(select(RunRow.id).where(col(RunRow.id).in_(followed), ACTIVE))
@@ -997,3 +1095,7 @@ class RunManager:
             run.task.cancel()
         await asyncio.gather(*(run.done.wait() for run in running))
         await asyncio.gather(*self.background, return_exceptions=True)
+        # Its runs are over here: what they leave (an end it couldn't save) is swept once stale, not once its word
+        # expires. Its tasks' check-ins keep them safe for as long as their grace lasts.
+        with contextlib.suppress(RedisError):
+            await self.log.mark_gone(self.owner)

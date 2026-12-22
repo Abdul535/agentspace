@@ -12,7 +12,7 @@ a run is queued (ADR-037). Streams are read live through the process's one
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Iterable, Sequence
+from collections.abc import AsyncGenerator, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
@@ -296,6 +296,28 @@ class RunLog:
     async def keep(self, owner: str) -> None:
         """Push back the expiry of `owner`'s control Stream; the server calls it while it is alive."""
         await self.redis.expire(self.control_key(owner), KEEP_SECONDS)
+
+    def alive_key(self, owner: str) -> str:
+        """Where the server `owner` says that it lives, until its word expires (ADR-079)."""
+        return f"{self.prefix}server:{owner}:alive"
+
+    async def mark_alive(self, owner: str, seconds: float) -> None:
+        """Say that the server `owner` lives, for the next `seconds`; only that server says it."""
+        # Its own key, not the control Stream's expiry: a stop sent to a dead server renews that one.
+        await self.redis.set(self.alive_key(owner), "1", px=max(1, round(seconds * 1000)))
+
+    async def still_alive(self, owners: Collection[str]) -> set[str]:
+        """The servers among `owners` whose word that they live hasn't expired: one round trip for them all."""
+        if not owners:
+            return set()
+        ordered = list(owners)
+        words = await self.redis.mget([self.alive_key(owner) for owner in ordered])
+        # TS: zip pairs the two lists by position (`strict`: same length or it raises); `{...}` builds a Set.
+        return {owner for owner, word in zip(ordered, words, strict=True) if word is not None}
+
+    async def mark_gone(self, owner: str) -> None:
+        """Take back the server `owner`'s word that it lives: it has stopped, so its runs needn't wait for it."""
+        await self.redis.delete(self.alive_key(owner))
 
 
 class RunWriter:

@@ -24,7 +24,17 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, update
 from sqlmodel import col
 from sqlmodel.ext.asyncio.session import AsyncSession
-from test_runs import GatedProvider, in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
+from test_runs import (
+    GatedProvider,
+    in_background,
+    make_client,
+    portal,
+    run_statuses,
+    runs_of,
+    silence,
+    sse_events,
+    wait_for,
+)
 from transcript import transcript
 
 import agentspace.scale_in
@@ -224,8 +234,8 @@ def test_a_worker_that_dies_mid_run_leaves_it_interrupted_never_run_again(
     with worker(tmp_path, provider) as a:
         assert provider.waiting.wait(5)
         owner = runs_of(a).owner
-        # A stops checking in, as a crashed or frozen worker would; its run stays parked at the gate.
-        portal(a).call(lambda: runs_of(a).background[0].cancel())
+        # A goes silent, as a crashed or frozen worker would; its run stays parked at the gate.
+        silence(a)
 
         # Another worker, checking often, notices the silence: the run ends, and nobody runs it again.
         with worker(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3):

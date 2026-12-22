@@ -60,7 +60,10 @@ locals {
       { name = "AGENTSPACE_SUPABASE_URL", value = var.supabase_url },
       { name = "AGENTSPACE_AUTO_MIGRATE", value = "false" },
       { name = "AGENTSPACE_SHUTDOWN_GRACE_SECONDS", value = "100" },
-      # Each environment's queue metrics apart, so staging's queue never scales production's workers (ADR-040).
+      # Metrics as log lines CloudWatch reads: each worker's queue depth, which scales the workers (ADR-037 §10), and
+      # the runs any process's sweep ends, which the `runs_swept` alarm watches (ADR-079).
+      { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
+      # Each environment's metrics apart, so staging's queue never scales production's workers (ADR-040).
       { name = "AGENTSPACE_WORKER_METRICS_NAMESPACE", value = local.name },
     ],
     # Each session's files and commands in its own Daytona sandbox, named apart from dev and the other env (ADR-035).

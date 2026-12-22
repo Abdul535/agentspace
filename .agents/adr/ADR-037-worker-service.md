@@ -1,6 +1,6 @@
 # ADR-037 — Worker service: runs queued in the `runs` table, taken with `SKIP LOCKED`, woken by a Redis doorbell
 
-- **Status:** Accepted (change 1 built; change 2, the AWS worker service, built with scale-in protection: ADR-038)
+- **Status:** Accepted (change 1 built; change 2, the AWS worker service, built with scale-in protection: ADR-038); superseded in part by ADR-079 (a `running` row is stale after 90 s, not 30, and swept only once Redis no longer hears from its owner either)
 - **Date:** 2026-12-04
 - **Deciders:** project owner (asked for sensible defaults without questions; the defaults are recorded here)
 

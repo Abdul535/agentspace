@@ -1,0 +1,29 @@
+"""Metrics as CloudWatch Embedded Metric Format records: JSON lines on stdout that CloudWatch reads as metrics."""
+
+import json
+import sys
+import time
+from collections.abc import Callable
+
+# Where metrics go: one JSON object per report; stdout in production, a list in tests.
+type MetricSink = Callable[[dict[str, object]], None]
+
+
+def cloudwatch(record: dict[str, object]) -> None:
+    """Write one metric record to stdout, where the container's log driver sends it to CloudWatch Logs."""
+    sys.stdout.write(json.dumps(record) + "\n")
+    sys.stdout.flush()
+
+
+def swept_record(count: int, namespace: str) -> dict[str, object]:
+    """How many runs a sweep ended because their server went silent (ADR-079), for the alarm on swept runs."""
+    return {
+        "_aws": {
+            "Timestamp": int(time.time() * 1000),
+            "CloudWatchMetrics": [
+                # No dimensions: any server may sweep any other's runs, so every sweep adds to the one metric.
+                {"Namespace": namespace, "Dimensions": [[]], "Metrics": [{"Name": "RunsSwept", "Unit": "Count"}]}
+            ],
+        },
+        "RunsSwept": count,
+    }

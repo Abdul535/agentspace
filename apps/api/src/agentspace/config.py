@@ -34,9 +34,17 @@ class Settings(BaseSettings):
     """Redis connections per process for commands; a burst waits for a free one. Reads that block add their own:
     one that every Stream the process follows shares, and one for a worker's doorbell (ADR-075)."""
     run_heartbeat_seconds: float = Field(default=5, gt=0)
-    """How often a server checks in for its runs and looks for runs whose server went silent."""
-    run_stale_seconds: float = Field(default=30, gt=0)
-    """How long a run's server may stay silent before the run is marked interrupted."""
+    """How often a server checks in for its runs and tasks, and looks for ones whose server went silent."""
+    run_stale_seconds: float = Field(default=90, gt=0)
+    """How long a server may go without checking in for a run or task before it is marked interrupted, once Redis
+    has stopped hearing from that server too (ADR-079); also how long the server's word in Redis lasts.
+
+    A false "dead" ends real work; a late one only frees a dead server's chats later. So this is far above how far
+    apart a healthy server's check-ins get. They come every 5 s (`run_heartbeat_seconds`), and one that fails gives
+    up within 5 s waiting for the heartbeat's connection + 5 s opening it + 5 s for its update (`HEARTBEAT_*` in
+    `session/db.py`), the next coming 5 s later: once a frozen database answers again, a check-in lands within 20 s.
+    After a 40 s freeze (scaling to-do #7) that is 5 + 40 + 20 = 65 s since the last one at most, 25 s short of this.
+    """
     shutdown_grace_seconds: float = Field(default=0, ge=0)
     """On shutdown (a deploy's SIGTERM), how long running runs may go on to finish before the rest are interrupted.
     0 locally, so a reload is instant; production sets it below ECS's `stopTimeout` (ADR-030)."""
@@ -48,12 +56,13 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=2, gt=0)
     """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
     worker_metrics: Literal["off", "cloudwatch"] = "off"
-    """`cloudwatch`: every worker logs the queue depth for autoscaling as CloudWatch Embedded Metric Format lines
-    (ADR-037 §10). Off by default, so a dev terminal isn't filled with them."""
+    """`cloudwatch`: every worker logs the queue depth for autoscaling (ADR-037 §10), and every server the runs its
+    sweeps end (ADR-079), as CloudWatch Embedded Metric Format lines. Off by default, so a dev terminal isn't filled
+    with them."""
     worker_metrics_seconds: float = Field(default=60, gt=0)
     """How often a worker reports the queue depth, when `worker_metrics` is on."""
     worker_metrics_namespace: str = "agentspace"
-    """The CloudWatch namespace the queue metrics go to. One per environment (`agentspace-staging`, ADR-040), so
+    """The CloudWatch namespace the metrics go to. One per environment (`agentspace-staging`, ADR-040), so
     staging's queue never scales production's workers."""
     worker_scale_in_protection: bool = False
     """Protect this ECS task from scale-in while its worker drives runs (ADR-038). Only in an ECS task: it needs

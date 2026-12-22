@@ -73,14 +73,16 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
-def mark_running(session_id: str) -> str:
-    """Give the session a running `runs` row, as if another server's run had claimed it; returns the run's id."""
+def mark_running(session_id: str, owner: str = "elsewhere") -> str:
+    """Give the session a running `runs` row, as if `owner`'s run had claimed it (another server's, by default);
+    returns the run's id."""
     run_id = secrets.token_hex(8)
     db_rows(
         "INSERT INTO runs (id, session_id, user_id, status, owner, heartbeat_at, started_at)"
-        " SELECT $1, id, user_id, 'running', 'elsewhere', now(), now() FROM sessions WHERE id = $2",
+        " SELECT $1, id, user_id, 'running', $3, now(), now() FROM sessions WHERE id = $2",
         run_id,
         session_id,
+        owner,
     )
     return run_id
 

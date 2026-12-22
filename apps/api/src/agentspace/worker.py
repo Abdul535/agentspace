@@ -9,12 +9,10 @@ was lost. It runs inside the API in dev (`AGENTSPACE_EMBEDDED_WORKER`), or alone
 """
 
 import asyncio
-import json
 import logging
 import signal
-import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 
 from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
@@ -32,6 +30,7 @@ from agentspace.config import get_settings
 from agentspace.encryption import SecretError
 from agentspace.memory.recall import RunMemory
 from agentspace.memory.reflector import Reflector
+from agentspace.metrics import MetricSink, cloudwatch
 from agentspace.outputs.store import OutputStore
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
@@ -47,10 +46,6 @@ from agentspace.tools.web_search import TAVILY
 from agentspace.undo.store import SnapshotStore
 
 log = logging.getLogger(__name__)
-
-# Where a worker's metrics go: one JSON object per report; stdout in production, a list in tests.
-type MetricSink = Callable[[dict[str, object]], None]
-
 
 # How often an idle worker lifts its scale-in protection, and a busy one checks it is due for renewal.
 GUARD_SECONDS = 15.0
@@ -256,12 +251,6 @@ async def fail_visibly(emit: Emit, session: SessionRow, text: str) -> None:
     await emit(MessageStartEvent(message=message))
     await emit(MessageEndEvent(message=message))
     await emit(AgentEndEvent(reason="error", new_messages=[message]))
-
-
-def cloudwatch(record: dict[str, object]) -> None:
-    """Write one metric record to stdout, where the container's log driver sends it to CloudWatch Logs."""
-    sys.stdout.write(json.dumps(record) + "\n")
-    sys.stdout.flush()
 
 
 def metric_record(stats: QueueStats, in_flight: int, slots: int, namespace: str) -> dict[str, object]:

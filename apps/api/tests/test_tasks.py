@@ -5,12 +5,13 @@ inside, so a result's way back (a run's poll, or a run of its own) is the one pr
 """
 
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pg
 from fastapi.testclient import TestClient
-from test_runs import in_background, make_client, portal, run_statuses, sse_events, wait_for
+from test_runs import in_background, make_client, portal, run_statuses, sse_events, stop_saying_alive, wait_for
 from test_subagents import HoldingProvider
 from transcript import transcript
 
@@ -216,11 +217,11 @@ def test_a_task_whose_server_died_ends_interrupted_and_is_reported_never_rerun(t
     with server(tmp_path, provider) as client:
         session_id = new_session(client)
         prompt(client, session_id)
-        # Another worker's task, whose worker stopped checking in a minute ago.
+        # Another worker's task, whose worker stopped checking in two minutes ago (and says nothing in Redis).
         pg.db_rows(
             "INSERT INTO tasks (id, session_id, user_id, tool_call_id, kind, label, status, owner, heartbeat_at,"
             " started_at, output_tail, notify) VALUES ('task_000000000001', $1, 'local', 'c', 'bash', 'make',"
-            " 'running', 'gone:1:dead', now() - interval '1 minute', now() - interval '2 minutes', '', true)",
+            " 'running', 'gone:1:dead', now() - interval '2 minutes', now() - interval '3 minutes', '', true)",
             session_id,
         )
         portal(client).call(manager(client).beat)
@@ -232,6 +233,46 @@ def test_a_task_whose_server_died_ends_interrupted_and_is_reported_never_rerun(t
         assert "cut off" in str(provider.contexts[1].messages[-1].content)
         wait_for(lambda: idle(client, session_id))
         assert run_statuses(session_id) == ["done", "done"]
+
+
+def test_a_task_whose_server_still_says_it_lives_is_kept_however_late_its_check_ins(tmp_path: Path) -> None:
+    provider = HoldingProvider([bash("sleep 30"), text_reply("Started."), text_reply("It was cut off.")])
+    # A drives the run and its task, its word in Redis lasting 3 s; B only answers requests, and gives up on a silent
+    # server after 0.3 s.
+    with (
+        server(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=3) as a,
+        server(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05, run_stale_seconds=0.3) as b,
+    ):
+        session_id = new_session(a)
+        prompt(a, session_id)  # the run ends at once; its task goes on, so A still says in Redis that it lives
+
+        # A's check-ins for the task stop, as if its heartbeat couldn't reach the database.
+        (heartbeat,) = manager(a).background
+        portal(a).call(lambda: heartbeat.cancel())
+        time.sleep(1)  # over three of B's stale windows
+        assert tasks(b, session_id)[0]["status"] == "running"
+
+        stop_saying_alive(a)
+        wait_for(lambda: tasks(b, session_id)[0]["status"] == "interrupted")
+        wait_for(lambda: roles(b, session_id)[-2:] == ["task_result", "assistant"])
+
+
+def test_a_task_its_server_no_longer_drives_is_not_kept_alive_by_that_servers_heartbeat(tmp_path: Path) -> None:
+    # A task whose end its server couldn't save (the database timed out) is over there but `running` in Postgres.
+    provider = HoldingProvider([text_reply("Hi."), text_reply("It was cut off; I'll check.")])
+    with server(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3) as client:
+        session_id = new_session(client)
+        prompt(client, session_id)
+        pg.db_rows(
+            "INSERT INTO tasks (id, session_id, user_id, tool_call_id, kind, label, status, owner, heartbeat_at,"
+            " started_at, output_tail, notify) VALUES ('task_000000000002', $1, 'local', 'c', 'bash', 'make',"
+            " 'running', $2, now(), now(), '', true)",
+            session_id,
+            manager(client).runs.owner,
+        )
+
+        wait_for(lambda: tasks(client, session_id)[0]["status"] == "interrupted")
+        wait_for(lambda: roles(client, session_id)[-2:] == ["task_result", "assistant"])
 
 
 def test_at_the_cap_a_background_call_fails_and_says_why(tmp_path: Path) -> None:

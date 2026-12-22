@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pg
 from fastapi.testclient import TestClient
-from test_runs import in_background, make_client, portal, run_statuses, runs_of, sse_events, wait_for
+from test_runs import in_background, make_client, portal, run_statuses, runs_of, silence, sse_events, wait_for
 from test_worker import snapshot
 from transcript import transcript
 
@@ -279,8 +279,8 @@ def test_a_worker_that_dies_mid_child_leaves_both_runs_interrupted(tmp_path: Pat
         with server(tmp_path, provider) as a:
             assert provider.waiting.wait(5)
             (child_id,) = children(session_id)
-            # A stops checking in, as a crashed or frozen worker would; parent and child stay parked.
-            portal(a).call(lambda: runs_of(a).background[0].cancel())
+            # A goes silent, as a crashed or frozen worker would; parent and child stay parked.
+            silence(a)
             with server(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=0.3):
                 post["thread"].join(10)
                 assert sse_events(post["result"].text)[-1]["reason"] == "interrupted"

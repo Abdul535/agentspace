@@ -155,6 +155,37 @@ def runs_of(client: TestClient) -> RunManager:
     return cast(FastAPI, client.app).state.runs
 
 
+def stop_background(client: TestClient, name: str) -> None:
+    """Cancel the run manager's background task called `name`, and wait until it has stopped."""
+    runs = runs_of(client)
+
+    async def stop() -> None:
+        for task in runs.background:
+            if task.get_name() == name:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    portal(client).call(stop)
+
+
+def stop_checking_in(client: TestClient) -> None:
+    """The app's server stops checking in for its runs in Postgres, as one cut off from the database would."""
+    stop_background(client, "runs:heartbeat")
+
+
+def stop_saying_alive(client: TestClient) -> None:
+    """The app's server stops saying in Redis that it lives (ADR-079), and its last word goes, as if it had expired."""
+    stop_background(client, "runs:alive")
+    runs = runs_of(client)
+    portal(client).call(runs.log.mark_gone, runs.owner)
+
+
+def silence(client: TestClient) -> None:
+    """The app's server goes silent, as one that froze or lost its network would: no check-ins, no word in Redis."""
+    stop_checking_in(client)
+    stop_saying_alive(client)
+
+
 def user_texts(messages: list[AgentMessage]) -> list[str]:
     """The text of each message, all of which must be user messages."""
     assert all(isinstance(m, UserMessage) for m in messages)
@@ -723,7 +754,7 @@ def test_a_run_whose_server_went_silent_ends_as_interrupted(
     tmp_path: Path, provider: GatedProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A checks in often, so its run looks alive until the test silences it; B gives up on a silent server
-    # quickly (still 20 of A's beats), so the test doesn't wait 30 s.
+    # quickly (still 20 of A's beats), so the test doesn't wait 90 s.
     with (
         make_client(tmp_path, provider, run_heartbeat_seconds=0.05) as a,
         make_client(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=1) as b,
@@ -744,8 +775,8 @@ def test_a_run_whose_server_went_silent_ends_as_interrupted(
         monkeypatch.setattr(runs_of(b), "follow", follow)
         watch = in_background(lambda: b.get(f"/sessions/{session_id}/events"))
         assert following.wait(5)
-        # A stops checking in, as if it froze or lost its network; its run stays parked at the gate.
-        portal(a).call(lambda: runs_of(a).background[0].cancel())
+        # A goes silent, as if it froze or lost its network; its run stays parked at the gate.
+        silence(a)
 
         watch["thread"].join(10)
         events = sse_events(watch["result"].text)

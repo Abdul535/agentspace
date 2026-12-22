@@ -22,8 +22,9 @@ from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.composio import Composio
 from agentspace.mcp.manager import McpManager
 from agentspace.mcp.sign_in import McpSignIn
+from agentspace.metrics import cloudwatch
 from agentspace.runs import RunManager
-from agentspace.session.db import create_engine, session_factory
+from agentspace.session.db import create_engine, create_heartbeat_engine, session_factory
 from agentspace.session.keys import list_keys, read_key, seed_local_key
 from agentspace.session.migrate import upgrade_to_head
 from agentspace.stream_hub import READ_TIMEOUT_SECONDS, StreamHub
@@ -153,6 +154,9 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         statement_timeout_ms=settings.database_statement_timeout_ms,
     )
     db_factory = session_factory(engine)
+    # One more connection, for heartbeats alone: a slow database that fills the pool above can't make this
+    # process's runs look dead to the others (ADR-079).
+    beat_engine = create_heartbeat_engine(settings.database_url)
     if not settings.supabase_url:
         # Local mode pays with the local user's own keys like everyone else; `.env` only fills them once (ADR-026).
         for provider, env_key in (("openrouter", settings.openrouter_api_key), (DAYTONA, settings.daytona_api_key)):
@@ -185,11 +189,14 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         redis,
         hub=hub,
         reader=reader,
+        beat_db=session_factory(beat_engine),
         prefix=settings.redis_prefix,
         tracer=tracer,
         max_per_user=settings.max_runs_per_user,
         heartbeat_seconds=settings.run_heartbeat_seconds,
         stale_seconds=settings.run_stale_seconds,
+        metrics=cloudwatch if settings.worker_metrics == "cloudwatch" else None,
+        metrics_namespace=settings.worker_metrics_namespace,
     )
     runs.open()
     tasks = TaskManager(runs, settings)
@@ -249,3 +256,4 @@ async def open_services(settings: Settings) -> AsyncGenerator[Services]:
         await reader.aclose()
         await redis.aclose()
         await engine.dispose()
+        await beat_engine.dispose()

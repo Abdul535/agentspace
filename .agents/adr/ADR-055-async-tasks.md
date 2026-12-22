@@ -1,6 +1,6 @@
 # ADR-055 — Async tasks: slow work in the background, its result back as a message
 
-- **Status:** Accepted (built 2026-12-14)
+- **Status:** Accepted (built 2026-12-14); §4 superseded in part by ADR-079 (a server checks in only for the tasks it drives, on its heartbeat's own connection; a task is swept only once Redis no longer hears from its server either)
 - **Date:** 2026-12-14
 - **Deciders:** project owner
 
