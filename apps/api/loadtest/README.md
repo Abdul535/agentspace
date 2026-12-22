@@ -14,6 +14,7 @@ uv run python -m loadtest steady         # 20 people using the app for 60 s
 uv run python -m loadtest terminal-reload  # a terminal's page reloaded 20 times across 2 API servers (item #8)
 uv run python -m loadtest schedule-burst   # 500 schedules due at once while 4 people type (item #10)
 uv run python -m loadtest flood          # one script asks for a chat 500 times a second while 10 people type (item #11)
+uv run python -m loadtest big-downloads  # 100 downloads at once of a 25 MB workspace file (item #12)
 uv run python -m loadtest steady --help  # every scenario's sizes, such as --users 50 --duration 120
 ```
 
@@ -134,6 +135,12 @@ servers and drop the database when done.
   at most 64 at once, never waiting out a refusal's `Retry-After`. Measures item #11: what one runaway client costs
   everyone else. The people's routes are their own lines in the report; the flooder's is `GET /sessions/{id} (the
   flooder)`, where a 429 counts as an answer, and the notes give its answers by status.
+- `big-downloads`: one user's chat gets a `--size-mb` file (25, the download cap) of random bytes written straight into
+  its workspace folder, then `--downloads` downloads of it (100) start at the same moment, as the files panel's Download
+  button asks for it, each read to its end and dropped as it comes. Measures item #12: the API's memory while it sends
+  big files (the notes give its peak and how many downloads got the whole file). Past the per-server transfer limit
+  (ADR-086) a download waits; one that waits too long is a 503, counted by status in the notes. It can't run with
+  `--api-url`, since it writes into the data folder of the API it starts.
 
 ## Reading the report
 

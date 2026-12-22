@@ -1,13 +1,17 @@
 """Database engine and connection setup: Postgres through asyncpg (ADR-027), within the connection budget (ADR-081)."""
 
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
+
+# TS: like `import type`: only the type checker reads it, so `agentspace.blobs` can import this module.
+if TYPE_CHECKING:
+    from agentspace.blobs import Bucket
 
 TRANSACTION_POOLER_PORT = 6543
 """Supabase's Supavisor in transaction mode: each transaction may run on a different server connection."""
@@ -128,9 +132,18 @@ def create_heartbeat_engine(database_url: str) -> AsyncEngine:
     return engine
 
 
-def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
-    """Opens DB sessions; objects stay readable after commit, which the streaming route relies on."""
-    return async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+BUCKET_INFO = "agentspace.bucket"
+"""The `info` key under which every DB session of a factory carries the bucket for big bytes (`agentspace.blobs`)."""
+
+
+def session_factory(engine: AsyncEngine, *, bucket: "Bucket | None" = None) -> async_sessionmaker[AsyncSession]:
+    """Opens DB sessions; objects stay readable after commit, which the streaming route relies on.
+
+    `bucket` holds the bytes of shown files and stored pictures (ADR-086): each session carries it in its `info`, so
+    the code that saves or reads those bytes finds it wherever it has a DB session. None keeps the bytes in rows.
+    """
+    info = {BUCKET_INFO: bucket} if bucket is not None else None
+    return async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False, info=info)
 
 
 async def release(db: AsyncSession) -> None:

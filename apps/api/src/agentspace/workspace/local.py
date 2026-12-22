@@ -12,11 +12,12 @@ import signal
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
+from typing import BinaryIO
 
 from asyncer import asyncify
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import MAX_LINE_BYTES, DirEntry, PathKind, too_big
+from agentspace.workspace import MAX_LINE_BYTES, PIECE_BYTES, DirEntry, FileStream, PathKind, too_big
 from agentspace.workspace.file_lock import file_lock
 from agentspace.workspace.paths import resolve_in_workspace, resolve_readable
 
@@ -52,6 +53,11 @@ class LocalWorkspace:
     async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         """The whole file, read off the event loop; over `max_bytes` it is refused from its size."""
         return await asyncify(_read)(self._readable(path), path, max_bytes)
+
+    async def open_read(self, path: str, *, max_bytes: int) -> FileStream:
+        """The file opened and sized on a worker thread, then read a piece at a time, each off the event loop."""
+        file, size = await asyncify(_open)(self._readable(path), path, max_bytes)
+        return FileStream(size, _pieces(file, size))
 
     async def list_dir(self, path: str) -> list[DirEntry]:
         """The folder's entries, read off the event loop."""
@@ -241,6 +247,42 @@ def _read(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
     if max_bytes is not None and (size := target.stat().st_size) > max_bytes:
         raise too_big(shown_path, size, max_bytes)
     return target.read_bytes()
+
+
+def _open(target: Path, shown_path: str, max_bytes: int) -> tuple[BinaryIO, int]:
+    """The open file and its size, or a `ToolError` the model can act on; sized after opening, so a file swapped in
+    between can't pass the cap."""
+    if not target.exists():
+        raise ToolError(f"File not found: {shown_path}")
+    if target.is_dir():
+        raise ToolError(f"{shown_path} is a directory, not a file.")
+    try:
+        file = target.open("rb")
+    except OSError as exc:
+        raise ToolError(f"Couldn't read {shown_path}: {exc.strerror or exc}") from exc
+    size = os.fstat(file.fileno()).st_size
+    if size > max_bytes:
+        file.close()
+        raise too_big(shown_path, size, max_bytes)
+    return file, size
+
+
+async def _pieces(file: BinaryIO, size: int) -> AsyncGenerator[bytes]:
+    """The file's first `size` bytes, a piece at a time, each read on a worker thread; closed at the end or when the
+    reader stops early. A file that shrank meanwhile ends early."""
+    try:
+        left = size
+        while left > 0:
+            try:
+                piece = await asyncify(file.read)(min(PIECE_BYTES, left))
+            except OSError as exc:
+                raise ToolError(f"Couldn't read the file: {exc.strerror or exc}") from exc
+            if not piece:
+                return
+            left -= len(piece)
+            yield piece
+    finally:
+        file.close()
 
 
 def _list(target: Path, shown_path: str) -> list[DirEntry]:

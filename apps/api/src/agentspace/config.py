@@ -68,8 +68,8 @@ class Settings(BaseSettings):
     """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
     worker_metrics: Literal["off", "cloudwatch"] = "off"
     """`cloudwatch`: every worker logs the queue depth for autoscaling (ADR-037 §10), every API server its open
-    streams (ADR-082), and every server the runs its sweeps end (ADR-079), as CloudWatch Embedded Metric Format lines.
-    Off by default, so a dev terminal isn't filled with them."""
+    streams (ADR-082), and every server the runs its sweeps end (ADR-079) and its file store's failed calls (ADR-086),
+    as CloudWatch Embedded Metric Format lines. Off by default, so a dev terminal isn't filled with them."""
     worker_metrics_seconds: float = Field(default=60, gt=0)
     """How often a worker reports the queue depth, and an API server its open streams, when `worker_metrics` is on."""
     worker_metrics_namespace: str = "agentspace"
@@ -225,6 +225,22 @@ class Settings(BaseSettings):
     """A terminal nobody types into for this long is closed, so a forgotten tab can't keep a sandbox awake."""
     terminal_reconnect_seconds: float = Field(default=60, gt=0)
     """How long a terminal's shell waits for its browser to reconnect after the connection drops."""
+
+    storage_bucket: str = ""
+    """The S3-compatible bucket that holds the bytes of shown files and stored pictures (ADR-086); their rows keep
+    only the object's key. Empty: the rows keep the bytes, as in local mode. Credentials come from the usual `AWS_*`
+    variables, or from the ECS task role in production, never from a setting of ours."""
+    storage_endpoint: str = ""
+    """The bucket's endpoint for a store other than AWS S3, such as MinIO's `http://127.0.0.1:9000` or Supabase
+    Storage's `https://<ref>.storage.supabase.co/storage/v1/s3`. Empty: AWS S3 in `storage_region`."""
+    storage_region: str = ""
+    """The bucket's region, such as `ap-southeast-1`. Empty: `AWS_REGION` from the environment."""
+    max_transfers: int = Field(default=16, ge=1)
+    """Big transfers (workspace file reads, shown files, exports) one server sends at once (ADR-086). Each is
+    streamed in small pieces; past this many, a request waits up to `transfer_wait_seconds` for one to end, then is
+    told the server is busy and to try again."""
+    transfer_wait_seconds: float = Field(default=5, ge=0)
+    """How long a transfer waits for a free slot before it is refused as busy."""
 
     enable_rate_limits: bool = True
     """Count every signed-in request against its user's budgets, and refuse it with a 429 past them (ADR-085)."""

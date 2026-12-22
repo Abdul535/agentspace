@@ -31,6 +31,7 @@ from loadtest.scenarios import (
     Bench,
     Outcome,
     ScenarioError,
+    big_downloads,
     burst_send,
     flood,
     long_chat,
@@ -183,6 +184,11 @@ def parse_args() -> argparse.Namespace:
     )
     flood_parser.add_argument("--seed", type=int, default=1, help="seeds their choices, so runs repeat (1)")
     add_shape(flood_parser, ReplyShape())
+    downloads = scenarios.add_parser(
+        "big-downloads", parents=[servers], help="a hundred downloads at once of one big workspace file (item #12)"
+    )
+    downloads.add_argument("--downloads", type=int, default=100, help="downloads at the same moment (100)")
+    downloads.add_argument("--size-mb", type=int, default=25, help="the file's size in MiB (25, the download cap)")
 
     args = parser.parse_args()
     if args.apis is None:
@@ -218,6 +224,8 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         "workers",
         "schedules",
         "scheduled_seconds",
+        "downloads",
+        "size_mb",
     )
     sizes = {name: getattr(args, name, None) for name in names}
     for name, value in sizes.items():
@@ -250,6 +258,8 @@ def check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
         parser.error("--api-pid goes with --api-url")
     if args.scenario == "terminal-reload" and args.api_url is not None:
         parser.error("terminal-reload starts its own API servers, to reload across them; not with --api-url")
+    if args.scenario == "big-downloads" and args.api_url is not None:
+        parser.error("big-downloads writes its file into the data folder of the API it starts; not with --api-url")
     starts_more = args.apis != 1 or args.workers != 1
     if args.api_url is not None and (args.worker_slots is not None or args.env or args.keep or starts_more):
         parser.error("--worker-slots, --env, --keep, --apis and --workers set up the servers it starts; not --api-url")
@@ -296,7 +306,16 @@ async def run(args: argparse.Namespace) -> int:
             )
             # TS: partial(Sampler, probe, every) is `() => new Sampler(probe, every)`: a new sampler on each call.
             measure = partial(Sampler, probe, args.sample_ms / 1000)
-            bench = Bench(https[0], recorder, servers.signin, measure, servers.database_url, servers.apis, tuple(https))
+            bench = Bench(
+                https[0],
+                recorder,
+                servers.signin,
+                measure,
+                servers.database_url,
+                servers.apis,
+                tuple(https),
+                data_dir=servers.data_dir,
+            )
             outcome = await scenario(args)(bench)
     except (LaunchError, ScenarioError) as exc:
         print(f"The scenario couldn't run: {exc}\nLogs: {run_dir}", file=sys.stderr)
@@ -365,6 +384,8 @@ def scenario(args: argparse.Namespace) -> Scenario:
                 scheduled=ReplyShape(pieces=args.scheduled_seconds * 2, piece_ms=500, piece_chars=20),
                 seed=args.seed,
             )
+        case "big-downloads":
+            return partial(big_downloads, downloads=args.downloads, size_mb=args.size_mb)
         case "flood":
             return partial(
                 flood,
@@ -403,7 +424,7 @@ def worker_slots(args: argparse.Namespace) -> int:
             return args.sends
         case "open-streams":
             return (args.chats or args.streams) + args.churn
-        case "long-chat" | "terminal-reload":
+        case "long-chat" | "terminal-reload" | "big-downloads":
             return 1  # they start no runs
         case "schedule-burst":
             return 8  # production's (ADR-037 §9): far fewer than the burst, which is what it measures

@@ -86,6 +86,8 @@ class Servers:
     """Signs a token for any user id; None for an API without login (one local user)."""
     urls: tuple[str, ...] = ()
     """Every API's address, `url` first; empty for the one at `url`."""
+    data_dir: Path | None = None
+    """Their data folder (`AGENTSPACE_DATA_DIR`), which holds the chats' workspaces; None for servers at `--api-url`."""
 
     @property  # TS: a getter: `servers.apis`, no call
     def apis(self) -> tuple[str, ...]:
@@ -113,12 +115,13 @@ async def launch(
     database_url = make_url(settings.database_url).set(database=database).render_as_string(hide_password=False)
     signin = SignIn()
     ports = free_ports(apis)
+    data_dir = run_dir / "data"
     env = {
         **os.environ,
         "AGENTSPACE_DATABASE_URL": database_url,
         "AGENTSPACE_REDIS_URL": settings.redis_url,
         "AGENTSPACE_REDIS_PREFIX": redis_prefix,
-        "AGENTSPACE_DATA_DIR": str(run_dir / "data"),
+        "AGENTSPACE_DATA_DIR": str(data_dir),
         "AGENTSPACE_WORKER_CONCURRENCY": str(worker_slots),
         "AGENTSPACE_LOADTEST_PUBLIC_JWK": signin.public_jwk(),
         "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{ports[0]}",
@@ -133,7 +136,7 @@ async def launch(
             cleanup.push_async_callback(drop_database, settings.database_url, database)
             cleanup.push_async_callback(delete_keys, settings.redis_url, redis_prefix)
             # The chats' workspace folders; pushed before the servers' stops, so it runs after both have exited.
-            cleanup.callback(shutil.rmtree, run_dir / "data", ignore_errors=True)
+            cleanup.callback(shutil.rmtree, data_dir, ignore_errors=True)
         # As the production image runs it (apps/api/Dockerfile): one process, no reload, a short graceful shutdown.
         command = [sys.executable, "-m", "uvicorn", "--factory", "loadtest.server:create_app", "--host", "127.0.0.1"]
         processes: dict[str, int] = {}
@@ -156,7 +159,7 @@ async def launch(
             cleanup.push_async_callback(stop, worker)
             await wait_for_line(worker, logs[label], READY)
             processes[label] = worker.pid
-        yield Servers(urls[0], database_url, settings.redis_url, processes, logs, signin, urls)
+        yield Servers(urls[0], database_url, settings.redis_url, processes, logs, signin, urls, data_dir)
 
 
 async def create_database(server_url: str, name: str) -> None:

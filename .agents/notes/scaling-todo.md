@@ -32,7 +32,7 @@ them).
 - [x] 9. One Daytona client per user key, kept forever
 - [x] 10. Scheduled runs queue ahead of people typing
 - [x] 11. No request rate limits
-- [ ] 12. Big files held in memory; output files stored in Postgres
+- [x] 12. Big files held in memory; output files stored in Postgres
 - [x] 13. Database connections multiply with every server
 - [ ] 14. The memory reflector scans every chat and falls behind with many users
 
@@ -400,6 +400,8 @@ which grows the database, its backups and its traffic; the code already marks th
 - **Meanwhile:** limit how many big transfers one server runs at once.
 
 **Done when:** 100 downloads of 25 MB at once leave API memory under its limit.
+
+**Fixed:** workspace downloads, shown files and exports are sent a piece at a time as they are read (256 KiB pieces, exports 100 messages a batch), at most 16 at once per server (past that a request waits up to 5 s, then gets a `503 busy` with `Retry-After` that the web app counts down and retries), and with `AGENTSPACE_STORAGE_BUCKET` set, shown files and pasted pictures go to an S3 bucket (Terraform: private, encrypted, reached through the task roles, an alarm on failed calls) with only their key in Postgres, streamed to their owner through the API rather than by signed links; rows saved before, or while the bucket failed, keep their bytes and are read as they are (ADR-086). `big-downloads` (100 downloads of 25 MB at once): the API's memory peaked at 215 MB (before: 2,005 MB), and 100 of 100 got the whole file (before: 99). Left out: signed links and background exports (one owner-checked path, with headers S3 can't send), moving existing rows into the bucket, and a sweep for objects orphaned by a crash between upload and commit.
 
 ## 13. Database connections multiply with every server
 

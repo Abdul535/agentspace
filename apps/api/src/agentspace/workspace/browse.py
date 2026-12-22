@@ -6,6 +6,7 @@ same. A sleeping sandbox is never started here except by `wake`, the user's own 
 
 import posixpath
 import re
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Literal
@@ -98,6 +99,21 @@ class FileBytes:
     preview: str
 
 
+@dataclass(frozen=True)
+class OpenFile:
+    """A file on its way out (ADR-086): its name and size, the type and preview its first bytes say (ADR-056 §4),
+    then all its bytes a piece at a time. Close `pieces` when stopping early."""
+
+    name: str
+    size: int
+    mime_type: str
+    preview: str
+    pieces: AsyncGenerator[bytes]
+
+
+# How much of a file is read before its response starts, to type it from its bytes.
+SNIFF_BYTES = 64 * 1024
+
 # A file search reads at most this many paths of the workspace (ADR-064).
 MAX_SEARCHED = 20_000
 
@@ -182,6 +198,41 @@ class SessionFiles:
         name = posixpath.basename(where)
         mime_type, preview = sniff_output(data, name)
         return FileBytes(name=name, data=data, mime_type=mime_type, preview=preview)
+
+    async def open(self, path: str, *, max_bytes: int) -> OpenFile:
+        """The file to send a piece at a time, typed from its first bytes; over `max_bytes` it is refused from its
+        size, before any of it is read. A failure later, mid-file, raises from `pieces` and cuts the response."""
+        where = clean_path(path)
+        if where == ".":
+            raise FilesError("wrong_kind", "The workspace root is a folder, not a file.")
+        kind = await self._stat(where)
+        if kind is None:
+            raise FilesError("not_found", f"File not found: {where}")
+        if kind == "dir":
+            raise FilesError("wrong_kind", f"{where} is a folder, not a file.")
+        try:
+            stream = await self.workspace.open_read(where, max_bytes=max_bytes)
+        except FileTooBigError as exc:
+            raise FilesError("too_big", str(exc), size=exc.size) from exc
+        except OutsideWorkspaceError as exc:
+            raise FilesError("bad_path", str(exc)) from exc
+        except ToolError as exc:
+            raise FilesError("failed", str(exc)) from exc
+        # The first bytes are read now, so a sandbox that fails at once is a clear error, not a cut-off download.
+        head: list[bytes] = []
+        read = 0
+        try:
+            async for piece in stream.pieces:
+                head.append(piece)
+                read += len(piece)
+                if read >= SNIFF_BYTES:
+                    break
+        except ToolError as exc:
+            await stream.pieces.aclose()
+            raise FilesError("failed", str(exc)) from exc
+        name = posixpath.basename(where)
+        mime_type, preview = sniff_output(b"".join(head), name, whole=read >= stream.size)
+        return OpenFile(name, stream.size, mime_type, preview, _after(head, stream.pieces))
 
     async def search(self, query: str, *, limit: int) -> FileSearch:
         """Up to `limit` files whose path contains `query` (any case), best first: name matches, then shorter paths.
@@ -311,3 +362,14 @@ async def wake(session: SessionRow, *, settings: Settings, sandboxes: Sandboxes 
     except ToolError as exc:
         raise FilesError("failed", f"This chat's computer couldn't start: {exc}") from exc
     return "ready"
+
+
+async def _after(head: list[bytes], rest: AsyncGenerator[bytes]) -> AsyncGenerator[bytes]:
+    """The pieces already read, then the rest of the stream, which is closed at the end or when the reader stops."""
+    try:
+        for piece in head:
+            yield piece
+        async for piece in rest:
+            yield piece
+    finally:
+        await rest.aclose()

@@ -1,6 +1,6 @@
 # ADR-077 — A chat's transcript a page at a time, read only where needed, with its images stored apart
 
-- **Status:** Accepted
+- **Status:** Accepted; §5 superseded in part by ADR-086 (with a bucket set, an image's bytes are an object in it and its row keeps the key)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #5; the defaults are recorded here)
 

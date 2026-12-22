@@ -183,12 +183,17 @@ class MessageRow(SQLModel, table=True):
 
 
 class ImageRow(SQLModel, table=True):
-    """The bytes of an image pasted into a prompt or returned by a tool (ADR-077), immutable once saved.
+    """An image pasted into a prompt or returned by a tool (ADR-077), immutable once saved; its bytes are an object in
+    the file store, or in the row itself (ADR-086).
 
     Its message keeps only its id (`ImageContent.id`), so reading a transcript never reads image bytes.
     """
 
     __tablename__ = "images"
+    __table_args__ = (
+        # The bytes are in exactly one place: the row, or the bucket object it names (ADR-086).
+        CheckConstraint("(data IS NULL) <> (object_key IS NULL)", name="images_bytes_in_one_place"),
+    )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
     user_id: str = Field(foreign_key="users.id", ondelete="CASCADE")
@@ -199,8 +204,11 @@ class ImageRow(SQLModel, table=True):
     """One of `image/png`, `image/jpeg`, `image/gif`, `image/webp` (ADR-015)."""
     size: int
     """Bytes."""
-    # shortcut: the bytes live in Postgres; object storage is scaling item #12, behind `agentspace.session.images`.
-    data: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    data: bytes | None = Field(default=None, sa_column=Column(LargeBinary, nullable=True))
+    """The bytes, when they are kept here: no file store is set (local mode), it failed at save, or the row is older
+    than the store (ADR-086). Read through `agentspace.session.images`, never directly."""
+    object_key: str | None = None
+    """The bytes' object in the file store (`<user>/<session>/images/<id>`); None when `data` holds them."""
     created_at: datetime = Field(default_factory=utcnow)
 
 

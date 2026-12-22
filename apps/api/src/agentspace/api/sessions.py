@@ -46,7 +46,7 @@ from agentspace.config import Settings
 from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
 from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
-from agentspace.session.images import read_image
+from agentspace.session.images import image_info
 from agentspace.session.models import SessionRow
 from agentspace.session.store import BadCursorError, SessionStore
 from agentspace.skills.shelf import load_shelf
@@ -263,8 +263,8 @@ async def prompt_message(body: MessageCreate, store: SessionStore) -> UserMessag
     blocks: list[UserContent] = [TextContent(text=body.content)] if body.content else []
     for i, image in enumerate(body.images, start=1):
         if image.data is None:
-            # Sent again by id: checked and shrunk when it was first sent, so it is only looked up, bytes and all.
-            stored = await read_image(store.db, store.user_id, image.id or "")
+            # Sent again by id: checked and shrunk when it was first sent, so only its type is looked up.
+            stored = (await image_info(store.db, store.user_id, [image.id or ""])).get(image.id or "")
             if stored is None:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"Image {i} no longer exists.")
             blocks.append(ImageContent(id=image.id, mime_type=stored.mime_type))

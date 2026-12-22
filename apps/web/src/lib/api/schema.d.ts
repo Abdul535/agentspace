@@ -324,7 +324,8 @@ export interface paths {
         };
         /**
          * Export Session File
-         * @description The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress.
+         * @description The session's saved transcript as a file, sent as it is written; mid-run it says so and leaves out the reply in
+         *     progress.
          */
         get: operations["export_session_file_sessions__session_id__export_get"];
         put?: never;
@@ -344,7 +345,8 @@ export interface paths {
         };
         /**
          * Download Output
-         * @description The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.
+         * @description The output's bytes with its sniffed type, sandboxed and sent as a download a piece at a time, from the file
+         *     store or its row; 404 unless it's the caller's.
          */
         get: operations["download_output_outputs__output_id__get"];
         put?: never;
@@ -368,6 +370,9 @@ export interface paths {
          *
          *     A stored image never changes, so the browser may keep it for a year without asking again. `private` keeps shared
          *     caches out, and `Vary: Authorization` keeps one signed-in user's copy from being served to another.
+         *
+         *     Sent a piece at a time, from the file store or its row (ADR-086). Not a counted transfer: a chat page asks for
+         *     each of its pictures, which are shrunk when saved (ADR-015), and they must show while big downloads wait.
          */
         get: operations["get_image_images__image_id__get"];
         put?: never;
@@ -473,6 +478,9 @@ export interface paths {
         /**
          * Read File
          * @description A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.
+         *
+         *     Sent a piece at a time as the workspace reads it, so a big file never sits whole in this server's memory; typed
+         *     from its first bytes.
          */
         get: operations["read_file_sessions__session_id__files_content_get"];
         put?: never;
@@ -4623,7 +4631,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The session as a file, sent as an attachment. */
+            /** @description The session as a file, sent as an attachment while it is written. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4641,6 +4649,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The server is sending as many files as it can (`code: busy`); try again after `Retry-After`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -4679,6 +4694,20 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The file store failed; try again. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server is sending as many files as it can (`code: busy`); try again after `Retry-After`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -4720,6 +4749,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+            /** @description The file store failed; try again. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -4957,6 +4993,13 @@ export interface operations {
             };
             /** @description The workspace couldn't be read (the sandbox failed, or git did). */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server is sending as many files as it can (`code: busy`); try again after `Retry-After`. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

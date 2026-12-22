@@ -65,6 +65,9 @@ locals {
       { name = "AGENTSPACE_WORKER_METRICS", value = "cloudwatch" },
       # Each environment's metrics apart, so staging's queue never scales production's workers (ADR-040).
       { name = "AGENTSPACE_WORKER_METRICS_NAMESPACE", value = local.name },
+      # Shown files' and pictures' bytes in the file store (storage.tf, ADR-086), reached through the task role.
+      { name = "AGENTSPACE_STORAGE_BUCKET", value = aws_s3_bucket.files.id },
+      { name = "AGENTSPACE_STORAGE_REGION", value = var.region },
     ],
     # Pool size, pooler and each task's share of the database connection budget (database.tf, ADR-081).
     local.database_environment,
@@ -87,6 +90,8 @@ resource "aws_ecs_task_definition" "api" {
   cpu                      = "512"
   memory                   = "1024"
   execution_role_arn       = aws_iam_role.execution.arn
+  # What the running code may do in AWS: the file store (storage.tf).
+  task_role_arn = aws_iam_role.api_task.arn
 
   # ARM: the image builds natively on an Apple Silicon Mac, and Fargate ARM costs about 20% less.
   runtime_platform {

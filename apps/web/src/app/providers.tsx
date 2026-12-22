@@ -10,6 +10,7 @@ import { revokeStaleFileUrls } from "@/lib/api/files";
 import { revokeDroppedImages } from "@/lib/api/images";
 import { revokeDroppedOutputs } from "@/lib/api/outputs";
 import { rateLimitWait } from "@/lib/api/rate-limit";
+import { busyWait } from "@/lib/api/transfers";
 import { onSessionEnded, supabase } from "@/lib/auth/browser";
 
 export function Providers({ children }: { children: React.ReactNode }) {
@@ -20,9 +21,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
         defaultOptions: {
           queries: {
             staleTime: 30_000,
-            // A request refused over a rate limit is tried again once its budget is back, never sooner (ADR-085);
-            // any other failure backs off as TanStack's default does.
-            retryDelay: (failures, error) => rateLimitWait(error) ?? Math.min(1000 * 2 ** failures, 30_000),
+            // A request refused over a rate limit is tried again once its budget is back, never sooner (ADR-085),
+            // and a transfer refused as busy once the server said (ADR-086); any other failure backs off as
+            // TanStack's default does.
+            retryDelay: (failures, error) =>
+              rateLimitWait(error) ?? busyWait(error) ?? Math.min(1000 * 2 ** failures, 30_000),
           },
         },
       }),

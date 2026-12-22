@@ -21,12 +21,15 @@ import subprocess
 import termios
 import threading
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from pathlib import Path
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import DirEntry, PathKind
 from agentspace.workspace.sandbox import OnBytes, OnOutput, TerminalSize
+
+STREAM_PIECE_BYTES = 64 * 1024
+"""The pieces `download_stream` sends, as Daytona's SDK reads them."""
 
 
 class HostBox:
@@ -62,6 +65,15 @@ class HostBox:
             return Path(path).read_bytes()
         except OSError as exc:
             raise ToolError(f"The sandbox failed (download): {exc}") from exc
+
+    async def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """The file's bytes in small pieces, as a vendor streams them; a missing file fails on the first piece."""
+        try:
+            data = Path(path).read_bytes()
+        except OSError as exc:
+            raise ToolError(f"The sandbox failed (download): {exc}") from exc
+        for start in range(0, len(data), STREAM_PIECE_BYTES):
+            yield data[start : start + STREAM_PIECE_BYTES]
 
     async def size(self, path: str) -> int:
         """The file's size."""

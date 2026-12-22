@@ -32,6 +32,7 @@ from agentspace.api.snapshots import router as snapshots_router
 from agentspace.api.tasks import router as tasks_router
 from agentspace.api.terminal import router as terminal_router
 from agentspace.api.terminal import socket_router as terminal_socket_router
+from agentspace.api.transfers import Transfers
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
 from agentspace.encryption import load_server_secret
@@ -127,6 +128,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Live previews (ADR-061): one port cache for the routes and the local proxy, so the two agree.
     app.state.preview_watch = PortWatch()
     app.state.preview_signer = PreviewSigner(load_server_secret(settings.secret_key, settings.data_dir))
+    # The big transfers this server sends at once (ADR-086); set here, so a test can count or lower them.
+    app.state.transfers = Transfers(settings.max_transfers, wait=settings.transfer_wait_seconds)
 
     @app.get("/health", tags=["health"])
     async def health() -> dict[str, str]:

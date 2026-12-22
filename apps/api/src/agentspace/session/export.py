@@ -1,16 +1,17 @@
 """Session export (ADR-043): a session's transcript as a Markdown or HTML file to download.
 
-`export_session` is the whole interface: a pure function from a session and its
-messages to a file. The HTML runs no script and escapes every string from the
-transcript; huge tool output, images and the file as a whole are capped. Files the model showed
-(ADR-056) are a note in Markdown; in HTML the shown images are embedded from `outputs`, their saved bytes.
+`Export` writes the file a batch of messages at a time (ADR-086), so the route sends it as it reads the transcript
+and neither the chat nor the file is ever whole in memory; `export_session` runs it over a list, for one call. The
+HTML runs no script and escapes every string from the transcript; huge tool output, images and the file as a whole
+are capped. Files the model showed (ADR-056) are a note in Markdown; in HTML the shown images are embedded from
+their saved bytes, as are stored pictures (ADR-077), read only for the images the budget lets in.
 """
 
 import base64
 import json
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html import escape
 from typing import Literal, Protocol
@@ -50,6 +51,10 @@ MAX_IMAGE_BASE64 = 20 * 1024 * 1024
 MAX_EXPORT_BYTES = 50 * 1024 * 1024
 """The file stops before the message that would take it past this, with a note saying how many were left out."""
 
+EXPORT_BATCH = 100
+"""Messages read and written at a time: what an export holds in memory, besides the images it embeds."""
+LOST_IMAGE_NOTE = "Image not shown: its saved copy is gone."
+
 # The image types ADR-015 accepts; only these go into a `data:` URL, so a crafted type can't leave the attribute.
 EMBEDDABLE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 BASE64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
@@ -65,6 +70,98 @@ class ExportFile:
     body: bytes
 
 
+@dataclass(frozen=True)
+class Stored:
+    """What a batch of messages needs of the bytes kept apart from them: the size of each stored picture (ADR-077),
+    and the bytes of the stored pictures and shown images (ADR-056) the file embeds, by id. A stored picture missing
+    from `image_sizes` is gone."""
+
+    image_sizes: Mapping[str, int] = field(default_factory=dict)
+    images: Mapping[str, bytes] = field(default_factory=dict)
+    outputs: Mapping[str, bytes] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Wanted:
+    """The stored pictures and shown images whose bytes a batch embeds, by id: read them before writing it."""
+
+    images: list[str] = field(default_factory=list)
+    outputs: list[str] = field(default_factory=list)
+
+
+class Export:
+    """One export, written a batch of messages at a time: `head`, then `batch` for each batch in order (until `cut`),
+    then `tail`. The pieces it returns are the file, in order."""
+
+    def __init__(
+        self,
+        session: SessionRow,
+        fmt: ExportFormat,
+        *,
+        cost: str | None,
+        running: bool,
+        now: datetime,
+        total: int,
+        max_bytes: int = MAX_EXPORT_BYTES,
+        image_budget: int = MAX_IMAGE_BASE64,
+    ) -> None:
+        """`cost` is the header's line about the whole chat (`cost_text`), read before its messages are; `total` is
+        how many messages will be written, to say how many a cut left out; `running` says a run was going, so the
+        reply in progress isn't in it."""
+        self.writer: Writer = MarkdownWriter() if fmt == "markdown" else HtmlWriter(image_budget)
+        self.session = session
+        self.cost = cost
+        self.running = running
+        self.now = now
+        self.total = total
+        self.max_bytes = max_bytes
+        self.size = 0
+        """Bytes written so far, against `max_bytes`."""
+        self.seen = 0
+        """Messages written so far."""
+        self.cut = False
+        """The size cap was reached: no later message goes in."""
+        extension = "md" if fmt == "markdown" else "html"
+        self.filename = filename(session.title, now, extension)
+        self.media_type = self.writer.media_type
+
+    def head(self) -> str:
+        """The file's start: title, model, times, cost and system prompt."""
+        return self._counted(self.writer.header(self.session, self.cost, running=self.running, now=self.now))
+
+    def wanted(self, messages: list[AgentMessage], image_sizes: Mapping[str, int]) -> Wanted:
+        """The bytes `batch(messages, ...)` will embed, within the image budget left (HTML only)."""
+        return self.writer.wanted(messages, image_sizes)
+
+    def batch(self, messages: list[AgentMessage], stored: Stored) -> list[str]:
+        """The next messages as pieces of the file; at the size cap, a note saying how many were left out instead."""
+        self.writer.stored = stored
+        pieces = []
+        for message in messages:
+            if self.cut:
+                break
+            piece = self.writer.message(message)
+            if self.size + len(piece.encode()) > self.max_bytes:
+                self.cut = True
+                left = self.total - self.seen
+                note = f"Export cut off here: {left:,} more messages left out (over the size limit)."
+                pieces.append(self._counted(self.writer.note(note)))
+                break
+            pieces.append(self._counted(piece))
+            self.seen += 1
+        return pieces
+
+    def tail(self) -> str:
+        """The file's end; for a chat with no messages, a note saying so first."""
+        empty = self.writer.note("No messages yet.") if self.total == 0 else ""
+        return self._counted(empty + self.writer.footer())
+
+    def _counted(self, piece: str) -> str:
+        """`piece`, its size added to the file's."""
+        self.size += len(piece.encode())
+        return piece
+
+
 def export_session(
     session: SessionRow,
     messages: list[AgentMessage],
@@ -76,28 +173,20 @@ def export_session(
     image_budget: int = MAX_IMAGE_BASE64,
     outputs: Mapping[str, bytes] | None = None,
 ) -> ExportFile:
-    """The session as a file in `fmt`; `running` says a run was going, so the reply in progress isn't in it."""
-    writer: Writer = MarkdownWriter() if fmt == "markdown" else HtmlWriter(image_budget, outputs or {})
-    head = writer.header(session, messages, running=running, now=now)
-    parts = [head]
-    size = len(head.encode())
-    if not messages:
-        parts.append(writer.note("No messages yet."))
-    for i, message in enumerate(messages):
-        chunk = writer.message(message)
-        size += len(chunk.encode())
-        if size > max_bytes:
-            left = len(messages) - i
-            parts.append(writer.note(f"Export cut off here: {left:,} more messages left out (over the size limit)."))
-            break
-        parts.append(chunk)
-    parts.append(writer.footer())
-    extension = "md" if fmt == "markdown" else "html"
-    return ExportFile(
-        filename=filename(session.title, now, extension),
-        media_type=writer.media_type,
-        body="".join(parts).encode(),
+    """The whole session as a file in `fmt`, from messages already in memory and `outputs`, the bytes of shown images
+    by id; the route writes it in batches instead (`Export`)."""
+    export = Export(
+        session,
+        fmt,
+        cost=total_cost(messages),
+        running=running,
+        now=now,
+        total=len(messages),
+        max_bytes=max_bytes,
+        image_budget=image_budget,
     )
+    pieces = [export.head(), *export.batch(messages, Stored(outputs=outputs or {})), export.tail()]
+    return ExportFile(filename=export.filename, media_type=export.media_type, body="".join(pieces).encode())
 
 
 def filename(title: str | None, now: datetime, extension: str) -> str:
@@ -108,11 +197,14 @@ def filename(title: str | None, now: datetime, extension: str) -> str:
 
 # TS: like an interface — any class with these members fits, no "implements" needed.
 class Writer(Protocol):
-    """Turns the parts of a transcript into one format's text."""
+    """Turns the parts of a transcript into one format's text; `stored` holds what the current batch's stored
+    pictures and shown images need."""
 
     media_type: str
+    stored: Stored
 
-    def header(self, session: SessionRow, messages: list[AgentMessage], *, running: bool, now: datetime) -> str: ...
+    def header(self, session: SessionRow, cost: str | None, *, running: bool, now: datetime) -> str: ...
+    def wanted(self, messages: list[AgentMessage], image_sizes: Mapping[str, int]) -> Wanted: ...
     def message(self, message: AgentMessage) -> str: ...
     def note(self, text: str) -> str: ...
     def footer(self) -> str: ...
@@ -136,11 +228,16 @@ def dollars(amount: float) -> str:
 def total_cost(messages: list[AgentMessage]) -> str | None:
     """The session's cost over every reply, `≈` when any was estimated (ADR-019); None before the first reply."""
     replies = [m for m in messages if isinstance(m, AssistantMessage)]
+    estimated = any(not m.usage.cost.from_provider for m in replies)
+    return cost_text(len(replies), sum(m.usage.cost.total for m in replies), estimated=estimated)
+
+
+def cost_text(replies: int, total: float, *, estimated: bool) -> str | None:
+    """`replies` replies' cost in all, `≈` when any was estimated (ADR-019); None before the first reply."""
     if not replies:
         return None
-    estimated = any(not m.usage.cost.from_provider for m in replies)
-    count = f"{len(replies)} {'reply' if len(replies) == 1 else 'replies'}"
-    return f"{'≈' if estimated else ''}{dollars(sum(m.usage.cost.total for m in replies))} over {count}"
+    count = f"{replies} {'reply' if replies == 1 else 'replies'}"
+    return f"{'≈' if estimated else ''}{dollars(total)} over {count}"
 
 
 def when(ms: int) -> str:
@@ -181,11 +278,23 @@ def approval(result: ToolResultMessage) -> str | None:
     return None
 
 
-def image_label(image: ImageContent) -> str:
-    """The image's type and about how big it is."""
-    kind = image.mime_type if image.mime_type in EMBEDDABLE_TYPES else "image"
-    kb = len(image.data) * 3 // 4 // 1024
+def image_label(mime_type: str, size: int) -> str:
+    """An image's type and about how big it is, from its size in bytes."""
+    kind = mime_type if mime_type in EMBEDDABLE_TYPES else "image"
+    kb = size // 1024
     return f"{kind}, {f'{kb:,} KB' if kb else 'under 1 KB'}"
+
+
+def base64_length(size: int) -> int:
+    """How many base64 characters `size` bytes take."""
+    return (size + 2) // 3 * 4
+
+
+def media_blocks(messages: Iterable[AgentMessage]) -> Iterator[ImageContent | FileContent]:
+    """Every image and shown-file block of the messages that can hold one (prompts and tool results), in file order."""
+    for message in messages:
+        if isinstance(message, UserMessage | ToolResultMessage):
+            yield from (block for block in as_blocks(message.content) if isinstance(block, ImageContent | FileContent))
 
 
 def file_label(block: FileContent) -> str:
@@ -197,17 +306,6 @@ def file_label(block: FileContent) -> str:
 def mention_label(block: MentionContent) -> str:
     """An `@` mention (ADR-064) as a short note: what was mentioned, never the attached text."""
     return f"Mentioned {block.kind}: {block.name}"
-
-
-def shown_images(messages: list[AgentMessage]) -> list[str]:
-    """The ids of the image outputs the transcript shows, whose bytes the HTML export embeds (ADR-056)."""
-    return [
-        block.id
-        for m in messages
-        if isinstance(m, ToolResultMessage)
-        for block in m.content
-        if isinstance(block, FileContent) and block.preview == "image"
-    ]
 
 
 def as_blocks(content: str | list[UserContent]) -> list[UserContent]:
@@ -235,13 +333,17 @@ class MarkdownWriter:
 
     media_type = "text/markdown; charset=utf-8"
 
-    def header(self, session: SessionRow, messages: list[AgentMessage], *, running: bool, now: datetime) -> str:
+    def __init__(self) -> None:
+        """No batch yet."""
+        self.stored = Stored()
+
+    def header(self, session: SessionRow, cost: str | None, *, running: bool, now: datetime) -> str:
         """Title, model, times, cost and system prompt."""
         out = [f"# {session.title or 'Untitled session'}\n\n"]
         out.append(f"- **Model:** {session.model} ({session.provider})\n")
         out.append(f"- **Created:** {when(int(session.created_at.timestamp() * 1000))}\n")
         out.append(f"- **Exported:** {now:%Y-%m-%d %H:%M} UTC\n")
-        if cost := total_cost(messages):
+        if cost:
             out.append(f"- **Cost:** {cost}\n")
         if running:
             out.append(
@@ -276,12 +378,19 @@ class MarkdownWriter:
             case PlaybookStepMessage():
                 return f"### User · {when(message.timestamp)}\n\n{step_note(message)}\n\n"
 
+    def wanted(self, messages: list[AgentMessage], image_sizes: Mapping[str, int]) -> Wanted:
+        """Nothing: Markdown embeds no image, it only notes each one's size."""
+        return Wanted()
+
     def content(self, content: str | list[UserContent], *, tool: bool = False) -> str:
         """Text blocks as they are (tool output fenced and cut), each image as a note."""
         out = []
         for block in as_blocks(content):
-            if isinstance(block, ImageContent):
-                out.append(f"*[Image: {image_label(block)}, not included in Markdown]*\n\n")
+            if isinstance(block, ImageContent) and not block.data and block.id not in self.stored.image_sizes:
+                out.append(f"*[{LOST_IMAGE_NOTE}]*\n\n")
+            elif isinstance(block, ImageContent):
+                size = len(block.data) * 3 // 4 if block.data else self.stored.image_sizes[block.id or ""]
+                out.append(f"*[Image: {image_label(block.mime_type, size)}, not included in Markdown]*\n\n")
             elif isinstance(block, FileContent):
                 out.append(f"*[File: {file_label(block)}, shown to the user, not included in Markdown]*\n\n")
             elif isinstance(block, MentionContent):
@@ -374,12 +483,12 @@ class HtmlWriter:
 
     media_type = "text/html; charset=utf-8"
 
-    def __init__(self, image_budget: int, outputs: Mapping[str, bytes]) -> None:
-        """`outputs`: the saved bytes of shown images, by output id; a shown file missing from it is a note."""
+    def __init__(self, image_budget: int) -> None:
+        """`image_budget`: how much base64 the page embeds in all; later images are a note."""
         self.image_budget = image_budget
-        self.outputs = outputs
+        self.stored = Stored()
 
-    def header(self, session: SessionRow, messages: list[AgentMessage], *, running: bool, now: datetime) -> str:
+    def header(self, session: SessionRow, cost: str | None, *, running: bool, now: datetime) -> str:
         """The page's head, then title, model, times, cost and system prompt."""
         title = esc(session.title or "Untitled session")
         out = [
@@ -392,7 +501,7 @@ class HtmlWriter:
             f"<dt>Created</dt><dd>{when(int(session.created_at.timestamp() * 1000))}</dd>",
             f"<dt>Exported</dt><dd>{now:%Y-%m-%d %H:%M} UTC</dd>",
         ]
-        if cost := total_cost(messages):
+        if cost:
             out.append(f"<dt>Cost</dt><dd>{esc(cost)}</dd>")
         out.append("</dl>")
         if running:
@@ -455,23 +564,60 @@ class HtmlWriter:
                 out.append(f'<p class="text">{esc(block.text)}</p>')
         return "".join(out)
 
+    def wanted(self, messages: list[AgentMessage], image_sizes: Mapping[str, int]) -> Wanted:
+        """The stored pictures and shown images among `messages` the page embeds within the budget left, by the same
+        rule and in the same order as writing them does, so only those bytes are read."""
+        budget = self.image_budget
+        wanted = Wanted()
+        for block in media_blocks(messages):
+            if isinstance(block, FileContent):
+                length = base64_length(block.size)
+                if block.preview == "image" and block.mime_type in EMBEDDABLE_TYPES and length <= budget:
+                    wanted.outputs.append(block.id)
+                    budget -= length
+            elif block.data:
+                # Inline (saved before pictures were stored apart): already here, but it spends the budget too.
+                if block.mime_type in EMBEDDABLE_TYPES and BASE64.fullmatch(block.data) and len(block.data) <= budget:
+                    budget -= len(block.data)
+            elif (size := image_sizes.get(block.id or "")) is not None and block.mime_type in EMBEDDABLE_TYPES:
+                if base64_length(size) <= budget:
+                    wanted.images.append(block.id or "")
+                    budget -= base64_length(size)
+        return wanted
+
     def file(self, block: FileContent) -> str:
         """A shown image embedded like any image (the type was sniffed when saved); any other file as a note."""
-        data = self.outputs.get(block.id)
+        data = self.stored.outputs.get(block.id)
         if block.preview == "image" and data is not None:
             return self.image(ImageContent(data=base64.b64encode(data).decode("ascii"), mime_type=block.mime_type))
+        if block.preview == "image" and base64_length(block.size) > self.image_budget:
+            label = image_label(block.mime_type, block.size)
+            return f'<p class="note">Image not embedded ({esc(label)}): over the export\'s image limit.</p>'
         return f'<p class="note">File shown to the user: {esc(file_label(block))}, not included in the export.</p>'
 
     def image(self, image: ImageContent) -> str:
-        """The image as a `data:` URL, or a note when its type or data is unsafe or the budget is spent."""
+        """The image as a `data:` URL, or a note when its type or data is unsafe, its copy is gone or the budget is
+        spent. A stored picture is embedded from the batch's `stored` bytes."""
+        if not image.data and image.id is not None:
+            return self.stored_image(image)
         if image.mime_type not in EMBEDDABLE_TYPES or not BASE64.fullmatch(image.data):
             return '<p class="note">Image not embedded: not a supported image.</p>'
         if len(image.data) > self.image_budget:
-            return (
-                f'<p class="note">Image not embedded ({esc(image_label(image))}): over the export\'s image limit.</p>'
-            )
+            label = image_label(image.mime_type, len(image.data) * 3 // 4)
+            return f'<p class="note">Image not embedded ({esc(label)}): over the export\'s image limit.</p>'
         self.image_budget -= len(image.data)
         return f'<img alt="Image" src="data:{image.mime_type};base64,{image.data}">'
+
+    def stored_image(self, image: ImageContent) -> str:
+        """A stored picture (ADR-077): embedded from the bytes read for it, else a note saying why not."""
+        size = self.stored.image_sizes.get(image.id or "")
+        data = self.stored.images.get(image.id or "")
+        if size is None or (data is None and base64_length(size) <= self.image_budget):
+            return f'<p class="note">{LOST_IMAGE_NOTE}</p>'
+        if data is None:
+            label = image_label(image.mime_type, size)
+            return f'<p class="note">Image not embedded ({esc(label)}): over the export\'s image limit.</p>'
+        return self.image(ImageContent(data=base64.b64encode(data).decode("ascii"), mime_type=image.mime_type))
 
     def reply(self, reply: AssistantMessage) -> str:
         """An assistant reply: folded thinking and tool calls, text, how it ended, and its cost."""

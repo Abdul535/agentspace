@@ -4,6 +4,7 @@ import { authHeaders, onSessionEnded } from "@/lib/auth/browser";
 
 import { noteRateLimit, rateLimitOf } from "./rate-limit";
 import type { components, paths } from "./schema";
+import { busyOf } from "./transfers";
 
 /** Typed client for the FastAPI backend, reached through the `/api` rewrite in next.config.ts. */
 export const api = createClient<paths>({ baseUrl: "/api" });
@@ -23,6 +24,9 @@ api.use({
       noteRateLimit(refusal);
       throw refusal;
     }
+    // A big transfer the server had no room for (ADR-086): thrown so the request waits and asks again on its own.
+    const busy = await busyOf(response);
+    if (busy) throw busy;
     // An error without our JSON `detail` (a proxy's 502, a crash's plain-text 500) gets words a person can act on.
     if (!response.ok && !response.headers.get("content-type")?.includes("json")) {
       return new Response(JSON.stringify({ detail: statusMessage(response.status) }), {

@@ -13,12 +13,15 @@
   (scheduled runs filling every worker slot ahead of people's prompts).
 - `flood`: people using the app while one more user's script asks for a chat hundreds of times a second, the problem
   of item #11 (no request rate limit, so one client's flood is everyone's slowdown).
+- `big_downloads`: a hundred downloads at once of one big workspace file, the cliff of item #12 (every download held
+  whole in the API's memory while it was sent).
 """
 
 import asyncio
 import contextlib
 import itertools
 import json
+import os
 import random
 import re
 import uuid
@@ -26,6 +29,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 
 import httpx
 from websockets.asyncio.client import connect
@@ -35,7 +39,7 @@ from websockets.typing import Subprotocol
 from agentspace.evals.signin import SignIn
 from loadtest.client import FLOODED_SESSION, SEND, Api
 from loadtest.fake_model import MODEL, ReplyShape, prompt
-from loadtest.report import Call, Recorder, error_summary
+from loadtest.report import Call, Recorder, error_summary, gauge
 from loadtest.sampler import Sampler
 from loadtest.seed import fire_counts, seed_due_schedules, seed_transcript
 
@@ -70,6 +74,9 @@ PERSON_WAIT_SECONDS = 30.0
 FLOOD_IN_FLIGHT = 64
 """The most requests `flood`'s script has in flight at once, like a client's connection pool: with that many waiting it
 waits too, so an API that slows down slows it down instead of piling up sockets on both sides."""
+BIG_FILE = "big-download.bin"
+"""The workspace file `big_downloads` downloads."""
+MIB = 1024 * 1024
 
 
 class ScenarioError(Exception):
@@ -95,6 +102,9 @@ class Bench:
     """A client per API server, in the order of `apis`; empty for `http` alone."""
     users_made: Iterator[int] = field(default_factory=itertools.count)
     """Counts the users made, so each new one calls the next API server in turn."""
+    data_dir: Path | None = None
+    """The API's data folder (`AGENTSPACE_DATA_DIR`), for a scenario that writes a chat's workspace files; None with
+    `--api-url`."""
 
     def user(self) -> Api:
         """A new simulated user: a fresh user id with its own token, or the local user on a no-login API.
@@ -518,6 +528,54 @@ async def long_chat(bench: Bench, *, messages: int, images: int, opens: int) -> 
     if before is not None and after is not None:
         notes.append(f"The API used {(after - before) / opens * 1000:.0f} ms of CPU per open (loading and following).")
     return Outcome(title, notes, sampler, runs=None)
+
+
+async def big_downloads(bench: Bench, *, downloads: int, size_mb: int) -> Outcome:
+    """`downloads` downloads at the same moment of one `size_mb` MB file in a chat's workspace, each read to its end.
+
+    The file is written straight into the chat's workspace folder (the local workspace backend), as the agent's tools
+    would; the downloads are the files panel's Download button, all one user's.
+    """
+    if bench.data_dir is None:
+        raise ScenarioError("big-downloads writes its file into the API's data folder, so it needs an API it starts")
+    user = bench.user()
+    chat = await user.create_chat(MODEL)
+    if chat is None:
+        raise ScenarioError(f"couldn't make the chat: {error_summary(bench.recorder.calls)}")
+    # Random bytes, so nothing on the way can shrink them.
+    await asyncio.to_thread(write_random_file, bench.data_dir / "workspaces" / chat / BIG_FILE, size_mb * MIB)
+    go = asyncio.Event()
+
+    async def download() -> Call:
+        """Wait at the line, then download the file."""
+        await go.wait()
+        return await user.download(chat, BIG_FILE)
+
+    bench.recorder.phase = "load"
+    async with bench.measure() as sampler:
+        # TS: like Promise.all over the tasks it starts, but it also cancels the others if one throws.
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(download()) for _ in range(downloads)]
+            go.set()
+    calls = [task.result() for task in tasks]
+    whole = sum(1 for call in calls if call.ok and call.size == size_mb * MIB)
+    # TS: Counter counts each value, like a reduce into { [status]: count }.
+    statuses = Counter(call.status for call in calls if call.status is not None)
+    title = f"big-downloads: {downloads} downloads at once of a {size_mb} MB workspace file"
+    answers = ", ".join(f"{count} × {status}" for status, count in sorted(statuses.items()))
+    notes = [f"{whole} of {downloads} got the whole file; answers by status: {answers or 'none'}."]
+    memory = gauge(sampler.samples, "api.mem_mb")
+    if memory.peak is not None and memory.baseline is not None:
+        notes.append(f"The API's memory peaked at {memory.peak:,.0f} MB, from {memory.baseline:,.0f} MB before.")
+    return Outcome(title, notes, sampler, runs=None)
+
+
+def write_random_file(path: Path, size: int) -> None:
+    """Write `size` random bytes to `path`, a MiB at a time, making its folder."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as file:  # TS: `with` closes the file when the block ends, like `using`
+        for start in range(0, size, MIB):
+            file.write(os.urandom(min(MIB, size - start)))
 
 
 async def terminal_reload(bench: Bench, *, reloads: int) -> Outcome:

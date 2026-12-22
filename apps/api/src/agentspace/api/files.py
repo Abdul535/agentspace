@@ -7,13 +7,14 @@ Every route gives its DB connection back before it calls the vendor (ADR-074).
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.api.deps import DBDep, SandboxesDep, SessionRowDep, SettingsDep, StoreDep, refusal, spends
 from agentspace.api.outputs import SANDBOX_CSP, disposition
+from agentspace.api.transfers import BUSY_RESPONSE, ClosingStreamingResponse, transfer_slot
 from agentspace.config import Settings
 from agentspace.session.db import release
 from agentspace.session.models import SessionRow
@@ -180,10 +181,17 @@ FILE_RESPONSES: dict[int | str, dict] = {
     409: {"description": "The sandbox is asleep (`code: asleep`) or there is no workspace (`code: empty`)."},
     413: {"description": "Over the preview or download cap; the body has the file's `size`."},
     **ERRORS,
+    **BUSY_RESPONSE,
 }
 
 
-@router.get("/{session_id}/files/content", response_class=Response, responses=FILE_RESPONSES)
+# A counted transfer (ADR-086): the slot is held until the last piece is sent.
+@router.get(
+    "/{session_id}/files/content",
+    response_class=Response,
+    responses=FILE_RESPONSES,
+    dependencies=[Depends(transfer_slot)],
+)
 @spends("sandbox")
 async def read_file(
     session: SessionRowDep,
@@ -193,25 +201,31 @@ async def read_file(
     path: Annotated[str, Query(min_length=1, max_length=4096)],
     download: bool = False,
 ) -> Response:
-    """A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered."""
+    """A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.
+
+    Sent a piece at a time as the workspace reads it, so a big file never sits whole in this server's memory; typed
+    from its first bytes.
+    """
     files = await opened(session, settings, sandboxes, db)
     if isinstance(files, Away):
         raise HTTPException(status.HTTP_409_CONFLICT, refusal(files.status, files.message))
     try:
-        file = await files.read(path, max_bytes=MAX_DOWNLOAD_BYTES if download else MAX_PREVIEW_BYTES)
+        file = await files.open(path, max_bytes=MAX_DOWNLOAD_BYTES if download else MAX_PREVIEW_BYTES)
     except FilesError as exc:
         raise http_error(exc) from exc
-    return Response(
-        content=file.data,
+    return ClosingStreamingResponse(
+        file.pieces,
         media_type=file.mime_type,
         headers={
+            # Known before the first byte, so the browser shows progress and a cut-off body reads as cut.
+            "Content-Length": str(file.size),
             "Content-Disposition": disposition(file.name),
             "Content-Security-Policy": SANDBOX_CSP,
             "X-Content-Type-Options": "nosniff",
             # The file changes under the same URL as the agent works, and the browser's cache isn't per user.
             "Cache-Control": "no-store",
             "X-File-Preview": file.preview,
-            "X-File-Size": str(len(file.data)),
+            "X-File-Size": str(file.size),
         },
     )
 

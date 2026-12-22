@@ -2,6 +2,7 @@ import { type QueryClient, useQuery } from "@tanstack/react-query";
 
 import { api, errorMessage, statusMessage } from "@/lib/api/client";
 import type { FileContent } from "@/lib/api/content";
+import { BUSY_RETRIES, ServerBusyError, transfer } from "@/lib/api/transfers";
 
 /** An output's bytes, plus an object URL typed for its preview; the URL is revoked when the cache drops it. */
 export type LoadedOutput = { blob: Blob; url: string; text: string | null };
@@ -23,10 +24,9 @@ function blobType(file: FileContent): string {
 export const outputKey = (id: string) => ["output", id] as const;
 
 async function loadOutput(file: FileContent): Promise<LoadedOutput> {
-  const { data, error, response } = await api.GET("/outputs/{output_id}", {
-    params: { path: { output_id: file.id } },
-    parseAs: "blob",
-  });
+  const { data, error, response } = await transfer(
+    api.GET("/outputs/{output_id}", { params: { path: { output_id: file.id } }, parseAs: "blob" }),
+  );
   if (response.status === 404) throw new OutputGoneError("This file no longer exists.");
   // A proxy or crash answers without our JSON `detail`; then the status code is all there is to say.
   const hasDetail = error !== null && typeof error === "object" && "detail" in error;
@@ -41,7 +41,9 @@ const options = (file: FileContent) => ({
   queryFn: () => loadOutput(file),
   // Immutable once saved (ADR-056): never refetch on focus or mount.
   staleTime: Infinity,
-  retry: (count: number, error: Error) => !(error instanceof OutputGoneError) && count < 2,
+  // A busy server is waited out a few times (ADR-086); other failures are tried twice more.
+  retry: (count: number, error: Error) =>
+    !(error instanceof OutputGoneError) && count < (error instanceof ServerBusyError ? BUSY_RETRIES : 2),
 });
 
 /** One output's bytes for its card; `enabled` false for a download-only file until it is asked for. */

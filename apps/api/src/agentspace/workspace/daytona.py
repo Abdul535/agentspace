@@ -24,6 +24,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
+import aiohttp
 from daytona import (
     AsyncDaytona,
     AsyncSandbox,
@@ -141,6 +142,28 @@ class DaytonaBox:
         async with _vendor_call("download", TRANSFER_TIMEOUT_SECONDS):
             data = await self._sandbox.fs.download_file(path)
         return data or b""  # the SDK types an empty file's body as None
+
+    async def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """The file's bytes as the SDK streams them (64 KB reads), never all of it in memory; each wait for a piece
+        bounded by `CALL_TIMEOUT_SECONDS`, so a stalled sandbox fails instead of hanging the download."""
+        # The SDK's own timeout is per read, not for the whole download, which a slow browser may stretch to minutes.
+        stream = await self._sandbox.fs.download_file_stream(path, timeout=CALL_TIMEOUT_SECONDS)
+        try:
+            while True:
+                async with _vendor_call("download", CALL_TIMEOUT_SECONDS):
+                    try:
+                        piece = await anext(stream, None)
+                    # The SDK maps errors only for its whole-file calls: a stream's surface as aiohttp's own.
+                    except aiohttp.ClientError as exc:
+                        log.warning("Daytona download failed: %s", exc)
+                        raise ToolError(f"The sandbox failed (download): {type(exc).__name__}. Try again.") from exc
+                if piece is None:
+                    return
+                yield piece
+        finally:
+            # Ends the SDK's HTTP request at once when the browser stops reading.
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()
 
     async def size(self, path: str) -> int:
         """From the file's info."""

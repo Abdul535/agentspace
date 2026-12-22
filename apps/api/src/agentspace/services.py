@@ -17,6 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from agentspace.ai.catalog import OpenRouterCatalog
 from agentspace.ai.provider import Provider
 from agentspace.ai.providers import get_provider
+from agentspace.blobs import Bucket
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.composio import Composio
@@ -158,7 +159,9 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
         # heartbeat below keep `database_url`.
         transaction_pooler_port=settings.database_transaction_pooler_port,
     )
-    db_factory = session_factory(engine)
+    # Where shown files and stored pictures keep their bytes (ADR-086): every DB session carries it. None keeps them in
+    # their rows, as locally.
+    db_factory = session_factory(engine, bucket=Bucket.from_settings(settings))
     # One more connection, for heartbeats alone: a slow database that fills the pool above can't make this
     # process's runs look dead to the others (ADR-079). A process that drives none only sweeps other servers' runs,
     # which can wait for the pool: its share of the session pooler, where connections are scarcest, stays free.

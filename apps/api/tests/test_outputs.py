@@ -26,7 +26,7 @@ from agentspace.ai.providers.openai_compat import to_wire_messages
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.outputs.store import OutputLimitError, OutputStore, owned_output
+from agentspace.outputs.store import OutputLimitError, OutputStore, owned_bytes
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.models import SessionRow
 from agentspace.tools.show_file import ShowFileParams, ShowFileTool
@@ -297,8 +297,8 @@ async def test_a_sleeping_sandbox_is_woken_to_read_the_file_and_never_to_serve_i
     # Serving reads the copy: the sandbox can sleep (or be gone) and the file still downloads.
     vendor.running["n"] = False
     async with db_factory() as db:
-        row = await owned_output(db, "local", block.id)
-    assert row is not None and row.data == png()
+        saved = await owned_bytes(db, "local", [block.id])
+    assert saved == {block.id: png()}
     assert vendor.starts == 1
 
 

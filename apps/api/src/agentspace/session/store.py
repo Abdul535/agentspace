@@ -20,6 +20,7 @@ from agentspace.agent.tool_search import TOOL_SEARCH
 from agentspace.agents.models import AgentRow
 from agentspace.ai.messages import AssistantMessage, ThinkingLevel, UserMessage
 from agentspace.ai.provider import prepare_transcript
+from agentspace.blobs import forget_chat
 from agentspace.session.images import save_images
 from agentspace.session.models import ACTIVE_STATUSES, MessageRow, RunRow, SessionRow, utcnow
 from agentspace.tools.todo import TodoTool
@@ -137,6 +138,31 @@ class Usage:
     cache_saved: float
     inherited: int
     """Replies copied into a branch, paid for in the chat it came from (ADR-054); not in the sums above."""
+
+
+@dataclass(frozen=True)
+class ReplyTotals:
+    """Every reply of a transcript's first messages, summed by the database: an export's header (ADR-043)."""
+
+    replies: int
+    total: float
+    """Dollars over every reply, tries that were tried again included; subagents' costs not."""
+    estimated: bool
+    """Some reply's cost is an estimate, not the provider's bill (ADR-019)."""
+
+
+# The sums of `session.export.total_cost`, done by the database over the transcript's first `through` messages, so an
+# export can write its header before it reads them. A figure a message lacks counts as its model's default.
+REPLY_TOTALS = text(
+    """
+    SELECT
+      count(*) AS replies,
+      coalesce(sum(coalesce((data #>> '{usage,cost,total}')::float, 0)), 0) AS total,
+      coalesce(bool_or(NOT coalesce((data #>> '{usage,cost,from_provider}')::boolean, false)), false) AS estimated
+    FROM messages
+    WHERE session_id = :session AND seq < :through AND role = 'assistant'
+    """
+)
 
 
 class BadCursorError(ValueError):
@@ -517,6 +543,12 @@ class SessionStore:
         result = await connection.execute(USAGE, {"session": session_id, "copied": copied, "through": through})
         return Usage(through=through, **result.one()._asdict())
 
+    async def reply_totals(self, session_id: str, *, through: int) -> ReplyTotals:
+        """How many replies the transcript's first `through` messages hold and what they cost, without reading them."""
+        connection = await self.db.connection()
+        result = await connection.execute(REPLY_TOTALS, {"session": session_id, "through": through})
+        return ReplyTotals(**result.one()._asdict())
+
     async def _context_start(self, session_id: str) -> int:
         """Where the model's context starts: the first message the latest summary keeps, or 0 with no summary."""
         kept_from = col(MessageRow.seq) - func.coalesce(cast(_field("kept"), Integer), 0)
@@ -606,7 +638,7 @@ class SessionStore:
                 .limit(1)
             )
         ).first()
-        save_images(self.db, user_id=session.user_id, session_id=session.id, message=message)
+        await save_images(self.db, user_id=session.user_id, session_id=session.id, message=message)
         row = MessageRow(
             session_id=session.id,
             parent_id=last[0] if last else None,  # TS: last ? last[0] : null
@@ -689,9 +721,12 @@ class SessionStore:
     async def delete(self, session_id: str) -> None:
         """Delete the session and its transcript; only for a branch whose making failed halfway (ADR-054).
 
-        By id: a refused queueing rolled this store's transaction back, which leaves its loaded rows unreadable.
+        By id: a refused queueing rolled this store's transaction back, which leaves its loaded rows unreadable. Its
+        rows' bytes in the file store go after the commit (ADR-086); a branch's copied messages share the source's
+        pictures, which stay in the source's folder.
         """
         await self.db.exec(
             delete(SessionRow).where(col(SessionRow.id) == session_id, col(SessionRow.user_id) == self.user_id)
         )
         await self.db.commit()
+        await forget_chat(self.db, self.user_id, session_id)

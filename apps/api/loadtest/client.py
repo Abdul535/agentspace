@@ -26,6 +26,7 @@ SEND = "POST /sessions/{id}/messages"
 WATCH = "GET /sessions/{id}/events"
 ABORT = "POST /sessions/{id}/abort"
 TERMINAL_TICKET = "POST /sessions/{id}/terminal"
+DOWNLOAD = "GET /sessions/{id}/files/content (download)"
 
 LIST_PAGE_SIZE = 50
 """Chats in a page of the sidebar's list: `CHAT_PAGE_SIZE` in `apps/web/src/lib/api/queries.ts`. Keep in step."""
@@ -141,6 +142,33 @@ class Api:
         call = self.recorder.begin(TERMINAL_TICKET)
         answer = await self._json(call, "POST", f"/sessions/{session_id}/terminal", body)
         return answer if isinstance(answer, dict) else None
+
+    async def download(self, session_id: str, path: str) -> Call:
+        """Download a workspace file as the files panel's Download button does, reading its body to the end.
+
+        `call.size` is the bytes received; a body cut short fails the call as `stream cut`.
+        """
+        call = self.recorder.begin(DOWNLOAD)
+        query = {"path": path, "download": "true"}
+        try:
+            async with asyncio.timeout(RUN_SECONDS):
+                url = f"/sessions/{session_id}/files/content"
+                async with self.http.stream("GET", url, params=query, headers=self.headers) as response:
+                    call.mark("response")
+                    call.status = response.status_code
+                    if response.is_error:
+                        call.fail(f"http {response.status_code}", (await response.aread()).decode(errors="replace"))
+                        return call
+                    call.size = 0
+                    # Counted and dropped as they come, so the load tester never holds a whole file either.
+                    async for chunk in response.aiter_raw():
+                        call.size += len(chunk)
+        except httpx.HTTPError as exc:
+            cut = "response" in call.marks and not isinstance(exc, httpx.TimeoutException)
+            call.fail("stream cut" if cut else type(exc).__name__, str(exc) or repr(exc))
+        except TimeoutError:
+            call.fail("timeout", f"not downloaded within {RUN_SECONDS:.0f} s")
+        return call
 
     async def stop(self, session_id: str) -> Call:
         """Press Stop on the chat's run; a 409 (nothing running: it had ended) is no failure."""

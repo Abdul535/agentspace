@@ -82,6 +82,21 @@ def too_big(shown_path: str, size: int, max_bytes: int) -> FileTooBigError:
     return FileTooBigError(shown_path, size, max_bytes)
 
 
+PIECE_BYTES = 256 * 1024
+"""A piece of a file read a piece at a time (`Workspace.open_read`)."""
+
+
+@dataclass(frozen=True)
+class FileStream:
+    """A file being read a piece at a time (ADR-086): its size when it was opened, and its bytes, at most that many.
+
+    Close `pieces` (`await stream.pieces.aclose()`) when stopping early, to free the file or the sandbox's stream.
+    """
+
+    size: int
+    pieces: AsyncGenerator[bytes]
+
+
 # TS: like an interface — any class with these methods fits, no "implements" needed.
 class Workspace(Protocol):
     """A session's files and commands, wherever they live.
@@ -101,6 +116,14 @@ class Workspace(Protocol):
         """The whole file. Raises `ToolError` "File not found: …" or "… is a directory, not a file.".
 
         With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read.
+        """
+        ...
+
+    async def open_read(self, path: str, *, max_bytes: int) -> FileStream:
+        """The file to read a piece at a time, so a big one is never held whole in memory (ADR-086).
+
+        Checked like `read_bytes` before any of it is read: the same `ToolError`s, and `too_big(...)` over `max_bytes`.
+        A failure while reading the pieces raises `ToolError`.
         """
         ...
 

@@ -955,7 +955,7 @@
           "sessions"
         ],
         "summary": "Export Session File",
-        "description": "The session's saved transcript as a file; mid-run it says so and leaves out the reply in progress.",
+        "description": "The session's saved transcript as a file, sent as it is written; mid-run it says so and leaves out the reply in\nprogress.",
         "operationId": "export_session_file_sessions__session_id__export_get",
         "security": [
           {
@@ -984,7 +984,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The session as a file, sent as an attachment.",
+            "description": "The session as a file, sent as an attachment while it is written.",
             "content": {
               "text/markdown": {
                 "schema": {
@@ -997,6 +997,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
           },
           "422": {
             "description": "Validation Error",
@@ -1017,7 +1020,7 @@
           "outputs"
         ],
         "summary": "Download Output",
-        "description": "The output's bytes with its sniffed type, sandboxed and sent as a download; 404 unless it's the caller's.",
+        "description": "The output's bytes with its sniffed type, sandboxed and sent as a download a piece at a time, from the file\nstore or its row; 404 unless it's the caller's.",
         "operationId": "download_output_outputs__output_id__get",
         "security": [
           {
@@ -1050,6 +1053,12 @@
           "404": {
             "description": "No such output, or it is someone else's."
           },
+          "502": {
+            "description": "The file store failed; try again."
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -1069,7 +1078,7 @@
           "images"
         ],
         "summary": "Get Image",
-        "description": "The stored image's bytes; 404 unless it's the caller's.\n\nA stored image never changes, so the browser may keep it for a year without asking again. `private` keeps shared\ncaches out, and `Vary: Authorization` keeps one signed-in user's copy from being served to another.",
+        "description": "The stored image's bytes; 404 unless it's the caller's.\n\nA stored image never changes, so the browser may keep it for a year without asking again. `private` keeps shared\ncaches out, and `Vary: Authorization` keeps one signed-in user's copy from being served to another.\n\nSent a piece at a time, from the file store or its row (ADR-086). Not a counted transfer: a chat page asks for\neach of its pictures, which are shrunk when saved (ADR-015), and they must show while big downloads wait.",
         "operationId": "get_image_images__image_id__get",
         "security": [
           {
@@ -1119,6 +1128,9 @@
           },
           "404": {
             "description": "No such image, or it is someone else's."
+          },
+          "502": {
+            "description": "The file store failed; try again."
           },
           "422": {
             "description": "Validation Error",
@@ -1407,7 +1419,7 @@
           "files"
         ],
         "summary": "Read File",
-        "description": "A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.",
+        "description": "A workspace file's bytes, capped at 5 MB for a preview and 25 MB for a download; never rendered.\n\nSent a piece at a time as the workspace reads it, so a big file never sits whole in this server's memory; typed\nfrom its first bytes.",
         "operationId": "read_file_sessions__session_id__files_content_get",
         "security": [
           {
@@ -1475,6 +1487,9 @@
           },
           "502": {
             "description": "The workspace couldn't be read (the sandbox failed, or git did)."
+          },
+          "503": {
+            "description": "The server is sending as many files as it can (`code: busy`); try again after `Retry-After`."
           }
         }
       }
