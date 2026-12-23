@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from agentspace.agent.tool import Tool, ToolContext, ToolError, ToolResult
 from agentspace.ai.images import ImageError, process_image, sniff_image
 from agentspace.ai.messages import TextContent
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES, FileTooBigError
 
 # Output caps per call, so one read can't flood the model's context; whichever is hit first wins.
 MAX_LINES = 2000
@@ -42,7 +43,11 @@ class ReadTool(Tool[ReadParams]):
 
     async def execute(self, args: ReadParams, ctx: ToolContext) -> ToolResult:
         """Fetch the file from the workspace, then shape it off the event loop."""
-        data = await ctx.workspace.read_bytes(args.path)  # TS: a Buffer; .decode() later is buffer.toString("utf8")
+        try:
+            # TS: a Buffer; .decode() later is buffer.toString("utf8")
+            data = await ctx.workspace.read_bytes(args.path, max_bytes=MAX_WHOLE_FILE_BYTES)
+        except FileTooBigError as exc:
+            raise ToolError(f"{exc} Search it with grep, or show part of it with head, tail or sed in bash.") from exc
         # TS: decoding and resizing images is CPU work; asyncify runs it on a worker thread and awaits it.
         return await asyncify(render_file)(data, args.path, args.offset, args.limit)
 

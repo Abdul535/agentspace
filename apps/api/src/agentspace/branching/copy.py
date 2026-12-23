@@ -49,7 +49,7 @@ def file_count(archive: bytes) -> int:
 async def unpack(workspace: Workspace, archive: bytes) -> None:
     """Write `archive` into the workspace root and unpack it there; the tar itself never stays behind."""
     name = f".agentspace-branch-{uuid.uuid4().hex}.tar"
-    await workspace.update_file(name, lambda _: (archive, None))
+    await workspace.write_file(name, archive)
     quoted = shlex.quote(name)
     # The tar goes whatever happens, so a failed unpack doesn't leave it among the user's files.
     script = f'tar -xf {quoted}; status=$?; rm -f {quoted}; [ "$status" -eq 0 ] || echo "unpack failed: $status"'

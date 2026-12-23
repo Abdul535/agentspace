@@ -277,19 +277,35 @@ class SandboxWorkspace:
             case "dir":
                 return await box.entries(target)
 
-    async def update_file[T](self, path: str, change: Callable[[bytes | None], tuple[bytes, T]]) -> T:
-        """Download, change and upload under the file's lock (in-process: one server owns a run, ADR-029)."""
+    async def update_file[T](
+        self, path: str, change: Callable[[bytes | None], tuple[bytes, T]], *, max_bytes: int | None = None
+    ) -> T:
+        """Download, change and upload under the file's lock (in-process: one server owns a run, ADR-029).
+
+        Over `max_bytes` the file is refused from its size, never downloaded.
+        """
         target = self._inside(path)
         box = await self._get_box()
         async with key_lock(f"sandbox:{box.id}:{target}"):
             kind = await box.kind(target)
             if kind == "dir":
                 raise ToolError(f"{path} is a directory, not a file.")
+            if kind == "file" and max_bytes is not None and (size := await box.size(target)) > max_bytes:
+                raise too_big(path, size, max_bytes)
             current = await box.download(target) if kind == "file" else None
             # TS: asyncify runs `change` (an edit's diff on a big file, say) on a worker thread.
             data, result = await asyncify(change)(current)
             await box.upload(target, data)
             return result
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        """Upload under the same lock as `update_file`; what was there is never downloaded."""
+        target = self._inside(path)
+        box = await self._get_box()
+        async with key_lock(f"sandbox:{box.id}:{target}"):
+            if await box.kind(target) == "dir":
+                raise ToolError(f"{path} is a directory, not a file.")
+            await box.upload(target, data)
 
     async def ripgrep(self, args: Sequence[str], *, cwd: str) -> AsyncGenerator[str]:
         """Run the sandbox's `rg` in `cwd` and yield its lines as they arrive; stopping early kills it."""

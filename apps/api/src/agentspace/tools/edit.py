@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from agentspace.agent.tool import Tool, ToolContext, ToolError, ToolResult
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES, FileTooBigError
 
 BOM = "﻿"
 
@@ -95,7 +96,12 @@ class EditTool(Tool[EditParams]):
         """Apply the edits off the event loop; `details` carries a unified diff of the change."""
         # The workspace holds the file's lock for the whole read-modify-write, so a parallel edit can't
         # overwrite it in between.
-        return await ctx.workspace.update_file(args.path, lambda raw: edit_bytes(raw, args.path, args.edits))
+        try:
+            return await ctx.workspace.update_file(
+                args.path, lambda raw: edit_bytes(raw, args.path, args.edits), max_bytes=MAX_WHOLE_FILE_BYTES
+            )
+        except FileTooBigError as exc:
+            raise ToolError(f"{exc} Change it with a command in bash instead, such as sed -i.") from exc
 
 
 def snake_case_edit(edit: dict[str, Any]) -> dict[str, Any]:

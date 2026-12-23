@@ -21,7 +21,7 @@ from agentspace.agent.tool import OnUpdate, Tool, ToolContext, ToolError, ToolRe
 from agentspace.ai.messages import TextContent
 from agentspace.tasks.port import Background, TaskHandle, TaskLimitError
 from agentspace.tools.read import MAX_BYTES, MAX_LINES
-from agentspace.workspace import Workspace
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES, Workspace
 
 BASH = "bash"
 """The tool's name."""
@@ -34,17 +34,23 @@ UPDATE_INTERVAL_SECONDS = 0.1
 UPDATE_TAIL_BYTES = 8 * 1024
 # Where a cut-off command's full output is saved, in the workspace, so the model can `read` it (ADR-035).
 FULL_OUTPUT_DIR = ".agentspace/bash"
-# The most of one command's output kept there: its end, like the shown text.
-MAX_SAVED_BYTES = 10 * 1024 * 1024
+# The most of one command's output kept there: its end, like the shown text; small enough for `read` to open.
+MAX_SAVED_BYTES = MAX_WHOLE_FILE_BYTES
+# A command's output is copied to this server's disk as it arrives: past this a foreground command is stopped, so
+# one command can't fill the disk other runs share. Background commands use `task_output_max_bytes` (ADR-055).
+MAX_OUTPUT_BYTES = 50 * 1024 * 1024
+# The longest `timeout` a call may ask for, as long as a background command may run by default (ADR-055).
+MAX_TIMEOUT_SECONDS = 1800
 
 
 class BashParams(BaseModel):
     """Arguments of the `bash` tool."""
 
     command: Annotated[str, Field(description="Shell command to execute")]
-    timeout: Annotated[float | None, Field(gt=0, description="Timeout in seconds (optional, no default timeout)")] = (
-        None
-    )
+    timeout: Annotated[
+        float | None,
+        Field(gt=0, le=MAX_TIMEOUT_SECONDS, description="Timeout in seconds (optional, no default timeout)"),
+    ] = None
     # The last sentence is how the model learns about live previews (ADR-061): static, so the prompt cache holds.
     background: Annotated[
         bool,
@@ -86,15 +92,23 @@ class BashTool(Tool[BashParams]):
     params = BashParams
     snippet = "Execute bash commands (ls, grep, find, etc.)"
 
-    def __init__(self, background: Background | None = None) -> None:
+    def __init__(self, background: Background | None = None, *, max_output_bytes: int = MAX_OUTPUT_BYTES) -> None:
         self.background = background
         """Where background commands start; None in a subagent's run, which can't have them (ADR-055)."""
+        self.max_output_bytes = max_output_bytes
+        """A foreground command whose output passes this is stopped."""
 
     async def execute(self, args: BashParams, ctx: ToolContext) -> ToolResult:
         """Run the command; a non-zero exit or a timeout becomes an error result that still carries the output."""
         if args.background:
             return await self.start_background(args, ctx)
-        return await run_command(ctx.workspace, args.command, timeout=args.timeout, on_update=ctx.on_update)
+        return await run_command(
+            ctx.workspace,
+            args.command,
+            timeout=args.timeout,
+            on_update=ctx.on_update,
+            max_output_bytes=self.max_output_bytes,
+        )
 
     async def start_background(self, args: BashParams, ctx: ToolContext) -> ToolResult:
         """Start the command as a background task and say so; an error result if it can't start."""
@@ -262,7 +276,7 @@ async def save_full_output(workspace: Workspace, log: Path, saved_as: str, text:
     """Copy the local log into the workspace at `saved_as` and delete it; `text` gets a note if that failed."""
     try:
         data = await asyncify(read_end)(log, MAX_SAVED_BYTES)
-        await workspace.update_file(saved_as, lambda _old: (data, None))
+        await workspace.write_file(saved_as, data)
     except ToolError as exc:
         return f"{text}\n[The full output could not be saved: {exc}]"
     finally:

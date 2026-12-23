@@ -17,6 +17,9 @@ from agentspace.agent.tool import ToolError
 
 # One stdout line of a spawned program may hold a large tool result or an image (asyncio's default limit is 64 KB).
 MAX_LINE_BYTES = 32 * 1024 * 1024
+# The biggest file a tool loads whole into this server's memory (`read`, `edit`, context files). A worker runs many
+# users' runs in 1 GB, and a file costs a few times its size once decoded and split, so a huge one would crash it.
+MAX_WHOLE_FILE_BYTES = 10 * 1024 * 1024
 # A spawned program's `name`: it names its stderr log file in a sandbox, so nothing that could leave the folder.
 SPAWN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -104,7 +107,7 @@ class Workspace(Protocol):
     Every `path` is the string the model sent: relative to the workspace root, or absolute.
     A path outside the workspace raises `ToolError("Path '<path>' is outside the workspace.")`.
     The read methods (`stat`, `read_bytes`, `list_dir`, `ripgrep`) may also reach the read-only
-    roots (loaded skills' folders, ADR-016); `update_file` and `exec` never can.
+    roots (loaded skills' folders, ADR-016); `update_file`, `write_file` and `exec` never can.
     Every error a tool should show the model is a `ToolError` naming the path as given.
     """
 
@@ -131,12 +134,23 @@ class Workspace(Protocol):
         """The folder's entries, unsorted. Raises `ToolError` "Path not found: …" or "Not a directory: …"."""
         ...
 
-    async def update_file[T](self, path: str, change: Callable[[bytes | None], tuple[bytes, T]]) -> T:
+    async def update_file[T](
+        self, path: str, change: Callable[[bytes | None], tuple[bytes, T]], *, max_bytes: int | None = None
+    ) -> T:
         """Read the file, write what `change` returns, and hand back its second value; creates parent folders.
 
         `change` gets the current bytes, or None when the file doesn't exist; it may raise `ToolError`
         to leave the file untouched. Calls on the same file run one at a time, so parallel `write` and
         `edit` calls never lose each other's changes. Raises `ToolError` "… is a directory, not a file.".
+        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read.
+        """
+        ...
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        """Replace the file with `data` without reading what was there; creates parent folders.
+
+        Waits for an `update_file` of the same file, as those calls wait for each other.
+        Raises `ToolError` "… is a directory, not a file.".
         """
         ...
 

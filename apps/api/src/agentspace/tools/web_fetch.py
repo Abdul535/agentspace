@@ -266,7 +266,7 @@ class WebFetchTool(Tool[WebFetchParams]):
         data = text.encode()
         if len(data) > MAX_SHOWN_BYTES:
             saved_as = f"{SAVED_PAGES_DIR}/{final.host}-{uuid.uuid4().hex[:8]}.md"
-            await ctx.workspace.update_file(saved_as, lambda _old: (data, None))
+            await ctx.workspace.write_file(saved_as, data)
             shown = cut_utf8(text, MAX_SHOWN_BYTES)
             parts[-1] = shown
             parts.append(
