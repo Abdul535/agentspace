@@ -118,7 +118,8 @@ class Workspace(Protocol):
     async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
         """The whole file. Raises `ToolError` "File not found: …" or "… is a directory, not a file.".
 
-        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read.
+        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read, and one that
+        grows past it while being read raises it too: never more than the cap is held.
         """
         ...
 
@@ -142,7 +143,8 @@ class Workspace(Protocol):
         `change` gets the current bytes, or None when the file doesn't exist; it may raise `ToolError`
         to leave the file untouched. Calls on the same file run one at a time, so parallel `write` and
         `edit` calls never lose each other's changes. Raises `ToolError` "… is a directory, not a file.".
-        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read.
+        With `max_bytes`, a bigger file raises `too_big(...)` from its size, before any of it is read, and one that
+        grows past it while being read raises it too: never more than the cap is held.
         """
         ...
 

@@ -237,7 +237,7 @@ class SandboxWorkspace:
         return await (await self._get_box()).kind(target)
 
     async def read_bytes(self, path: str, *, max_bytes: int | None = None) -> bytes:
-        """The whole file, or the same `ToolError`s as `LocalWorkspace`; over `max_bytes` it is never downloaded."""
+        """The whole file, or the same `ToolError`s as `LocalWorkspace`; never more than `max_bytes` of it held."""
         target = self._readable(path)
         box = await self._get_box()
         match await box.kind(target):  # TS: `match` is a switch that compares values (and shapes)
@@ -246,9 +246,7 @@ class SandboxWorkspace:
             case "dir":
                 raise ToolError(f"{path} is a directory, not a file.")
             case "file":
-                if max_bytes is not None and (size := await box.size(target)) > max_bytes:
-                    raise too_big(path, size, max_bytes)
-                return await box.download(target)
+                return await _download(box, target, path, max_bytes)
 
     async def open_read(self, path: str, *, max_bytes: int) -> FileStream:
         """Checked like `read_bytes`, then streamed from the sandbox; over `max_bytes` it is never downloaded."""
@@ -282,7 +280,7 @@ class SandboxWorkspace:
     ) -> T:
         """Download, change and upload under the file's lock (in-process: one server owns a run, ADR-029).
 
-        Over `max_bytes` the file is refused from its size, never downloaded.
+        Over `max_bytes` the file is refused from its size, and never more than that is held (`_download`).
         """
         target = self._inside(path)
         box = await self._get_box()
@@ -290,9 +288,7 @@ class SandboxWorkspace:
             kind = await box.kind(target)
             if kind == "dir":
                 raise ToolError(f"{path} is a directory, not a file.")
-            if kind == "file" and max_bytes is not None and (size := await box.size(target)) > max_bytes:
-                raise too_big(path, size, max_bytes)
-            current = await box.download(target) if kind == "file" else None
+            current = await _download(box, target, path, max_bytes) if kind == "file" else None
             # TS: asyncify runs `change` (an edit's diff on a big file, say) on a worker thread.
             data, result = await asyncify(change)(current)
             await box.upload(target, data)
@@ -566,6 +562,25 @@ def _normalize(root: str, path: str) -> str:
 def _within(path: str, folder: str) -> bool:
     """Whether `path` is `folder` or inside it (both normalized)."""
     return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+async def _download(box: Box, target: str, shown_path: str, max_bytes: int | None) -> bytes:
+    """The existing file's bytes. With `max_bytes`, refused from its size, then streamed and dropped once it passes the
+    cap, so one that grows after it was sized (a command still writing it) can't fill this server's memory."""
+    if max_bytes is None:
+        return await box.download(target)
+    if (size := await box.size(target)) > max_bytes:
+        raise too_big(shown_path, size, max_bytes)
+    data = bytearray()  # TS: a growable byte buffer; `+=` appends in place instead of copying
+    pieces = box.download_stream(target)
+    try:
+        async for piece in pieces:
+            data += piece
+            if len(data) > max_bytes:
+                raise too_big(shown_path, max(len(data), await box.size(target)), max_bytes)
+    finally:
+        await pieces.aclose()  # ends the vendor's download at once when the cap stops it
+    return bytes(data)
 
 
 async def _first_bytes(pieces: AsyncGenerator[bytes], size: int) -> AsyncGenerator[bytes]:

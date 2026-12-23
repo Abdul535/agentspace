@@ -252,9 +252,21 @@ def _read(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
         raise ToolError(f"File not found: {shown_path}")
     if target.is_dir():
         raise ToolError(f"{shown_path} is a directory, not a file.")
-    if max_bytes is not None and (size := target.stat().st_size) > max_bytes:
-        raise too_big(shown_path, size, max_bytes)
-    return target.read_bytes()
+    return _bytes_of(target, shown_path, max_bytes)
+
+
+def _bytes_of(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
+    """The existing file's bytes. With `max_bytes`, refused from its size, and read at most one byte past the cap, so
+    one that grows after it was sized (a command still writing it) can't fill memory either."""
+    if max_bytes is None:
+        return target.read_bytes()
+    with target.open("rb") as file:
+        if (size := os.fstat(file.fileno()).st_size) > max_bytes:
+            raise too_big(shown_path, size, max_bytes)
+        data = file.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise too_big(shown_path, max(len(data), os.fstat(file.fileno()).st_size), max_bytes)
+    return data
 
 
 def _open(target: Path, shown_path: str, max_bytes: int) -> tuple[BinaryIO, int]:
@@ -308,10 +320,7 @@ def _update[T](
     """One read-modify-write of `target`; nothing is written if `change` raises."""
     if target.is_dir():
         raise ToolError(f"{shown_path} is a directory, not a file.")
-    exists = target.exists()
-    if exists and max_bytes is not None and (size := target.stat().st_size) > max_bytes:
-        raise too_big(shown_path, size, max_bytes)
-    data, result = change(target.read_bytes() if exists else None)
+    data, result = change(_bytes_of(target, shown_path, max_bytes) if target.exists() else None)
     _write(target, shown_path, data)
     return result
 

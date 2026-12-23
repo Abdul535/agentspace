@@ -297,6 +297,65 @@ async def test_a_sandbox_never_downloads_a_file_it_replaces_or_refuses(tmp_path:
     assert await ws.read_bytes("big.bin") == b"new"
 
 
+class GrowingBox(CountingBox):
+    """A fake sandbox whose files were empty when sized: a command is still writing them."""
+
+    def __init__(self) -> None:
+        """No pieces sent yet."""
+        super().__init__()
+        self.pieces_sent = 0
+
+    async def size(self, path: str) -> int:
+        """The size before the file grew."""
+        return 0
+
+    async def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """Count each piece the workspace asks for."""
+        async for piece in super().download_stream(path):
+            self.pieces_sent += 1
+            yield piece
+
+
+async def test_a_sandbox_stops_downloading_a_file_that_grows_past_the_cap(tmp_path: Path) -> None:
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "grew.log").write_bytes(b"x" * (20 * 64 * 1024))  # 20 of the fake's pieces
+    box = GrowingBox()
+    ws = _sandbox_ws(box, str(tmp_path / "ws"), [])
+    with pytest.raises(FileTooBigError):
+        await ws.read_bytes("grew.log", max_bytes=100 * 1024)
+    with pytest.raises(FileTooBigError):
+        await ws.update_file("grew.log", lambda _old: (b"y", None), max_bytes=100 * 1024)
+    assert box.downloads == []
+    assert box.pieces_sent == 4  # two pieces each, then the stream was ended
+    assert (tmp_path / "ws" / "grew.log").stat().st_size == 20 * 64 * 1024  # the refused edit wrote nothing
+
+
+async def test_a_local_file_that_grows_past_the_cap_is_never_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "grew.log").write_bytes(b"x" * 4096)
+    grew = (tmp_path / "grew.log").stat().st_ino
+
+    def sized_before_it_grew(real: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        """`real` (`os.stat` or `os.fstat`), except that the growing file still looks empty."""
+
+        def stat(*args: object, **kwargs: object) -> os.stat_result:
+            """The real answer, with the growing file's size set to 0."""
+            st = real(*args, **kwargs)
+            return os.stat_result((*st[:6], 0, *st[7:10])) if st.st_ino == grew else st
+
+        return stat
+
+    monkeypatch.setattr(os, "stat", sized_before_it_grew(os.stat))
+    monkeypatch.setattr(os, "fstat", sized_before_it_grew(os.fstat))
+    ws = LocalWorkspace(tmp_path)
+    with pytest.raises(FileTooBigError):
+        await ws.read_bytes("grew.log", max_bytes=1024)
+    with pytest.raises(FileTooBigError):
+        await ws.update_file("grew.log", lambda _old: (b"y", None), max_bytes=1024)
+    assert (tmp_path / "grew.log").read_bytes() == b"x" * 4096
+
+
 async def test_parallel_updates_of_one_file_lose_nothing(ws: Workspace) -> None:
     await ws.update_file("log.txt", lambda _old: (b"", None))
 
