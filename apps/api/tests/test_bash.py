@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from agentspace.agent.tool import ToolContext, ToolResult
 from agentspace.ai.messages import joined_text
 from agentspace.tools import TOOL_SETS, build_tools
 from agentspace.tools import bash as bash_module
-from agentspace.tools.bash import BashParams, BashTool, read_tail
+from agentspace.tools.bash import MAX_TIMEOUT_SECONDS, BashParams, BashTool, read_tail
 from agentspace.tools.read import MAX_BYTES, MAX_LINES
 from agentspace.workspace.local import LocalWorkspace
 
@@ -67,6 +68,20 @@ async def test_timeout_kills_the_command_and_keeps_its_output(ctx: ToolContext) 
     assert time.monotonic() - started < 5
     assert result.is_error and text(result) == "started\n\nCommand timed out after 0.5 seconds"
     assert result.details is not None and result.details["exit_code"] is None
+
+
+async def test_a_command_is_stopped_once_its_output_passes_the_cap(ctx: ToolContext) -> None:
+    # Its output is copied to this server's disk, which other runs share: a runaway writer can't fill it.
+    started = time.monotonic()
+    result = await BashTool(max_output_bytes=200 * 1024).execute(BashParams(command="yes"), ctx)
+    assert time.monotonic() - started < 10
+    assert result.is_error and text(result).endswith("\n\nCommand stopped: its output passed 200 KB.")
+
+
+def test_a_call_cannot_ask_for_a_timeout_past_the_limit() -> None:
+    assert BashParams(command="make", timeout=MAX_TIMEOUT_SECONDS).timeout == MAX_TIMEOUT_SECONDS
+    with pytest.raises(ValidationError, match="less than or equal to 1800"):
+        BashParams(command="make", timeout=MAX_TIMEOUT_SECONDS + 1)
 
 
 async def test_background_children_do_not_block_and_are_killed(ctx: ToolContext, ws: Path) -> None:

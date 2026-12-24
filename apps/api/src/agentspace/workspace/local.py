@@ -63,13 +63,21 @@ class LocalWorkspace:
         """The folder's entries, read off the event loop."""
         return await asyncify(_list)(self._readable(path), path)
 
-    async def update_file[T](self, path: str, change: Callable[[bytes | None], tuple[bytes, T]]) -> T:
-        """Read, change and write under the file's lock, on a worker thread."""
+    async def update_file[T](
+        self, path: str, change: Callable[[bytes | None], tuple[bytes, T]], *, max_bytes: int | None = None
+    ) -> T:
+        """Read, change and write under the file's lock, on a worker thread; over `max_bytes` it is refused unread."""
         target = resolve_in_workspace(self.root, path)
         # The lock spans the whole read-modify-write, so a parallel call can't write in between.
         # TS: `async with` is like `await using`: the lock is released however the block exits.
         async with file_lock(target):
-            return await asyncify(_update)(target, path, change)
+            return await asyncify(_update)(target, path, change, max_bytes)
+
+    async def write_file(self, path: str, data: bytes) -> None:
+        """Write under the file's lock, on a worker thread; what was there is never read."""
+        target = resolve_in_workspace(self.root, path)
+        async with file_lock(target):
+            await asyncify(_write)(target, path, data)
 
     async def ripgrep(self, args: Sequence[str], *, cwd: str) -> AsyncGenerator[str]:
         """Run the server's `rg` in `cwd` and yield its lines; stopping early kills it."""
@@ -244,9 +252,21 @@ def _read(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
         raise ToolError(f"File not found: {shown_path}")
     if target.is_dir():
         raise ToolError(f"{shown_path} is a directory, not a file.")
-    if max_bytes is not None and (size := target.stat().st_size) > max_bytes:
-        raise too_big(shown_path, size, max_bytes)
-    return target.read_bytes()
+    return _bytes_of(target, shown_path, max_bytes)
+
+
+def _bytes_of(target: Path, shown_path: str, max_bytes: int | None) -> bytes:
+    """The existing file's bytes. With `max_bytes`, refused from its size, and read at most one byte past the cap, so
+    one that grows after it was sized (a command still writing it) can't fill memory either."""
+    if max_bytes is None:
+        return target.read_bytes()
+    with target.open("rb") as file:
+        if (size := os.fstat(file.fileno()).st_size) > max_bytes:
+            raise too_big(shown_path, size, max_bytes)
+        data = file.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise too_big(shown_path, max(len(data), os.fstat(file.fileno()).st_size), max_bytes)
+    return data
 
 
 def _open(target: Path, shown_path: str, max_bytes: int) -> tuple[BinaryIO, int]:
@@ -294,15 +314,23 @@ def _list(target: Path, shown_path: str) -> list[DirEntry]:
     return [DirEntry(child.name, child.is_dir()) for child in target.iterdir()]
 
 
-def _update[T](target: Path, shown_path: str, change: Callable[[bytes | None], tuple[bytes, T]]) -> T:
+def _update[T](
+    target: Path, shown_path: str, change: Callable[[bytes | None], tuple[bytes, T]], max_bytes: int | None
+) -> T:
     """One read-modify-write of `target`; nothing is written if `change` raises."""
     if target.is_dir():
         raise ToolError(f"{shown_path} is a directory, not a file.")
-    current = target.read_bytes() if target.exists() else None
-    data, result = change(current)
+    data, result = change(_bytes_of(target, shown_path, max_bytes) if target.exists() else None)
+    _write(target, shown_path, data)
+    return result
+
+
+def _write(target: Path, shown_path: str, data: bytes) -> None:
+    """Replace `target` with `data`, making its folders."""
+    if target.is_dir():
+        raise ToolError(f"{shown_path} is a directory, not a file.")
     target.parent.mkdir(parents=True, exist_ok=True)  # TS: fs.mkdirSync(dirname, { recursive: true })
     target.write_bytes(data)
-    return result
 
 
 def _kill_group(pid: int) -> None:

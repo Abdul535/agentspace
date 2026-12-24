@@ -6,6 +6,7 @@ import pytest
 
 from agentspace.agent.context_files import ContextFile, load_context_files
 from agentspace.agent.tool import ToolError
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES
 from agentspace.workspace.local import LocalWorkspace
 
 pytestmark = pytest.mark.anyio
@@ -100,3 +101,12 @@ class UnreachableWorkspace(LocalWorkspace):
 async def test_an_unreachable_workspace_gives_no_context_files(tmp_path: Path) -> None:
     (tmp_path / "AGENTS.md").write_text("Use tabs.")
     assert await load_context_files(UnreachableWorkspace(tmp_path)) == []
+
+
+async def test_a_context_file_too_big_to_read_is_skipped_unread(tmp_path: Path) -> None:
+    # Sparse: big on paper. Read whole, it would cost the server its size in memory on every run.
+    with (tmp_path / "AGENTS.md").open("wb") as f:
+        f.truncate(MAX_WHOLE_FILE_BYTES + 1)
+    assert await load_context_files(LocalWorkspace(tmp_path)) == [
+        ContextFile(path="AGENTS.md", status="skipped", reason="too big to read (10 MB)")
+    ]

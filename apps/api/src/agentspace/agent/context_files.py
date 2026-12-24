@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agentspace.agent.tool import ToolError
-from agentspace.workspace import Workspace
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES, FileTooBigError, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -58,10 +58,16 @@ async def load_context_files(workspace: Workspace, *, max_bytes: int = MAX_CONTE
             return found
         if kind != "file":
             continue
-        # shortcut: read_bytes reads the whole file before the cap applies (as the `read` tool does);
-        # add a ranged read to `Workspace` if huge context files ever show up.
+        # shortcut: reads the whole file (up to `read`'s limit) before the cap applies; a bigger one is skipped.
+        # Read only its start (`Workspace.open_read`) if big context files ever show up.
         try:
-            data = await workspace.read_bytes(name)
+            data = await workspace.read_bytes(name, max_bytes=MAX_WHOLE_FILE_BYTES)
+        except FileTooBigError as exc:
+            log.warning("Context file %s not read: %s", name, exc)
+            found.append(
+                ContextFile(path=name, status="skipped", reason=f"too big to read ({exc.size / 1024 / 1024:.0f} MB)")
+            )
+            continue
         except ToolError as exc:
             log.warning("Context file %s not read: %s", name, exc)
             found.append(ContextFile(path=name, status="skipped", reason="couldn't be read"))

@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import sys
+import threading
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
@@ -224,6 +225,137 @@ async def test_update_file_refuses_a_folder(ws: Workspace, tmp_path: Path) -> No
         await ws.update_file("dir", lambda _old: (b"x", None))
 
 
+async def test_update_file_refuses_a_file_over_max_bytes_before_reading_it(ws: Workspace) -> None:
+    await ws.write_file("big.bin", b"x" * 2048)
+    seen: list[bytes | None] = []
+
+    def change(old: bytes | None) -> tuple[bytes, None]:
+        seen.append(old)
+        return b"changed", None
+
+    with pytest.raises(FileTooBigError, match=r"big.bin is 0.0 MB; the limit is 0.0 MB"):
+        await ws.update_file("big.bin", change, max_bytes=2047)
+    assert seen == [] and await ws.read_bytes("big.bin") == b"x" * 2048
+    # At the limit it is changed; a file that isn't there yet has nothing to be too big.
+    await ws.update_file("big.bin", change, max_bytes=2048)
+    await ws.update_file("new.bin", change, max_bytes=1)
+    assert seen == [b"x" * 2048, None] and await ws.read_bytes("new.bin") == b"changed"
+
+
+async def test_write_file_replaces_a_file_and_makes_its_folders(ws: Workspace, tmp_path: Path) -> None:
+    await ws.write_file("a/b/f.txt", b"old")
+    await ws.write_file("a/b/f.txt", b"new")
+    assert await ws.read_bytes("a/b/f.txt") == b"new"
+    await sh(ws, "mkdir dir", tmp_path)
+    with pytest.raises(ToolError, match=r"^dir is a directory, not a file\.$"):
+        await ws.write_file("dir", b"x")
+
+
+async def test_write_file_waits_for_an_update_of_the_same_file(ws: Workspace) -> None:
+    await ws.write_file("f.txt", b"old")
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(old: bytes | None) -> tuple[bytes, None]:
+        """An edit that holds the file until the test lets it go; runs on a worker thread."""
+        entered.set()
+        release.wait(5)
+        return (old or b"") + b"+edit", None
+
+    update = asyncio.create_task(ws.update_file("f.txt", slow))
+    assert await asyncio.to_thread(entered.wait, 5)
+    write = asyncio.create_task(ws.write_file("f.txt", b"new"))
+    await asyncio.sleep(0.05)
+    assert not write.done()  # waiting for the edit, not writing under it
+    release.set()
+    await asyncio.gather(update, write)
+    assert await ws.read_bytes("f.txt") == b"new"
+
+
+class CountingBox(HostBox):
+    """A fake sandbox that records every whole-file download."""
+
+    def __init__(self) -> None:
+        """No downloads yet."""
+        super().__init__()
+        self.downloads: list[str] = []
+
+    async def download(self, path: str) -> bytes:
+        """Record the download, then do it."""
+        self.downloads.append(path)
+        return await super().download(path)
+
+
+async def test_a_sandbox_never_downloads_a_file_it_replaces_or_refuses(tmp_path: Path) -> None:
+    (tmp_path / "ws").mkdir()
+    box = CountingBox()
+    ws = _sandbox_ws(box, str(tmp_path / "ws"), [])
+    await ws.write_file("big.bin", b"x" * 2048)
+    with pytest.raises(FileTooBigError):
+        await ws.update_file("big.bin", lambda _old: (b"y", None), max_bytes=1024)
+    await ws.write_file("big.bin", b"new")
+    assert box.downloads == []
+    assert await ws.read_bytes("big.bin") == b"new"
+
+
+class GrowingBox(CountingBox):
+    """A fake sandbox whose files were empty when sized: a command is still writing them."""
+
+    def __init__(self) -> None:
+        """No pieces sent yet."""
+        super().__init__()
+        self.pieces_sent = 0
+
+    async def size(self, path: str) -> int:
+        """The size before the file grew."""
+        return 0
+
+    async def download_stream(self, path: str) -> AsyncGenerator[bytes]:
+        """Count each piece the workspace asks for."""
+        async for piece in super().download_stream(path):
+            self.pieces_sent += 1
+            yield piece
+
+
+async def test_a_sandbox_stops_downloading_a_file_that_grows_past_the_cap(tmp_path: Path) -> None:
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "grew.log").write_bytes(b"x" * (20 * 64 * 1024))  # 20 of the fake's pieces
+    box = GrowingBox()
+    ws = _sandbox_ws(box, str(tmp_path / "ws"), [])
+    with pytest.raises(FileTooBigError):
+        await ws.read_bytes("grew.log", max_bytes=100 * 1024)
+    with pytest.raises(FileTooBigError):
+        await ws.update_file("grew.log", lambda _old: (b"y", None), max_bytes=100 * 1024)
+    assert box.downloads == []
+    assert box.pieces_sent == 4  # two pieces each, then the stream was ended
+    assert (tmp_path / "ws" / "grew.log").stat().st_size == 20 * 64 * 1024  # the refused edit wrote nothing
+
+
+async def test_a_local_file_that_grows_past_the_cap_is_never_read_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "grew.log").write_bytes(b"x" * 4096)
+    grew = (tmp_path / "grew.log").stat().st_ino
+
+    def sized_before_it_grew(real: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        """`real` (`os.stat` or `os.fstat`), except that the growing file still looks empty."""
+
+        def stat(*args: object, **kwargs: object) -> os.stat_result:
+            """The real answer, with the growing file's size set to 0."""
+            st = real(*args, **kwargs)
+            return os.stat_result((*st[:6], 0, *st[7:10])) if st.st_ino == grew else st
+
+        return stat
+
+    monkeypatch.setattr(os, "stat", sized_before_it_grew(os.stat))
+    monkeypatch.setattr(os, "fstat", sized_before_it_grew(os.fstat))
+    ws = LocalWorkspace(tmp_path)
+    with pytest.raises(FileTooBigError):
+        await ws.read_bytes("grew.log", max_bytes=1024)
+    with pytest.raises(FileTooBigError):
+        await ws.update_file("grew.log", lambda _old: (b"y", None), max_bytes=1024)
+    assert (tmp_path / "grew.log").read_bytes() == b"x" * 4096
+
+
 async def test_parallel_updates_of_one_file_lose_nothing(ws: Workspace) -> None:
     await ws.update_file("log.txt", lambda _old: (b"", None))
 
@@ -253,6 +385,8 @@ async def test_every_method_refuses_paths_outside_the_workspace(ws: Workspace, p
     with pytest.raises(ToolError, match="outside the workspace"):
         await ws.update_file(path, lambda _old: (b"x", None))
     with pytest.raises(ToolError, match="outside the workspace"):
+        await ws.write_file(path, b"x")
+    with pytest.raises(ToolError, match="outside the workspace"):
         async with aclosing(ws.ripgrep(["--files"], cwd=path)) as lines:
             async for _ in lines:
                 pass
@@ -267,6 +401,8 @@ async def test_read_roots_are_readable_but_never_writable(backend: Backend, tmp_
     assert await ws.stat(skill) == "dir"
     with pytest.raises(ToolError, match="outside the workspace"):
         await ws.update_file(f"{skill}/SKILL.md", lambda _old: (b"x", None))
+    with pytest.raises(ToolError, match="outside the workspace"):
+        await ws.write_file(f"{skill}/SKILL.md", b"x")
     assert await ws.read_bytes(f"{skill}/SKILL.md") == b"how to"
 
 

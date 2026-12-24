@@ -9,6 +9,7 @@ from agentspace.ai.messages import joined_text
 from agentspace.tools.edit import EditParams, EditTool, Replacement
 from agentspace.tools.read import MAX_BYTES, MAX_LINES, ReadParams, ReadTool
 from agentspace.tools.write import WriteParams, WriteTool
+from agentspace.workspace import MAX_WHOLE_FILE_BYTES
 from agentspace.workspace.file_lock import _entries, file_lock
 from agentspace.workspace.local import LocalWorkspace
 
@@ -96,6 +97,27 @@ async def test_read_errors(ctx: ToolContext, ws: Path) -> None:
     with pytest.raises(ToolError, match="is a directory"):
         await read(ctx, ".")
     assert await read(ctx, "empty.txt") == "(empty file)"
+
+
+def huge_file(path: Path) -> None:
+    """A file one byte over what a tool may load whole; sparse, so the test writes nothing."""
+    with path.open("wb") as f:
+        f.truncate(MAX_WHOLE_FILE_BYTES + 1)
+
+
+async def test_read_and_edit_refuse_a_file_too_big_to_load_and_say_what_to_do(ctx: ToolContext, ws: Path) -> None:
+    huge_file(ws / "big.log")
+    with pytest.raises(ToolError, match=r"^big.log is 10.0 MB; the limit is 10.0 MB. Search it with grep"):
+        await read(ctx, "big.log")
+    with pytest.raises(ToolError, match=r"^big.log is 10.0 MB; the limit is 10.0 MB. Change it with a command in bash"):
+        await edit(ctx, "big.log", ("a", "b"))
+    assert (ws / "big.log").stat().st_size == MAX_WHOLE_FILE_BYTES + 1
+
+
+async def test_write_replaces_a_file_too_big_to_load(ctx: ToolContext, ws: Path) -> None:
+    huge_file(ws / "big.log")
+    await WriteTool().execute(WriteParams(path="big.log", content="small"), ctx)
+    assert (ws / "big.log").read_text() == "small"
 
 
 @pytest.mark.parametrize("path", ["../outside.txt", "/etc/hosts", "a/../../outside.txt"])

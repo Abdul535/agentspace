@@ -30,7 +30,7 @@ class WriteTool(Tool[WriteParams]):
     async def execute(self, args: WriteParams, ctx: ToolContext) -> ToolResult:
         """Write the file as UTF-8, replacing whatever was there, and report how many bytes were written."""
         data = args.content.encode()
-        # The old content is ignored; going through update_file still waits for an `edit` of the same file.
-        await ctx.workspace.update_file(args.path, lambda _old: (data, None))
+        # Never reads the old content, however big; still waits for an `edit` of the same file.
+        await ctx.workspace.write_file(args.path, data)
         size = len(data)
         return ToolResult.text(f"Wrote {size} bytes to {args.path}", {"path": args.path, "bytes": size})
