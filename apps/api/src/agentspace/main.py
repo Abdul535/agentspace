@@ -51,6 +51,24 @@ from agentspace.worker import Worker
 log = logging.getLogger(__name__)
 
 
+def drop_passing_health_checks(record: logging.LogRecord) -> bool:
+    """False for a `/health` access line under 400: Docker and the load balancer ask every few seconds."""
+    # uvicorn's access record carries (client, method, path with query, http version, status) as its args.
+    args = record.args
+    if not isinstance(args, tuple) or len(args) != 5:
+        return True
+    path, status = args[2], args[4]
+    # TS: `str.partition` is like `split("?", 2)`, always giving three parts, so `[0]` is the path without the query.
+    return not (
+        isinstance(path, str) and path.partition("?")[0] == "/health" and isinstance(status, int) and status < 400
+    )
+
+
+# At import, after uvicorn has configured its loggers and before it serves: a failing health check is still logged.
+# TS: a plain function works as a filter here, no class needed: logging calls it and keeps the record when it's truthy.
+logging.getLogger("uvicorn.access").addFilter(drop_passing_health_checks)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Build the app; tests pass their own settings, e.g. a temporary data folder."""
     settings = settings or get_settings()
