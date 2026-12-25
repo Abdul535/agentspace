@@ -25,13 +25,13 @@ if [ "${1:-}" = "--hook" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$before"
   echo "pnpm check already passed on this exact working tree; not running it again."
   exit 0
 fi
-rm -f "$stamp"
 
 pnpm check:infra
 # Lint, format, types and the API-types diff take ~25 s together: a slip there fails before the minutes of tests.
 pnpm check:fast
 pnpm check:slow
 
-# Only a tree nobody edited while the checks ran counts as passed.
+# Only a tree nobody edited while the checks ran counts as passed. A stamp names one exact tree, so an older one
+# stays true until a newer pass replaces it, even if a run in between failed or was stopped.
 [ "$(tree_id)" = "$before" ] && echo "$before" >"$stamp"
 exit 0
