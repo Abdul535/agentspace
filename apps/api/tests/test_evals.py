@@ -4,6 +4,7 @@ The whole runner against a real eval API is proven by running it: `agentspace-ev
 every task and `--agent nop` fail every one. These tests cover the parts with rules of their own.
 """
 
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +18,7 @@ from agentspace.ai.provider import AssistantEvent, Context, DoneEvent, ErrorEven
 from agentspace.ai.providers.fake import text_reply
 from agentspace.auth import TokenVerifier
 from agentspace.evals.api import EvalApi
+from agentspace.evals.cli import run_trials
 from agentspace.evals.oracle import (
     ORACLE_MODEL,
     OracleError,
@@ -27,7 +29,15 @@ from agentspace.evals.oracle import (
     play,
     read_script,
 )
-from agentspace.evals.runner import QUIET_SECONDS, Trial, TrialError, model_failure, read_reward, settle
+from agentspace.evals.runner import (
+    QUIET_SECONDS,
+    Trial,
+    TrialError,
+    TrialResult,
+    model_failure,
+    read_reward,
+    settle,
+)
 from agentspace.evals.signin import ISSUER_BASE, PublicKey, SignIn
 from agentspace.evals.task import SINGLE_STEP, TaskError, find_tasks, load_task
 
@@ -324,12 +334,12 @@ class ChatApi:
         self.answers.append((tool_call_id, decision))
 
 
-def settle_on(api: ChatApi, timeout: float = 60, answer: Any = None) -> tuple[str, float]:
+def settle_on(api: ChatApi, timeout: float = 60, answer: Any = None, quiet: float = QUIET_SECONDS) -> tuple[str, float]:
     """Run `settle` on a fake chat and clock; what it returned and when."""
     clock = Clock()
     trial = Trial(api_url="", signin=SignIn(), scripts=cast(OracleScripts, None), openrouter_key=None)
     trial.clock, trial.sleep = (lambda: clock.now), clock.sleep
-    return settle(cast(EvalApi, api), "s1", timeout, answer, trial), clock.now
+    return settle(cast(EvalApi, api), "s1", timeout, answer, trial, quiet), clock.now
 
 
 def test_a_step_settles_only_after_the_chat_stays_quiet() -> None:
@@ -339,6 +349,13 @@ def test_a_step_settles_only_after_the_chat_stays_quiet() -> None:
     assert settled == "quiet"
     # The first quiet moment didn't count: the task restarted the wait at the 4th poll (t=3).
     assert at == 3 + QUIET_SECONDS
+
+
+def test_with_no_quiet_window_a_step_settles_at_its_first_quiet_look() -> None:
+    # `nop` steps: nobody acts, so the first quiet poll is final instead of waiting QUIET_SECONDS more.
+    settled, at = settle_on(ChatApi([{"running": True}, {}]), quiet=0)
+    assert settled == "quiet"
+    assert at == 1
 
 
 def test_a_step_settles_when_the_agent_asks_for_approval() -> None:
@@ -357,6 +374,69 @@ def test_an_approval_step_answers_each_waiting_call_once_then_waits_for_quiet() 
 def test_a_chat_that_never_settles_errors_the_trial_at_its_timeout() -> None:
     with pytest.raises(TrialError, match="still busy after 30s"):
         settle_on(ChatApi([{"running": True}]), timeout=30)
+
+
+# --- Running trials side by side ---------------------------------------------------------------------------------
+
+
+def result_of(name: str) -> TrialResult:
+    """A passed trial result for task `name`."""
+    return TrialResult(task=name, capability="c", outcome="passed", steps=[])
+
+
+def test_trials_run_side_by_side_and_come_back_in_task_order() -> None:
+    tasks = [load_task(folder) for folder in find_tasks(CORE)[:3]]
+    # Each trial waits until all three have started: run one at a time, the barrier would time out.
+    started = threading.Barrier(len(tasks), timeout=10)
+    finish_order = [tasks[2].name, tasks[0].name, tasks[1].name]
+    turn = threading.Condition()
+    done: list[str] = []
+
+    def run_one(task: Any) -> TrialResult:
+        started.wait()
+        with turn:
+            # Finish in a different order from the tasks', so the results' order is the runner's doing.
+            turn.wait_for(lambda: finish_order[len(done)] == task.name, timeout=10)
+            done.append(task.name)
+            turn.notify_all()
+        return result_of(task.name)
+
+    reported: list[str] = []
+    results = run_trials(tasks, run_one, 3, lambda result: reported.append(result.task))
+    assert reported == finish_order
+    assert [result.task for result in results] == [task.name for task in tasks]
+
+
+def test_one_job_runs_the_trials_in_order() -> None:
+    tasks = [load_task(folder) for folder in find_tasks(CORE)[:3]]
+    running = threading.Semaphore(1)
+
+    def run_one(task: Any) -> TrialResult:
+        assert running.acquire(blocking=False), "two trials ran at once"
+        running.release()
+        return result_of(task.name)
+
+    reported: list[str] = []
+    run_trials(tasks, run_one, 1, lambda result: reported.append(result.task))
+    assert reported == [task.name for task in tasks]
+
+
+def test_a_trial_that_breaks_stops_the_run_and_starts_no_queued_trial() -> None:
+    tasks = [load_task(folder) for folder in find_tasks(CORE)[:4]]
+    ran: list[str] = []
+    release = threading.Event()
+
+    def run_one(task: Any) -> TrialResult:
+        ran.append(task.name)
+        if task.name == tasks[0].name:
+            raise RuntimeError("a bug in the runner")
+        release.wait(10)  # the one worker stays busy, so the rest are still queued when the run stops
+        return result_of(task.name)
+
+    with pytest.raises(RuntimeError, match="a bug in the runner"):
+        run_trials(tasks, run_one, 1, lambda result: None)
+    release.set()
+    assert set(ran) <= {tasks[0].name, tasks[1].name}
 
 
 # --- Failures that aren't the agent's ----------------------------------------------------------------------------
