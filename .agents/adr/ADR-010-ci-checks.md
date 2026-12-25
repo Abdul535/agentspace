@@ -1,6 +1,6 @@
 # ADR-010 — CI checks on GitHub Actions, with `ty` for Python types
 
-- **Status:** Accepted
+- **Status:** Accepted; the hook running every check and the rejected path filters superseded by ADR-090 (checks of the apps a change touches, locally and in CI)
 - **Date:** 2026-11-20
 - **Deciders:** project owner
 

@@ -17,8 +17,54 @@ permissions:
   contents: read
 
 jobs:
+  # Which apps a pull request touches (ADR-090), so the others' jobs are skipped; a skipped job still satisfies a
+  # required check. Pushes to dev and manual runs check everything.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # the PR's changed files come from the API, without a full clone
+    outputs:
+      infra: ${{ github.event_name != 'pull_request' || steps.filter.outputs.infra == 'true' }}
+      api: ${{ github.event_name != 'pull_request' || steps.filter.outputs.api == 'true' }}
+      web: ${{ github.event_name != 'pull_request' || steps.filter.outputs.web == 'true' }}
+      landing: ${{ github.event_name != 'pull_request' || steps.filter.outputs.landing == 'true' }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        if: github.event_name == 'pull_request'
+        id: filter
+        with:
+          # The same split as scripts/check.sh's hook: root config, lockfiles, scripts, CI and Supabase count for all;
+          # an API change also checks the web app's generated API types.
+          filters: |
+            shared: &shared
+              - "*.json"
+              - "*.yaml"
+              - ".*"
+              - ".github/**"
+              - ".husky/**"
+              - "scripts/**"
+              - "supabase/**"
+            infra:
+              - *shared
+              - "infra/**"
+            api:
+              - *shared
+              - "apps/api/**"
+            web:
+              - *shared
+              - "apps/api/**"
+              - "apps/web/**"
+            landing:
+              - *shared
+              - "apps/landing/**"
+
   infra:
     name: infra (deploy script)
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,6 +78,8 @@ jobs:
 
   api:
     name: api (ruff, ty, pytest)
+    needs: changes
+    if: needs.changes.outputs.api == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The tests make their own databases on it (ADR-027): the same Postgres image local Supabase runs.
@@ -97,6 +145,8 @@ jobs:
 
   web:
     name: web (eslint, tsc, build, API types)
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -137,6 +187,8 @@ jobs:
 
   landing:
     name: landing (eslint, tsc, build)
+    needs: changes
+    if: needs.changes.outputs.landing == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
