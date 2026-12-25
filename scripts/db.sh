@@ -3,7 +3,7 @@
 # Every checkout shares the `postgres` database unless it opted out with --own.
 # `pnpm dev:api` and scripts/worktree-setup.sh run it; it is safe to run again by hand.
 # Usage: scripts/db.sh            server + this checkout's database (from AGENTSPACE_DATABASE_URL)
-#        scripts/db.sh --server   server only (the tests make their own databases)
+#        scripts/db.sh --server   servers + the tests' own Postgres (the tests make their own databases on it)
 #        scripts/db.sh --own      give this worktree its own database (`pnpm db:own`)
 set -euo pipefail
 
@@ -50,7 +50,31 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 
-[ "${1:-}" = "--server" ] && exit 0
+if [ "${1:-}" = "--server" ]; then
+  # The tests' own Postgres (ADR-088): every test copies and drops a database, and on the dev server each DROP forces
+  # a checkpoint (~0.5 s). Here the data sits in RAM and nothing is flushed to disk (~3 ms), and the tests stop
+  # slowing the dev database every checkout shares. Throwaway: a restart starts it empty, and each run migrates anew.
+  test_container=agentspace_test_db
+  case "$(docker inspect -f '{{.State.Running}}' "$test_container" 2>/dev/null)" in
+    true) ;;
+    false) docker start "$test_container" >/dev/null ;;
+    *)
+      # The dev server's image, so tests run the same Postgres as dev and no second image is pulled.
+      image="$(docker inspect -f '{{.Config.Image}}' "$container")"
+      echo "Starting the tests' Postgres..."
+      docker run -d --name "$test_container" --restart unless-stopped -p 127.0.0.1:55432:5432 \
+        --tmpfs /var/lib/postgresql/data:size=2g -e POSTGRES_PASSWORD=postgres "$image" \
+        postgres -D /etc/postgresql -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+        -c max_connections=300 >/dev/null
+      ;;
+  esac
+  # Over TCP: the image's first start runs a setup server on the socket only, then restarts.
+  for _ in $(seq 1 60); do
+    docker exec "$test_container" pg_isready -U postgres -h 127.0.0.1 -q && break
+    sleep 1
+  done
+  exit 0
+fi
 
 if [ "${1:-}" = "--own" ]; then
   main="$(git worktree list --porcelain | head -1 | sed 's/^worktree //')"
