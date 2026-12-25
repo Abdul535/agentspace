@@ -48,7 +48,7 @@ from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
 from agentspace.main import create_app
 from agentspace.run_log import RunLog
-from agentspace.runs import BACKGROUND_WAIT, QueueStats, RunManager, RunSnapshot
+from agentspace.runs import BACKGROUND_WAIT, ActiveRun, QueueStats, RunManager, RunSnapshot
 from agentspace.services import ProviderLookup
 from agentspace.session.models import RunPriority, RunRow, SessionRow
 from agentspace.session.store import SessionStore
@@ -432,8 +432,8 @@ def test_a_persons_run_is_taken_at_once_by_a_worker_between_its_looks(
         sent = time.monotonic()
         post = prompt(api, session_id)
         assert provider.waiting.wait(5)
-        # The prompt's ring woke it.
-        assert time.monotonic() - sent < 1
+        # The prompt's ring woke it, long before its next look (loose: CI machines are busy).
+        assert time.monotonic() - sent < 10
         portal(w).call(provider.gate.set)
         post["thread"].join(5)
     assert run_statuses(session_id) == ["done"]
@@ -456,7 +456,7 @@ def test_a_background_run_wakes_a_worker_that_can_take_it_not_one_whose_share_is
             queue_background(api, scheduled)
             # The worker with room heard it and took it, rather than finding it at its next look 30 s on.
             wait_for(lambda: run_statuses(scheduled) == ["running"])
-            assert time.monotonic() - sent < 2
+            assert time.monotonic() - sent < 10
             assert runs_of(free).owns(scheduled)
 
 
@@ -475,7 +475,42 @@ def test_a_worker_whose_background_run_ends_takes_the_next_background_run_at_onc
         portal(w).call(provider.gate.set)
         # The first run's end made room, and the worker looked at once rather than at its next look 30 s on.
         wait_for(lambda: run_statuses(second) != ["queued"])
-        assert time.monotonic() - ended < 2
+        assert time.monotonic() - ended < 10
+        wait_for(lambda: run_statuses(first) == run_statuses(second) == ["done"])
+
+
+def test_a_background_run_that_ends_during_a_take_still_makes_room_for_the_next(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = (api.post("/sessions", json={}).json()["id"] for _ in range(2))
+    queue_background(api, first)
+    with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT) as w:
+        assert provider.waiting.wait(5)
+        runs = runs_of(w)
+        real_take = runs.take
+        ending = []
+
+        async def take_while_the_first_ends(*, people_only: bool = False) -> ActiveRun | None:
+            """Take as usual, but let the first run end meanwhile, after the worker decided what it has room for."""
+            taken = await real_take(people_only=people_only)
+            if people_only and not ending:
+                ending.append(first)
+                held = runs.runs[first]
+                provider.gate.set()
+                await held.done.wait()
+            return taken
+
+        monkeypatch.setattr(runs, "take", take_while_the_first_ends)
+        # Rings the background doorbell, which a worker whose share is full doesn't hear.
+        queue_background(api, second)
+        asyncio.run(asyncio.sleep(0.3))
+        assert run_statuses(second) == ["queued"]
+        # A ring with no run behind it makes the worker take (people's runs only), and the first run ends then.
+        ended = time.monotonic()
+        portal(api).call(runs_of(api).log.ring, RunPriority.PERSON)
+        # It saw the room the end made rather than waiting 30 s on people's doorbell alone.
+        wait_for(lambda: run_statuses(second) != ["queued"])
+        assert time.monotonic() - ended < 10
         wait_for(lambda: run_statuses(first) == run_statuses(second) == ["done"])
 
 

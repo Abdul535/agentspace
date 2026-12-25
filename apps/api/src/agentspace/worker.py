@@ -432,6 +432,10 @@ class Worker:
 
     async def idle(self, room: Literal["any", "people"]) -> None:
         """Wait for a ring this worker can take, or for room for background runs; at most `poll_seconds` (ADR-088)."""
+        # A run that ended during the take (so missing from the runs below) changed the room: look again first. No
+        # await until the waits are built, so nothing can end in between unseen.
+        if self.room() != room:
+            return
         ring = self.runs.log.wait_for_ring(self.poll_seconds, people_only=room == "people")
         if room == "any":
             await ring

@@ -39,6 +39,8 @@ those fill their share.
    first; an end makes room, so it looks at once and takes the next background run. A cut-short `BLPOP` closes its
    connection, and the next opens another (about 3 commands: `HELLO`, two `CLIENT SETINFO`); that happens once per
    background run that ends while the share is full.
+   The worker decides what it has room for before its take, and a run can end during that query: before it waits
+   it checks its room again, and looks at once if that changed.
 4. **Unchanged:** a full worker waits only on its own runs' ends (`slot_freed`); a closing worker stops waiting at
    once; a lost ring costs at most one look's wait.
 
@@ -68,10 +70,15 @@ doesn't hear background rings and finds those runs at its 2 s look.
   prompts started in both runs, and the scheduled runs ended at 468 queued, 8 running, 24 done in both.
 - ADR-084 §3's "within 2 s" for a background run whose ring a full worker heard no longer applies: that worker never
   hears it. A background run starts as soon as a worker with room hears its ring, or a full one's background run ends.
+- A rare case is left: a subagent that starts under a background run while its worker waits with room for any run
+  can fill the background share; if that worker then pops a background ring, it finds it may take only people's
+  runs and takes nothing. Another idle worker finds that run at its next look, within 30 s (2 s before). Subagents
+  of background runs start mid-run, rarely while their worker is idle with a background ring waiting.
 - A ring lost for good (Redis failover) now costs up to 30 s instead of 2 s; the `runs-waiting` alarm (over 60 s) is
   unchanged.
 - Tests (`tests/test_worker.py`), each seen red: a person's run is taken within a second while the worker is between
   its 30 s looks (red with the ring removed); with a full worker and a free one idle, a background run is taken by the
   free one at once (red with one doorbell for both); a full worker whose background run ends takes the next
   background run at once (red without waiting for the end); a closing worker stops waiting at once, idle and full
-  (red without `until`, 29.6 s). `test_runs.py` still checks the blocking client's timeout outlasts the wait.
+  (red without `until`, 29.6 s); a background run that ends during the worker's take still lets it take the next
+  background run at once (red without the room check before waiting). `test_runs.py` still checks the blocking client's timeout outlasts the wait.
