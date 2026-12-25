@@ -35,6 +35,8 @@ class Hold:
 
     task: asyncio.Task[Any]
     where: str
+    entry: ConnectionPoolEntry
+    """The pool's slot it holds, which keeps its identity when its connection is replaced."""
 
 
 class ConnectionWatch:
@@ -70,7 +72,13 @@ class ConnectionWatch:
         if task is None:
             return  # sync code (a migration): no task to blame
         with self.lock:
-            hold = Hold(task, where())
+            # The ping found the slot's connection dead (`ping_before_use`), and the pool checks the same slot out
+            # again with a new one: still one connection, and the replaced one's `info` is gone.
+            again = next((hold for hold in self.held.get(task, []) if hold.entry is entry), None)
+            if again is not None:
+                entry.info[self.key] = again
+                return
+            hold = Hold(task, where(), entry)
             entry.info[self.key] = hold
             self.take(hold)
 

@@ -6,7 +6,10 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.engine.interfaces import AdaptedConnection
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import ConnectionPoolEntry
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 # TS: like `import type`: only the type checker reads it, so `agentspace.blobs` can import this module.
@@ -23,6 +26,20 @@ HEARTBEAT_CONNECT_SECONDS = 5.0
 HEARTBEAT_STATEMENT_TIMEOUT_MS = 5_000
 """The longest a heartbeat statement may run. Each reads or updates a few rows through an index, which takes
 milliseconds: one that takes this long means the database is in trouble, and the next beat tries again."""
+
+POOL_CONNECT_SECONDS = 10.0
+"""How long the app's pool waits for Postgres to accept a new connection; also how long its ping waits for an answer."""
+
+DEAD_CONNECTION_ERRORS = (
+    OSError,  # the socket broke or the ping timed out (TimeoutError is an OSError)
+    asyncpg.PostgresConnectionError,  # the server or a pooler closed the connection
+    asyncpg.exceptions.AdminShutdownError,  # pg_terminate_backend, or a server shutting down
+    asyncpg.exceptions.CrashShutdownError,
+    asyncpg.exceptions.CannotConnectNowError,
+)
+"""Errors after which a connection can't be used again, so the pool replaces it (`ping_before_use`)."""
+_FRESH = "agentspace.fresh"
+"""Key in a pooled connection's `info` while it hasn't been handed out since it was opened."""
 
 
 class PoolerConnection(asyncpg.Connection):
@@ -53,7 +70,8 @@ def connect_args(database_url: str, connect_seconds: float = 10, *, transaction_
         # The next transaction may run on another client's server connection, which doesn't know this one's
         # statements, and keeps a named one until it closes: so none is cached, and each is unnamed (replaced by
         # the next). Every statement runs inside a transaction (SQLAlchemy begins one first), so its two round
-        # trips, prepare then run, reach the same server connection.
+        # trips, prepare then run, reach the same server connection. The pool's ping is the one statement outside
+        # a transaction: a simple query, a single message (`ping_before_use`).
         args["statement_cache_size"] = 0
         args["prepared_statement_cache_size"] = 0
         args["connection_class"] = PoolerConnection
@@ -78,6 +96,44 @@ def cap_statements(engine: AsyncEngine, statement_timeout_ms: int) -> None:
     event.listen(engine.sync_engine, "begin", on_begin)
 
 
+def ping_before_use(engine: AsyncEngine, timeout_seconds: float) -> None:
+    """Check each pooled connection with one round trip as it's handed out, and replace it if it's dead.
+
+    Replaces SQLAlchemy's `pool_pre_ping`, which takes three round trips (BEGIN, a statement, ROLLBACK) and four on a
+    transaction pooler, where the statement is prepared then run (ADR-093).
+    """
+
+    async def ping(driver: asyncpg.Connection) -> None:
+        """One simple query: a single message, its own implicit transaction, so any pooler can take it."""
+        try:
+            # With no arguments asyncpg sends the SQL as a simple query: nothing is prepared.
+            await driver.execute("SELECT 1", timeout=timeout_seconds)
+        except Exception as error:
+            if not isinstance(error, DEAD_CONNECTION_ERRORS) and not driver.is_closed():
+                # Not a dead connection: it fails the request as any database error does, as a SQLAlchemy error
+                # (what `pool_pre_ping` raised), so code that catches `SQLAlchemyError` still catches it.
+                raise OperationalError("SELECT 1", None, error) from error
+            # Closed now, without the graceful goodbye SQLAlchemy would wait up to 2 s for on a silent connection.
+            driver.terminate()
+            # The pool discards this connection, opens a new one and hands that out instead (tried twice).
+            raise DisconnectionError(f"Pooled connection failed its ping: {type(error).__name__}") from error
+
+    def on_connect(dbapi_connection: AdaptedConnection, entry: ConnectionPoolEntry) -> None:
+        """A new connection just answered its login: its first checkout needn't ping it."""
+        entry.info[_FRESH] = True
+
+    def on_checkout(dbapi_connection: AdaptedConnection, entry: ConnectionPoolEntry, proxy: object) -> None:
+        """Runs as a connection leaves the pool, before the caller gets it."""
+        # TS: `.pop(key, False)` reads and deletes the key at once, giving False when it's missing.
+        if entry.info.pop(_FRESH, False):
+            return
+        dbapi_connection.run_async(ping)
+
+    pool = engine.sync_engine.pool
+    event.listen(pool, "connect", on_connect)
+    event.listen(pool, "checkout", on_checkout)
+
+
 def create_engine(
     database_url: str,
     *,
@@ -95,15 +151,17 @@ def create_engine(
         url = url.set(port=transaction_pooler_port)
     engine = create_async_engine(
         url,
-        connect_args=connect_args(database_url, transaction_pooler=transaction_pooler_port is not None),
+        connect_args=connect_args(
+            database_url, POOL_CONNECT_SECONDS, transaction_pooler=transaction_pooler_port is not None
+        ),
         pool_size=pool_size,
         max_overflow=pool_size,
         # A request waits this long for a free connection, then fails, instead of queueing forever.
         pool_timeout=10,
-        # Replaces connections the server or a pooler dropped while they sat idle.
-        pool_pre_ping=True,
         pool_recycle=30 * 60,
     )
+    # Replaces connections the server or a pooler dropped while they sat idle.
+    ping_before_use(engine, POOL_CONNECT_SECONDS)
     cap_statements(engine, statement_timeout_ms)
     return engine
 
@@ -117,17 +175,19 @@ def create_heartbeat_engine(database_url: str) -> AsyncEngine:
     `database_url` when the pool goes to the transaction pooler, where it would wait behind every server's
     transactions for a shared Postgres connection (ADR-081).
     """
-    # shortcut: the statement timeout is the server's, so a connection that gets no answer at all holds the heartbeat
-    # until TCP gives up (the Redis witness keeps its runs alive meanwhile); add asyncpg's `command_timeout` if seen.
     engine = create_async_engine(
         database_url,
         connect_args=connect_args(database_url, HEARTBEAT_CONNECT_SECONDS),
         pool_size=1,
         max_overflow=0,
         pool_timeout=HEARTBEAT_POOL_WAIT_SECONDS,
-        pool_pre_ping=True,
         pool_recycle=30 * 60,
     )
+    # A connection that went silent while idle fails its ping within 5 s and is replaced, instead of holding the
+    # heartbeat until TCP gives up (ADR-093).
+    # shortcut: one that goes silent mid-statement still holds it that long, as the statement timeout is the server's
+    # (the Redis witness keeps its runs alive meanwhile); add asyncpg's `command_timeout` if seen.
+    ping_before_use(engine, HEARTBEAT_CONNECT_SECONDS)
     cap_statements(engine, HEARTBEAT_STATEMENT_TIMEOUT_MS)
     return engine
 

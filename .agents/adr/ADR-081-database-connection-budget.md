@@ -1,6 +1,6 @@
 # ADR-081 — A database connection budget, and the transaction pooler for requests and runs
 
-- **Status:** Accepted; superseded in part by ADR-082 (an API task opens no heartbeat connection, so with the transaction pooler it needs none on the session pooler, whose share is divided over the worker tasks)
+- **Status:** Accepted; superseded in part by ADR-082 (an API task opens no heartbeat connection, so with the transaction pooler it needs none on the session pooler, whose share is divided over the worker tasks) and by ADR-093 (§5: the pool's ping is one simple query outside a transaction)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #13; the defaults are recorded here)
 

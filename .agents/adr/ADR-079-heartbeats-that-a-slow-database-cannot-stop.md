@@ -1,6 +1,6 @@
 # ADR-079 — Heartbeats on a connection of their own, a 90 s stale window, and a second witness in Redis
 
-- **Status:** Accepted; §1 superseded in part by ADR-082 (an API server that drives no runs opens no heartbeat connection; its sweeps use its pool)
+- **Status:** Accepted; §1 superseded in part by ADR-082 (an API server that drives no runs opens no heartbeat connection; its sweeps use its pool) and by ADR-093 (the ping before use has a 5 s timeout)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #7; the defaults are recorded here)
 

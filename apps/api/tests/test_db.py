@@ -13,12 +13,13 @@ from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, make_url
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import SQLModel
 
 from agentspace.config import Settings
 from agentspace.services import open_services
+from agentspace.session import db as db_module
 from agentspace.session import models  # noqa: F401  (registers the tables on SQLModel.metadata)
 from agentspace.session.db import connect_args, create_engine, create_heartbeat_engine
 
@@ -128,6 +129,12 @@ class StandInPooler:
     # TS: default_factory makes a new bytearray for each instance, as a field initializer `= new Uint8Array()` would.
     sent: bytearray = field(default_factory=bytearray)
     """Every byte the clients sent through it: what the pooler would see."""
+    silent: set[int] = field(default_factory=set)
+    """The connections (numbered from 1 as they came) whose answers it drops: a server that stopped answering."""
+
+    def silence_open_connections(self) -> None:
+        """Stop passing answers back on every connection open now; later ones work as before."""
+        self.silent.update(range(1, self.connections + 1))
 
 
 # TS: turns the generator into an `async with` resource: code before `yield` sets up, code after it cleans up.
@@ -136,12 +143,16 @@ async def stand_in_pooler(database_url: str) -> AsyncGenerator[StandInPooler]:
     """Listen on a free port and forward each connection to the database URL's Postgres; counts them."""
     target = make_url(database_url)
 
-    async def pipe(source: asyncio.StreamReader, sink: asyncio.StreamWriter, seen: bytearray | None = None) -> None:
-        """Copy bytes one way until that side closes, keeping a copy in `seen`."""
+    async def pipe(
+        source: asyncio.StreamReader, sink: asyncio.StreamWriter, seen: bytearray | None = None, number: int = 0
+    ) -> None:
+        """Copy bytes one way until that side closes, keeping a copy in `seen`; drops them once `number` is silent."""
         try:
             while data := await source.read(65_536):  # TS: `:=` assigns and tests at once
                 if seen is not None:
                     seen += data
+                if number in pooler.silent:
+                    continue
                 sink.write(data)
                 await sink.drain()
         finally:
@@ -150,9 +161,10 @@ async def stand_in_pooler(database_url: str) -> AsyncGenerator[StandInPooler]:
     async def forward(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """One client connection, passed through both ways."""
         pooler.connections += 1
+        number = pooler.connections
         upstream_reader, upstream_writer = await asyncio.open_connection(target.host, target.port)
         to_postgres = pipe(reader, upstream_writer, pooler.sent)
-        await asyncio.gather(to_postgres, pipe(upstream_reader, writer), return_exceptions=True)
+        await asyncio.gather(to_postgres, pipe(upstream_reader, writer, number=number), return_exceptions=True)
 
     server = await asyncio.start_server(forward, "127.0.0.1", 0)
     pooler = StandInPooler(server.sockets[0].getsockname()[1])
@@ -175,6 +187,127 @@ async def test_nothing_reaches_the_transaction_pooler_that_would_outlast_a_trans
             await engine.dispose()
     assert b"SET LOCAL statement_timeout" in pooler.sent  # what the pooler saw: the SQL text
     assert b"set_config" not in pooler.sent
+
+
+def frontend_messages(sent: bytes) -> list[tuple[bytes, bytes]]:
+    """Split what a client sent after logging in into Postgres protocol messages: (type byte, body)."""
+    messages = []
+    while sent:
+        # Each is one type byte, then a 4-byte big-endian length that counts itself and the body.
+        length = int.from_bytes(sent[1:5], "big")
+        messages.append((sent[:1], sent[5 : 1 + length]))
+        sent = sent[1 + length :]
+    return messages
+
+
+# Each engine, through a stand-in pooler on `port`: the app's pool as it goes to the transaction pooler.
+ENGINES_THROUGH = {
+    "app": lambda url, port: create_engine(url, transaction_pooler_port=port),
+    "heartbeat": lambda url, port: create_heartbeat_engine(make_url(url).set(port=port).render_as_string(False)),
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("engine_through", ENGINES_THROUGH.values(), ids=ENGINES_THROUGH.keys())
+async def test_a_pooled_connection_is_pinged_with_one_simple_query_and_nothing_prepared(
+    database_url: str, engine_through: Callable[[str, int], AsyncEngine]
+) -> None:
+    # SQLAlchemy's own ping (`pool_pre_ping`) sent BEGIN, a prepared `;` and ROLLBACK: four round trips through the
+    # transaction pooler on every checkout, half a second a request where the database is 127 ms away (ADR-093).
+    async with stand_in_pooler(database_url) as pooler:
+        engine = engine_through(database_url, pooler.port)
+        try:
+            async with engine.connect() as connection:
+                assert await connection.scalar(text("SELECT 1")) == 1  # opens it: a new connection isn't pinged
+            pooler.sent.clear()
+            async with engine.connect() as connection:
+                pinged = frontend_messages(bytes(pooler.sent))
+                assert await connection.scalar(text("SELECT 2")) == 2
+        finally:
+            await engine.dispose()
+    # One simple query ("Q"): one message and one answer, its own transaction on whichever server connection.
+    assert pinged == [(b"Q", b"SELECT 1\x00")]
+
+
+# Each engine straight to Postgres.
+ENGINES = {"app": create_engine, "heartbeat": create_heartbeat_engine}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("make_engine", ENGINES.values(), ids=ENGINES.keys())
+async def test_a_connection_the_server_closed_while_idle_is_replaced_on_its_next_checkout(
+    database_url: str, make_engine: Callable[[str], AsyncEngine]
+) -> None:
+    # A pooler or Postgres drops idle connections (a restart, an idle timeout): the next request gets a new one.
+    engine = make_engine(database_url)
+    try:
+        async with engine.connect() as connection:
+            first = await connection.scalar(text("SELECT pg_backend_pid()"))
+        plain = await asyncpg.connect(database_url.replace("postgresql+asyncpg://", "postgresql://", 1))
+        try:
+            assert await plain.fetchval("SELECT pg_terminate_backend($1, 5000)", first)
+        finally:
+            await plain.close()
+        async with engine.connect() as connection:
+            second = await connection.scalar(text("SELECT pg_backend_pid()"))
+        assert second != first
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("engine_through", "timeout"),
+    [(ENGINES_THROUGH["app"], "POOL_CONNECT_SECONDS"), (ENGINES_THROUGH["heartbeat"], "HEARTBEAT_CONNECT_SECONDS")],
+    ids=ENGINES_THROUGH.keys(),
+)
+async def test_a_connection_that_stops_answering_fails_its_ping_and_is_replaced(
+    database_url: str, engine_through: Callable[[str, int], AsyncEngine], timeout: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without a timeout the ping waited as long as TCP did, minutes on a link that went quiet, and held the
+    # request, or the heartbeat (ADR-079), all that time.
+    # 1 s, not 5 or 10: short enough for the test, long enough to open a connection on a busy CI machine.
+    monkeypatch.setattr(db_module, timeout, 1.0)
+    async with stand_in_pooler(database_url) as pooler:
+        engine = engine_through(database_url, pooler.port)
+        try:
+            async with engine.connect() as connection:
+                assert await connection.scalar(text("SELECT 1")) == 1
+            pooler.silence_open_connections()
+            # Answered on a new connection: the silent one's ping timed out.
+            async with asyncio.timeout(5):
+                async with engine.connect() as connection:
+                    assert await connection.scalar(text("SELECT 1")) == 1
+        finally:
+            await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_a_ping_that_fails_for_another_reason_fails_the_checkout_without_retrying(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a dead connection is replaced; any other error is the request's to report, not one to retry in a loop,
+    # and it comes as a SQLAlchemy error, as `pool_pre_ping`'s did, so code catching `SQLAlchemyError` still does.
+    engine = create_engine(database_url)
+    calls = 0
+
+    async def refuse(self: asyncpg.Connection, query: str, *args: object, timeout: float | None = None) -> str:
+        """Stands in for asyncpg's `execute`: the server refuses the statement."""
+        nonlocal calls  # TS: lets the inner function assign the outer `calls`, as a closure in JS does by default
+        calls += 1
+        raise asyncpg.exceptions.InsufficientPrivilegeError("permission denied")
+
+    try:
+        async with engine.connect() as connection:
+            assert await connection.scalar(text("SELECT 1")) == 1
+        monkeypatch.setattr(asyncpg.Connection, "execute", refuse)
+        with pytest.raises(OperationalError) as failed:
+            async with engine.connect():
+                pass
+        assert isinstance(failed.value.orig, asyncpg.exceptions.InsufficientPrivilegeError)
+        assert calls == 1
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.anyio
