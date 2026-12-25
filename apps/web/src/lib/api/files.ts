@@ -58,7 +58,7 @@ export function mayHaveWritten(toolName: string): boolean {
   return !READ_ONLY_TOOLS.has(toolName);
 }
 
-// Not under ["sessions", id]: a run's end refetches that whole prefix, and every viewed file would be read again.
+// Not under ["sessions", id]: switching agents invalidates that whole root, and every viewed file would be read again.
 export const filesKeys = {
   all: (sessionId: string) => ["files", sessionId] as const,
   folder: (sessionId: string, path: string) => ["files", sessionId, "folder", path] as const,

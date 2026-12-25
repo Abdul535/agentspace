@@ -40,7 +40,8 @@ import { catchUpTranscript } from "./transcript";
 
 export const queryKeys = {
   // The start of every chat's own queries: the chat, its undo points and tasks. Its transcript is under a root of its
-  // own, `transcriptKey` (ADR-077), so refetching the chat never reloads every page of it.
+  // own, `transcriptKey` (ADR-077), so refetching the chat never reloads every page of it. `session(id)` is a prefix of
+  // `snapshots(id)` and `tasks(id)`: refetch or invalidate the chat alone with `exact: true`, or those come along.
   sessions: ["sessions"] as const,
   session: (id: string) => ["sessions", id] as const,
   // The chat list, one per search (ADR-076). Under a root of its own, so refetching chats never reloads its pages.
@@ -340,7 +341,7 @@ export function useUpdateSession(id: string) {
       // Refetched too: a switch adds a notice to the transcript, which the PATCH response doesn't carry; the chat's new
       // length brings it in (ADR-077). That notice is activity, so the chat may move up the list: the status says so.
       return Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.session(id) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.session(id), exact: true }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
       ]);
     },

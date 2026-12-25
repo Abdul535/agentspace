@@ -379,7 +379,8 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
             () => true,
             () => false,
           ),
-          queryClient.refetchQueries({ queryKey: queryKeys.session(sessionId) }),
+          // The chat alone: its undo points and tasks are refreshed below, and a prefix match would fetch them twice.
+          queryClient.refetchQueries({ queryKey: queryKeys.session(sessionId), exact: true }),
           // The sidebar's spinner stops, and the list shows the chat's new place and name (ADR-076).
           queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
           // Any run may have written files (a new undo point) or undone them (ADR-050).
