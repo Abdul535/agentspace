@@ -5,9 +5,10 @@ it, through the run's `RunWriter`, and every SSE stream reads from it, so a clie
 can watch from any server and resume from the last entry id it saw. The writer joins
 text and thinking pieces that come close together into one entry (ADR-078). Each
 server also has a control Stream, where other servers leave stop, steer and
-follow-up requests for the runs it drives. A doorbell list wakes an idle worker when
-a run is queued (ADR-037). Streams are read live through the process's one
-`StreamHub` read (ADR-075).
+follow-up requests for the runs it drives. Two doorbell lists, one for people's runs
+and one for background ones, wake an idle worker that can take the run just queued
+(ADR-037, ADR-088). Streams are read live through the process's one `StreamHub` read
+(ADR-075).
 """
 
 import asyncio
@@ -22,6 +23,7 @@ from redis.typing import EncodableT, FieldT
 
 from agentspace.agent.events import AgentEvent, MessageUpdateEvent
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent
+from agentspace.session.models import RunPriority
 from agentspace.stream_hub import ENTRY_ID, Feed, StreamHub
 
 REPLAY_SIZE = 10_000
@@ -275,23 +277,35 @@ class RunLog:
                 kind = cast(ControlKind, fields["kind"])
                 yield Control(id=entry_id, run=fields["run"], kind=kind, content=fields["content"])
 
-    def doorbell_key(self) -> str:
-        """The list a queued run rings, so an idle worker takes it now instead of at its next look (ADR-037 §6)."""
-        return f"{self.prefix}runs:doorbell"
+    def doorbell_key(self, priority: RunPriority) -> str:
+        """The list a queued run of `priority` rings, so an idle worker takes it now, not at its next look (ADR-088)."""
+        # People's runs keep the one key there was before (ADR-037 §6): an API and a worker from either side of a
+        # deploy still hear each other's people at once.
+        if priority == RunPriority.PERSON:
+            return f"{self.prefix}runs:doorbell"
+        return f"{self.prefix}runs:doorbell:background"
 
-    async def ring(self) -> None:
-        """Wake one idle worker; a ring nobody hears only costs latency, as idle workers look anyway."""
-        key = self.doorbell_key()
+    async def ring(self, priority: RunPriority) -> None:
+        """Wake one idle worker that can take a run of `priority`; a ring nobody hears only costs latency."""
+        key = self.doorbell_key(priority)
         async with self.redis.pipeline(transaction=True) as pipe:
             pipe.lpush(key, "1")
             pipe.ltrim(key, 0, DOORBELL_SIZE - 1)
             pipe.expire(key, KEEP_SECONDS)
             await pipe.execute()
 
-    async def wait_for_ring(self, timeout_seconds: float) -> bool:
-        """Wait up to `timeout_seconds` for a ring, taking it; True if there was one."""
-        # On the blocking client: the wait holds its connection. Returns the popped [key, value], or None on timeout.
-        return await self.reader.blpop([self.doorbell_key()], timeout=timeout_seconds) is not None
+    async def wait_for_ring(self, timeout_seconds: float, *, people_only: bool = False) -> bool:
+        """Wait up to `timeout_seconds` for the ring of a run the worker can take, taking it; True if there was one.
+
+        `people_only` (a worker whose background share is full, ADR-084) hears only people's rings, so it never takes
+        a background run's ring away from a worker that could take that run.
+        """
+        keys = [self.doorbell_key(RunPriority.PERSON)]
+        if not people_only:
+            keys.append(self.doorbell_key(RunPriority.BACKGROUND))
+        # One command however many keys: Redis pops the first key with a ring, people's first. On the blocking client,
+        # as the wait holds its connection. Returns the popped [key, value], or None on timeout.
+        return await self.reader.blpop(keys, timeout=timeout_seconds) is not None
 
     async def keep(self, owner: str) -> None:
         """Push back the expiry of `owner`'s control Stream; the server calls it while it is alive."""

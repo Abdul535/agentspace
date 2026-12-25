@@ -603,8 +603,8 @@ class RunManager:
                 ended = MessageEndEvent(message=message, seq=row.seq)
                 await self.log.append(session_id, run_id, ended, saved=row.seq + 1)
             await self.log.append(session_id, run_id, RunQueuedEvent())
-        # After the commit, so the worker it wakes finds the row.
-        await self.log.ring()
+        # After the commit, so the worker it wakes finds the row; on its priority's doorbell (ADR-088).
+        await self.log.ring(priority)
         return QueuedRun(run_id=run_id, start_id=start_id)
 
     async def check_cap(self, db: AsyncSession, user_id: str) -> None:
