@@ -702,7 +702,18 @@ def test_a_quiet_stream_gets_a_heartbeat_comment(
     # FastAPI sends `: ping` after 15 s of silence; shortened here so the test is quick.
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     session_id = client.post("/sessions", json={}).json()["id"]
-    portal(client).start_task_soon(open_gate_soon(provider))
+
+    async def open_gate_after_silence() -> None:
+        """Once the reply is parked (the stream is open and quiet), let ten ping intervals pass, then let it finish.
+
+        Counting from the parked call, not from now: on a busy machine a fixed 0.2 s ran out before the stream opened.
+        """
+        while not provider.waiting.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        provider.gate.set()
+
+    portal(client).start_task_soon(open_gate_after_silence)
     body = client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}).text
     assert ": ping" in body.splitlines()
     assert sse_events(body)[-1]["reason"] == "done"
@@ -1114,7 +1125,8 @@ def test_a_run_writer_keeps_every_event_in_order_whatever_the_timing(
 def test_a_write_that_fails_meanwhile_fails_the_runs_next_one(
     bare: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.01)
+    # Long enough that "b" is surely held back on a busy machine (parallel tests); 0.01 s let it go out at once.
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.5)
     log = runs_of(bare).log
 
     async def scenario() -> list[tuple[str, dict[str, str]]]:
@@ -1122,11 +1134,14 @@ def test_a_write_that_fails_meanwhile_fails_the_runs_next_one(
         writer = log.writer("s", "run1")
         key = log.events_key("s")
         await writer.write(text("a"))
-        await writer.write(text("b"))
         # A key of the wrong type makes Redis refuse the write that the timer starts for "b".
         await log.redis.delete(key)
         await log.redis.set(key, "not a stream")
-        await asyncio.sleep(0.1)
+        await writer.write(text("b"))
+        # Until the timer's write for "b" has been refused, rather than a fixed sleep that a busy machine outruns.
+        async with asyncio.timeout(5):
+            while writer._failed is None:
+                await asyncio.sleep(0.01)
         # Redis takes writes again, but "b" is lost: the next write fails the run rather than leave a gap behind.
         await log.redis.delete(key)
         with pytest.raises(redis.ResponseError, match="WRONGTYPE"):
