@@ -7,10 +7,12 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import Boolean, ColumnElement, Integer, Text, cast, delete, func, or_, text, tuple_, update
+from sqlalchemy import Boolean, ColumnElement, Integer, Text, cast, delete, func, insert, or_, text, tuple_, update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
+from sqlmodel.sql.expression import Select
 
 from agentspace.agent.approval import ApprovalMode
 from agentspace.agent.compaction import build_context
@@ -22,7 +24,7 @@ from agentspace.ai.messages import AssistantMessage, ThinkingLevel, UserMessage
 from agentspace.ai.provider import prepare_transcript
 from agentspace.blobs import forget_chat
 from agentspace.session.images import save_images
-from agentspace.session.models import ACTIVE_STATUSES, MessageRow, RunRow, SessionRow, utcnow
+from agentspace.session.models import ACTIVE_STATUSES, MessageRow, RunRow, SessionRow, new_message_id, utcnow
 from agentspace.tools.todo import TodoTool
 
 # Turns a stored JSON message back into the right message class by its `role` (app messages included, ADR-008).
@@ -96,6 +98,44 @@ def _role(role: str) -> ColumnElement[bool]:
 def _first_step_of(run: str) -> ColumnElement[bool]:
     """Matches the first step of playbook run `run` (ADR-057)."""
     return (_field("run") == run) & (_field("index") == "0")
+
+
+def _append_statement(
+    message_id: str, session_id: str, role: str, data: dict[str, Any], now: datetime
+) -> Select[str | None, int]:
+    """One statement that saves a message after its chat's last one and moves the chat's `updated_at` to `now`.
+
+    Reading the last message, writing the new one and bumping the chat were three statements, each a round trip (two
+    on the transaction pooler, ADR-081); as one they cost one. Returns the new message's `parent_id` and `seq`.
+    """
+    # TS: a CTE (`WITH last AS (...)`) names a subquery for the rest of the statement, like a `const` inside one SQL.
+    last = (
+        select(MessageRow.id, MessageRow.seq)
+        .where(MessageRow.session_id == session_id)
+        .order_by(col(MessageRow.seq).desc())
+        .limit(1)
+        .cte("last")
+    )
+    # Read as single values: an empty chat has no `last` row, so they are NULL and the first message gets seq 0.
+    saved = (
+        insert(MessageRow)
+        .values(
+            id=message_id,
+            session_id=session_id,
+            parent_id=select(last.c.id).scalar_subquery(),
+            seq=func.coalesce(select(last.c.seq).scalar_subquery() + 1, 0),
+            role=role,
+            data=data,
+            created_at=now,
+        )
+        # TS: RETURNING hands back columns of the written row, as Prisma's `create` resolves to the new record.
+        .returning(col(MessageRow.parent_id), col(MessageRow.seq))
+        .cte("saved")
+    )
+    touched = update(SessionRow).where(col(SessionRow.id) == session_id).values(updated_at=now).cte("touched")
+    # Postgres runs every write in a WITH whether the query reads it or not; SQLAlchemy only writes out the CTEs the
+    # query reads, so `add_cte` names this one.
+    return select(saved.c.parent_id, saved.c.seq).add_cte(touched)
 
 
 # TS: frozen=True makes instances read-only, like Readonly<T>.
@@ -627,33 +667,31 @@ class SessionStore:
         """Save a message after the session's last one and bump the session's `updated_at`.
 
         Its inline images are stored apart first (ADR-077): the row holds their ids, the message in memory keeps the
-        bytes too. With `commit=False` it is only flushed: the caller's transaction commits it with the rest of its
-        work, or rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
+        bytes too. With `commit=False` it is written but not committed: the caller's transaction commits it with the
+        rest of its work, or rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
+
+        One statement (`_append_statement`). Two writers at once both take the next `seq`: the unique
+        `(session_id, seq)` index makes the second wait for the first, then refuses it with an `IntegrityError`.
         """
-        last = (
-            await self.db.exec(
-                select(MessageRow.id, MessageRow.seq)
-                .where(MessageRow.session_id == session.id)
-                .order_by(col(MessageRow.seq).desc())
-                .limit(1)
-            )
-        ).first()
         await save_images(self.db, user_id=session.user_id, session_id=session.id, message=message)
+        # Written first, without leaning on autoflush: the image rows just added, and a new chat's own row that its
+        # first message points at (`start_child`). With nothing pending this sends nothing.
+        await self.db.flush()
+        message_id, data, now = new_message_id(), message.model_dump(mode="json"), utcnow()
+        parent_id, seq = (await self.db.exec(_append_statement(message_id, session.id, message.role, data, now))).one()
         row = MessageRow(
+            id=message_id,
             session_id=session.id,
-            parent_id=last[0] if last else None,  # TS: last ? last[0] : null
-            seq=last[1] + 1 if last else 0,
+            parent_id=parent_id,
+            seq=seq,
             role=message.role,
-            data=message.model_dump(mode="json"),
+            data=data,
+            created_at=now,
         )
-        session.updated_at = utcnow()
-        self.db.add(row)
-        self.db.add(session)
+        # The statement already wrote it: set as if read back, since a plain assignment would send an UPDATE again.
+        set_committed_value(session, "updated_at", now)
         if commit:
             await self.db.commit()
-        else:
-            # Sent but not committed, so the next `append` in the same transaction finds this one as the last.
-            await self.db.flush()
         return row
 
     async def branch(self, source: SessionRow, keep: int, *, files_tree: str | None) -> SessionRow:

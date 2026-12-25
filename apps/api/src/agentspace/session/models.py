@@ -150,6 +150,11 @@ class SessionRow(SQLModel, table=True):
         return self.parent_session_id or self.id
 
 
+def new_message_id() -> str:
+    """A new message's id, made in Python: `SessionStore.append` writes it with plain SQL, not through the ORM."""
+    return secrets.token_hex(8)
+
+
 class MessageRow(SQLModel, table=True):
     """One message of a session's transcript, stored as JSON."""
 
@@ -170,7 +175,7 @@ class MessageRow(SQLModel, table=True):
         ),
     )
 
-    id: str = Field(default_factory=lambda: secrets.token_hex(8), primary_key=True)
+    id: str = Field(default_factory=new_message_id, primary_key=True)
     # No index of its own: the unique (session_id, seq) index serves lookups by chat, and the planner then always
     # reads a page of a long chat from its end instead of sorting the whole chat (ADR-077).
     session_id: str = Field(foreign_key="sessions.id", ondelete="CASCADE")
