@@ -702,7 +702,18 @@ def test_a_quiet_stream_gets_a_heartbeat_comment(
     # FastAPI sends `: ping` after 15 s of silence; shortened here so the test is quick.
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     session_id = client.post("/sessions", json={}).json()["id"]
-    portal(client).start_task_soon(open_gate_soon(provider))
+
+    async def open_gate_after_silence() -> None:
+        """Once the reply is parked (the stream is open and quiet), let ten ping intervals pass, then let it finish.
+
+        Counting from the parked call, not from now: on a busy machine a fixed 0.2 s ran out before the stream opened.
+        """
+        while not provider.waiting.is_set():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        provider.gate.set()
+
+    portal(client).start_task_soon(open_gate_after_silence)
     body = client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}).text
     assert ": ping" in body.splitlines()
     assert sse_events(body)[-1]["reason"] == "done"

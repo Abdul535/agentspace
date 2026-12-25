@@ -12,11 +12,13 @@ Locally a shard with 4 workers took ~35 s instead of ~100 s; on CI, `-n auto` ga
 The tests were already built to run side by side: every test gets its own copy of a migrated template database and its
 own Redis key prefix, and the template's name carries the process id, so each worker makes its own (`tests/pg.py`).
 
-Running them side by side showed three tests that leaned on timing a busy machine doesn't keep:
+Running them side by side showed four tests that leaned on timing a busy machine doesn't keep:
 - `test_a_write_that_fails_meanwhile_fails_the_runs_next_one` broke the Redis key after a piece was held back, racing
   the 10 ms timer that writes it; it now breaks the key first, holds the piece for 0.5 s, and waits for the refusal.
 - `test_a_result_that_lands_while_the_users_next_prompt_runs_joins_that_run` let a background `sleep 0.3` end the
   task, which on a busy machine ended before "hi" was sent; the task now waits for a file the test creates.
+- `test_a_quiet_stream_gets_a_heartbeat_comment` opened the gate 0.2 s after it started, which on a busy runner was
+  before the stream had been quiet for a ping; it now counts the silence from the parked model call.
 - (In ADR-088's change) `until_keys` in `test_file_store.py` read every listed object, racing the background delete it
   waited for.
 
