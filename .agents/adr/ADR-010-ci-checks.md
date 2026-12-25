@@ -1,6 +1,6 @@
 # ADR-010 — CI checks on GitHub Actions, with `ty` for Python types
 
-- **Status:** Accepted
+- **Status:** Accepted; the hook running all of `pnpm check` superseded by ADR-092 (only the parts a commit's changes can break)
 - **Date:** 2026-11-20
 - **Deciders:** project owner
 

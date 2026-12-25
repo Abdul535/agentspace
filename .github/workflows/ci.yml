@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   infra:
-    name: infra (deploy script)
+    name: infra (deploy script, pre-commit scope)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,6 +29,10 @@ jobs:
       # How many tasks a deploy starts each service with, against a stand-in AWS CLI: nothing here reaches AWS.
       - name: Test
         run: bash infra/scripts/deploy-count.test.sh
+
+      # Which checks the pre-commit hook runs for a commit's paths (ADR-092).
+      - name: Pre-commit scope
+        run: bash scripts/check-changed.test.sh
 
   api:
     name: api (ruff, ty, pytest)
