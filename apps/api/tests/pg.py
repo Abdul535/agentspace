@@ -7,8 +7,8 @@ from typing import Any
 
 import asyncpg
 
-SERVER_URL = os.environ.get("AGENTSPACE_TEST_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:55322/postgres")
-"""Where test databases are made: the local Supabase from `scripts/db.sh`, or CI's Postgres service."""
+SERVER_URL = os.environ.get("AGENTSPACE_TEST_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:55432/postgres")
+"""Where test databases are made: the tests' own Postgres from `scripts/db.sh --server` (ADR-088), or CI's service."""
 PREFIX = "agentspace_test_"
 
 

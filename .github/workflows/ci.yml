@@ -92,6 +92,14 @@ jobs:
       - name: Typecheck
         run: uv run ty check --error-on-warning --output-format=github
 
+      # Every test copies and drops a database, and each DROP forces a checkpoint: with no flushes to disk it costs
+      # ~3 ms instead of ~0.5 s (ADR-088). Only `supabase_admin` may change these, through the container's socket.
+      - name: Make the test Postgres skip disk flushes
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U supabase_admin -d postgres -q
+          -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
+
       - name: Test
         run: uv run pytest
 
