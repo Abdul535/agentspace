@@ -75,9 +75,16 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
 
-      # The grep and find tools run ripgrep, and their tests call it.
+      # The grep and find tools run ripgrep, and their tests call it. The release binary, checked against its digest:
+      # ~1 s, where `apt-get update && apt-get install` took ~13 s. 15.2.0 is what dev machines run.
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -o rg.tgz https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz
+          echo "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c  rg.tgz" | sha256sum -c --quiet -
+          tar -xzf rg.tgz
+          sudo install ripgrep-15.2.0-x86_64-unknown-linux-musl/rg /usr/local/bin/rg
+          rg --version
 
       # --locked fails if uv.lock is out of date with pyproject.toml instead of quietly updating it.
       - name: Install dependencies
@@ -132,6 +139,13 @@ jobs:
       - name: API types are up to date
         run: pnpm check:api-types
 
+      # Next's build cache (compiled modules, optimized images): an unchanged page isn't compiled again.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/web/.next/cache
+          key: next-web-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/web/src/**', 'apps/web/*.ts', 'apps/web/*.mjs') }}
+          restore-keys: next-web-${{ hashFiles('pnpm-lock.yaml') }}-
+
       - name: Build
         run: pnpm --filter web build
 
@@ -159,6 +173,12 @@ jobs:
 
       - name: Typecheck
         run: pnpm --filter landing typecheck
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/landing/.next/cache
+          key: next-landing-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('apps/landing/src/**', 'apps/landing/*.ts', 'apps/landing/*.mjs') }}
+          restore-keys: next-landing-${{ hashFiles('pnpm-lock.yaml') }}-
 
       # A static export (ADR-023): fails if any route needs a server.
       - name: Build
