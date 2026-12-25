@@ -6,8 +6,8 @@
 
 ## Context
 ADR-088 split the API tests into four shards. Each shard still ran its ~335 tests one at a time, about 105 s, on a
-runner with 4 CPUs (a public repo's standard runner), and most of that time the tests wait: on Postgres, Redis, a
-subprocess or a timer, not on the CPU. Locally a shard with 4 workers took ~35 s instead of ~100 s.
+2-CPU runner, and most of that time the tests wait: on Postgres, Redis, a subprocess or a timer, not on the CPU.
+Locally a shard with 4 workers took ~35 s instead of ~100 s; on CI, `-n auto` gave 2 workers and ~50-90 s.
 
 The tests were already built to run side by side: every test gets its own copy of a migrated template database and its
 own Redis key prefix, and the template's name carries the process id, so each worker makes its own (`tests/pg.py`).
@@ -21,8 +21,9 @@ Running them side by side showed three tests that leaned on timing a busy machin
   waited for.
 
 ## Decision
-- `pytest-xdist` is a dev dependency, and CI's shards run `pytest --shard i/n -n auto --dist worksteal`: one worker
-  per CPU, and a free worker takes tests another hasn't started, so one slow test doesn't hold up its queue.
+- `pytest-xdist` is a dev dependency, and CI's shards run `pytest --shard i/n -n 4 --dist worksteal`: four workers,
+  twice the runner's CPUs since the tests mostly wait, and a free worker takes tests another hasn't started, so one
+  slow test doesn't hold up its queue.
 - `pnpm check` (the pre-commit hook) still runs the tests in one process: the shared local Postgres is the dev database
   too, and how many CPUs a laptop has varies. `-n 4` works there and can be added by hand.
 - A test that waits for something to happen waits for that thing (an event, a file, a state read through the API), not
@@ -33,8 +34,8 @@ Running them side by side showed three tests that leaned on timing a busy machin
   inside a shard share that setup.
 - **`--dist loadfile`** — keeps a file's tests on one worker, which tests don't need here and which lets the slowest
   file set the time.
-- **`-n` higher than the CPUs** — the tests mostly wait, so it may go faster still, but the timing-sensitive tests
-  above then fail more often; one per CPU keeps the load close to a developer's machine.
+- **`-n auto` (one worker per CPU)** — 2 workers on this runner, leaving the CPUs idle while tests wait.
+- **More workers still** — the timing-sensitive tests above fail more often the busier the runner; four held up.
 
 ## Consequences
 - A shard's tests take about a third as long, and a run uses fewer runner minutes than with ADR-088 alone.
