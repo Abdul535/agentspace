@@ -4,7 +4,9 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from itertools import product
 from pathlib import Path
+from typing import Any
 
 import asyncpg
 import pytest
@@ -21,7 +23,13 @@ from agentspace.config import Settings
 from agentspace.services import open_services
 from agentspace.session import db as db_module
 from agentspace.session import models  # noqa: F401  (registers the tables on SQLModel.metadata)
-from agentspace.session.db import connect_args, create_engine, create_heartbeat_engine
+from agentspace.session.db import (
+    ASYNCPG_BEGINS,
+    CappedConnection,
+    connect_args,
+    create_engine,
+    create_heartbeat_engine,
+)
 
 
 @pytest.mark.anyio
@@ -41,45 +49,114 @@ def test_supabase_hosts_get_tls_unless_the_url_says_otherwise() -> None:
     assert "ssl" not in connect_args("postgresql+asyncpg://u:p@db.abc.supabase.co/postgres?ssl=disable")
 
 
+def plain_url(database_url: str) -> str:
+    """The URL as asyncpg itself takes it, without SQLAlchemy's driver name."""
+    return database_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+async def server_default_timeout(database_url: str) -> str:
+    """`statement_timeout` as the server gives it to a connection that sets nothing."""
+    plain = await asyncpg.connect(plain_url(database_url))
+    try:
+        return await plain.fetchval("SHOW statement_timeout")
+    finally:
+        await plain.close()
+
+
+# Each engine straight to Postgres, and the app's as it goes to a transaction pooler (here Postgres's own port): no
+# statement cache, unnamed statements, `PoolerConnection`.
+CAPPED_ENGINES = {
+    "app": (lambda url: create_engine(url, statement_timeout_ms=1234), "1234ms"),
+    "app-pooler": (
+        lambda url: create_engine(url, statement_timeout_ms=1234, transaction_pooler_port=make_url(url).port),
+        "1234ms",
+    ),
+    "heartbeat": (create_heartbeat_engine, "5s"),
+}
+
+
 @pytest.mark.anyio
-async def test_a_statement_that_runs_too_long_is_cancelled(database_url: str) -> None:
-    engine = create_engine(database_url, statement_timeout_ms=100)
+@pytest.mark.parametrize("pooler", [False, True], ids=["direct", "pooler"])
+async def test_a_statement_that_runs_too_long_is_cancelled(database_url: str, pooler: bool) -> None:
+    port = make_url(database_url).port if pooler else None
+    engine = create_engine(database_url, statement_timeout_ms=100, transaction_pooler_port=port)
     try:
         async with engine.connect() as connection:
-            with pytest.raises(DBAPIError, match="statement timeout"):
+            with pytest.raises(DBAPIError, match="statement timeout") as cancelled:
                 await connection.execute(text("SELECT pg_sleep(2)"))
+            # Postgres's own cancel, as with the timeout's own statement before (ADR-095).
+            driver_error = cancelled.value.orig
+            assert driver_error is not None
+            assert isinstance(driver_error.__cause__, asyncpg.exceptions.QueryCanceledError)
     finally:
         await engine.dispose()
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("make_engine", "cap"),
-    [(lambda url: create_engine(url, statement_timeout_ms=1234), "1234ms"), (create_heartbeat_engine, "5s")],
-    ids=["app", "heartbeat"],
-)
+@pytest.mark.parametrize(("make_engine", "cap"), CAPPED_ENGINES.values(), ids=CAPPED_ENGINES.keys())
 async def test_each_transaction_sets_its_own_statement_timeout(
     database_url: str, make_engine: Callable[[str], AsyncEngine], cap: str
 ) -> None:
     # A transaction pooler hands the server connection to other clients after each transaction, and Supavisor drops
     # a timeout sent when connecting: so it is set in every transaction (SET LOCAL), never on the connection.
-    plain = await asyncpg.connect(database_url.replace("postgresql+asyncpg://", "postgresql://", 1))
-    try:
-        server_default = await plain.fetchval("SHOW statement_timeout")
-    finally:
-        await plain.close()
+    server_default = await server_default_timeout(database_url)
     engine = make_engine(database_url)
     try:
         async with engine.connect() as connection:
-            for _ in range(2):
-                assert await connection.scalar(text("SHOW statement_timeout")) == cap
-                await connection.commit()
             driver = (await connection.get_raw_connection()).driver_connection
             assert driver is not None
-            # Outside a transaction the connection still has the server's own value: nothing leaks to the next client.
-            assert await driver.fetchval("SHOW statement_timeout") == server_default
+            # Ended either way, the transaction takes its setting with it.
+            for end in (connection.commit, connection.rollback, connection.commit):
+                assert await connection.scalar(text("SHOW statement_timeout")) == cap
+                await end()
+                # Outside a transaction the connection has the server's own value: nothing leaks to the next client.
+                assert await driver.fetchval("SHOW statement_timeout") == server_default
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_every_begin_asyncpg_sends_carries_the_statement_timeout(database_url: str) -> None:
+    # The timeout rides in asyncpg's own BEGIN (`CappedConnection`), which leans on how asyncpg starts a transaction:
+    # the exact text, sent through `execute`. If an upgrade changes either, this fails instead of the cap going quiet.
+    began: list[str] = []
+
+    # TS: a class inside a function, like a class expression; it records each BEGIN before sending it.
+    class Recording(CappedConnection):
+        """A capped connection, noting each statement sent with no arguments."""
+
+        statement_timeout_ms = 1234
+
+        async def execute(self, query: str, *args: Any, timeout: float | None = None) -> str:
+            """Note it, then send it as the capped connection would."""
+            if not args:
+                began.append(query)
+            return await super().execute(query, *args, timeout=timeout)
+
+    server_default = await server_default_timeout(database_url)
+    driver = await asyncpg.connect(plain_url(database_url), connection_class=Recording)
+    try:
+        isolations = (None, "read_committed", "read_uncommitted", "repeatable_read", "serializable")
+        for isolation, readonly, deferrable in product(isolations, (False, True), (False, True)):
+            began.clear()
+            async with driver.transaction(isolation=isolation, readonly=readonly, deferrable=deferrable):
+                assert await driver.fetchval("SHOW statement_timeout") == "1234ms", (isolation, readonly, deferrable)
+            [begin, end] = began
+            assert begin in ASYNCPG_BEGINS and end == "COMMIT;"
+            assert await driver.fetchval("SHOW statement_timeout") == server_default
+        # Anything else is sent as it came: a BEGIN written by hand isn't one asyncpg tracks.
+        await driver.execute("BEGIN")
+        assert await driver.fetchval("SHOW statement_timeout") == server_default
+        await driver.execute("ROLLBACK")
+    finally:
+        await driver.close()
+
+
+def test_a_statement_timeout_postgres_would_refuse_stops_the_engine_being_made() -> None:
+    # Past its int range Postgres refuses the setting, so every transaction's BEGIN would fail: said at startup instead.
+    for bad in (0, -1, 2**31):
+        with pytest.raises(ValueError, match="statement_timeout_ms"):
+            create_engine("postgresql+asyncpg://u:p@127.0.0.1:55322/db", statement_timeout_ms=bad)
 
 
 def test_the_transaction_pooler_gets_no_cached_or_named_prepared_statements() -> None:
@@ -207,6 +284,16 @@ ENGINES_THROUGH = {
 }
 
 
+# Each engine through a stand-in pooler on `port`, and the statement timeout its transactions begin with.
+CAPPED_THROUGH = {
+    "app": (lambda url, port: create_engine(url, statement_timeout_ms=1234, transaction_pooler_port=port), 1234),
+    "heartbeat": (
+        lambda url, port: create_heartbeat_engine(make_url(url).set(port=port).render_as_string(False)),
+        5000,
+    ),
+}
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("engine_through", ENGINES_THROUGH.values(), ids=ENGINES_THROUGH.keys())
 async def test_a_pooled_connection_is_pinged_with_one_simple_query_and_nothing_prepared(
@@ -308,6 +395,30 @@ async def test_a_ping_that_fails_for_another_reason_fails_the_checkout_without_r
         assert calls == 1
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("engine_through", "cap"), CAPPED_THROUGH.values(), ids=CAPPED_THROUGH.keys())
+async def test_a_transaction_begins_and_sets_its_timeout_in_one_simple_query(
+    database_url: str, engine_through: Callable[[str, int], AsyncEngine], cap: int
+) -> None:
+    # The timeout was a statement of its own after BEGIN: prepared then run through the transaction pooler, two round
+    # trips in every transaction, a quarter of a run's trips where the database is 127 ms away (ADR-095).
+    async with stand_in_pooler(database_url) as pooler:
+        engine = engine_through(database_url, pooler.port)
+        try:
+            async with engine.connect() as connection:
+                assert await connection.scalar(text("SELECT 1")) == 1  # opens and logs in
+                await connection.commit()
+                pooler.sent.clear()
+                # SQLAlchemy still begins only when the first statement comes.
+                assert await connection.scalar(text("SELECT 2")) == 2
+                sent = frontend_messages(bytes(pooler.sent))
+        finally:
+            await engine.dispose()
+    # One simple query ("Q"): one message, one answer; nothing of it prepared.
+    assert sent[0] == (b"Q", f"BEGIN; SET LOCAL statement_timeout = {cap:d};\x00".encode())
+    assert not any(b"statement_timeout" in body for _, body in sent[1:])
 
 
 @pytest.mark.anyio
