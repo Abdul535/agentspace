@@ -92,8 +92,9 @@ jobs:
       - name: Typecheck
         run: uv run ty check --error-on-warning --output-format=github
 
+      # In parallel, one worker per core (ADR-091).
       - name: Test
-        run: uv run pytest
+        run: uv run pytest -n auto --maxprocesses 8
 
   web:
     name: web (eslint, tsc, build, API types)

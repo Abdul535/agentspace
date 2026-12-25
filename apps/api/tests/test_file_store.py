@@ -141,10 +141,15 @@ def objects(s3: Any, bucket: str) -> dict[str, bytes]:
     return {item["Key"]: s3.get_object(Bucket=bucket, Key=item["Key"])["Body"].read() for item in listed}
 
 
+def keys_in(s3: Any, bucket: str) -> set[str]:
+    """The bucket's keys; unlike `objects`, it reads none, so a delete in the background can't race it (NoSuchKey)."""
+    return {item["Key"] for item in s3.list_objects_v2(Bucket=bucket).get("Contents", [])}
+
+
 async def until_keys(s3: Any, bucket: str, keys: set[str]) -> None:
     """Wait (5 s at most) until the bucket holds exactly `keys`: objects whose rows never saved go in the background."""
     deadline = time.monotonic() + 5
-    while (found := set(objects(s3, bucket))) != keys:
+    while (found := keys_in(s3, bucket)) != keys:
         assert time.monotonic() < deadline, f"the bucket holds {found}, not {keys}"
         await asyncio.sleep(0.05)
 

@@ -16,7 +16,7 @@ uv run fastapi dev          # http://127.0.0.1:8000, docs at /docs
 Needs Postgres (ADR-027): run `pnpm dev:api` from the repo root instead, and it starts local Supabase
 in Docker and checks the shared dev database first (`scripts/db.sh`). Migrations run at startup.
 Per-session workspaces go to `data/`. Tests (`uv run pytest`) need the same server: each test gets a
-fresh copy of a database migrated once per run.
+copy of a database migrated once per run, emptied and reused by the next test (ADR-091).
 
 ## Try it
 
@@ -64,6 +64,7 @@ Production settings are in ADR-030; `AGENTSPACE_SECRET_KEY` is required there.
 
 ```bash
 uv run pytest
+uv run pytest -n auto --maxprocesses 8            # the whole suite in parallel, as `pnpm check` runs it
 uv run ruff check . && uv run ruff format .
 uv run alembic revision --autogenerate -m "..."   # after changing session/models.py
 ```

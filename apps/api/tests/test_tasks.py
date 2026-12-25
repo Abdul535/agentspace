@@ -154,8 +154,15 @@ def test_a_result_that_lands_mid_turn_goes_into_the_same_run(tmp_path: Path) -> 
 
 
 def test_a_result_that_lands_while_the_users_next_prompt_runs_joins_that_run(tmp_path: Path) -> None:
+    # The task ends only once the next prompt's model call is held: a fixed sleep raced it on a busy machine.
+    go = tmp_path / "go"
     provider = HoldingProvider(
-        [bash("sleep 0.3; echo late"), text_reply("Started."), text_reply("Hello."), text_reply("And it said late.")],
+        [
+            bash(f"until [ -e {go} ]; do sleep 0.02; done; echo late"),
+            text_reply("Started."),
+            text_reply("Hello."),
+            text_reply("And it said late."),
+        ],
         hold=frozenset({3}),
     )
     with server(tmp_path, provider) as client:
@@ -163,6 +170,7 @@ def test_a_result_that_lands_while_the_users_next_prompt_runs_joins_that_run(tmp
         prompt(client, session_id)
         post = in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}))
         wait_for(provider.waiting.is_set)
+        go.touch()
         wait_for(lambda: tasks(client, session_id)[0]["status"] == "done")
         portal(client).call(provider.gate.set)
         wait_for(lambda: "result" in post)

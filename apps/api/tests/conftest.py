@@ -2,6 +2,7 @@ import itertools
 import os
 import secrets
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 
 import pg
 import pytest
@@ -67,31 +68,52 @@ def no_inherited_git_variables(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name)
 
 
+@dataclass
+class RunDatabases:
+    """This run's migrated template, what it holds, and the used copies waiting to be handed to the next test."""
+
+    prefix: str
+    template: pg.Snapshot
+    names: Iterator[int]
+    spare: list[str] = field(default_factory=list)
+
+
 @pytest.fixture(scope="session")
-def template_database() -> Iterator[tuple[str, Iterator[int]]]:
-    """This run's migrated template database, and a counter that names each test's copy of it."""
+def template_database() -> Iterator[RunDatabases]:
+    """This run's migrated template database; each pytest-xdist worker is its own process and makes its own."""
     try:
         pg.drop_stale_databases()
     except OSError as error:
         pytest.exit(f"No Postgres at {pg.SERVER_URL} ({error}). Start it with `bash scripts/db.sh --server`.", 1)
     prefix = pg.new_run_prefix()
-    template = f"{prefix}template"
+    template_url = pg.create_database(f"{prefix}template")
     # Migrated once per run, so every test starts from this branch's schema without running Alembic itself.
-    upgrade_to_head(pg.create_database(template), SecretBox("test-secret-" * 3))
-    yield prefix, itertools.count()
+    upgrade_to_head(template_url, SecretBox("test-secret-" * 3))
+    yield RunDatabases(prefix, pg.snapshot(template_url), itertools.count())
     for (name,) in pg.run(pg.SERVER_URL, "SELECT datname FROM pg_database WHERE datname LIKE $1", f"{prefix}%"):
         pg.drop_database(name)
 
 
 @pytest.fixture(autouse=True)
-def database_url(template_database: tuple[str, Iterator[int]], monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    """A fresh, migrated database for each test (a copy of the template), which the app's Settings read."""
-    prefix, counter = template_database
-    name = f"{prefix}{next(counter)}"
-    url = pg.create_database(name, template=f"{prefix}template")
+def database_url(template_database: RunDatabases, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A migrated database in the template's state for each test, which the app's Settings read.
+
+    Emptied and reused by the next test rather than dropped: each DROP DATABASE forces a Postgres checkpoint (~0.5s),
+    which was most of the suite's time. A test that changed the schema gets its copy dropped instead.
+    """
+    databases = template_database
+    if databases.spare:
+        name = databases.spare.pop()
+        url = pg.app_url(name)
+    else:
+        name = f"{databases.prefix}{next(databases.names)}"
+        url = pg.create_database(name, template=f"{databases.prefix}template")
     monkeypatch.setenv("AGENTSPACE_DATABASE_URL", url)
     yield url
-    pg.drop_database(name)
+    if pg.reset_database(name, databases.template):
+        databases.spare.append(name)
+    else:
+        pg.drop_database(name)
 
 
 REDIS_URL = os.environ.get("AGENTSPACE_TEST_REDIS_URL", "redis://127.0.0.1:55379/0")
