@@ -1114,7 +1114,8 @@ def test_a_run_writer_keeps_every_event_in_order_whatever_the_timing(
 def test_a_write_that_fails_meanwhile_fails_the_runs_next_one(
     bare: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.01)
+    # Long enough that "b" is surely held back on a busy machine (parallel tests); 0.01 s let it go out at once.
+    monkeypatch.setattr(agentspace.run_log, "PIECE_SECONDS", 0.5)
     log = runs_of(bare).log
 
     async def scenario() -> list[tuple[str, dict[str, str]]]:
@@ -1122,11 +1123,14 @@ def test_a_write_that_fails_meanwhile_fails_the_runs_next_one(
         writer = log.writer("s", "run1")
         key = log.events_key("s")
         await writer.write(text("a"))
-        await writer.write(text("b"))
         # A key of the wrong type makes Redis refuse the write that the timer starts for "b".
         await log.redis.delete(key)
         await log.redis.set(key, "not a stream")
-        await asyncio.sleep(0.1)
+        await writer.write(text("b"))
+        # Until the timer's write for "b" has been refused, rather than a fixed sleep that a busy machine outruns.
+        async with asyncio.timeout(5):
+            while writer._failed is None:
+                await asyncio.sleep(0.01)
         # Redis takes writes again, but "b" is lost: the next write fails the run rather than leave a gap behind.
         await log.redis.delete(key)
         with pytest.raises(redis.ResponseError, match="WRONGTYPE"):

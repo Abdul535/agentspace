@@ -46,6 +46,7 @@ dev = [
     "flask-cors>=6.0.5",
     "moto[s3]>=5.2.7",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
     "ruff>=0.17.5",
     "ty>=0.0.107",
     "types-pyyaml>=6.0.12.20261113",

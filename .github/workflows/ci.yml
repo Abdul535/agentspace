@@ -1,4 +1,4 @@
-# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-088).
+# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-088, ADR-090).
 name: CI
 
 on:
@@ -113,16 +113,27 @@ jobs:
           enable-cache: true
           cache-dependency-glob: apps/api/uv.lock
 
-      # The grep and find tools run ripgrep, and their tests call it.
+      # The grep and find tools run ripgrep, and their tests call it. The release binary, checked against its pinned
+      # checksum: `apt-get update` alone took 7-17 s of every shard.
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
+        env:
+          RG: ripgrep-14.1.1-x86_64-unknown-linux-musl
+          RG_SHA256: 4cf9f2741e6c465ffdb7c26f38056a59e2a2544b51f7cc128ef28337eeae4d8e
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/$RG.tar.gz"
+          echo "$RG_SHA256  $RUNNER_TEMP/rg.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP"
+          sudo install "$RUNNER_TEMP/$RG/rg" /usr/local/bin/rg
+          rg --version
 
       - name: Install dependencies
         run: uv sync --locked
 
       # `--shard` is ours (tests/conftest.py): every n-th test, starting at this shard's; n is the matrix's size.
+      # `-n auto`: a pytest-xdist worker per CPU (4 on a public repo's runner), each with its own template database
+      # (ADR-090); worksteal hands a free worker the tests another hasn't started, so one slow test doesn't hold a queue.
       - name: Test
-        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }} -n auto --dist worksteal
 
   # The one API check branch protection requires: green only when lint and every test shard passed. Keeping the old
   # job's name means the protection rule needs no change.
