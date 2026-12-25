@@ -64,8 +64,10 @@ class Settings(BaseSettings):
     worker_background_share: float = Field(default=0.5, gt=0, le=1)
     """The share of a worker's slots background runs (schedules, background results) may hold at once, rounded down
     but at least one; the rest wait for people's runs (ADR-084). 1 lets background runs fill every slot."""
-    worker_poll_seconds: float = Field(default=2, gt=0)
-    """How long an idle worker waits for the doorbell before it looks at the queue anyway (a lost ring)."""
+    worker_poll_seconds: float = Field(default=30, gt=0, le=30)
+    """How long an idle worker waits for the doorbell before it looks at the queue anyway, in case a ring was lost
+    (ADR-088). Every queued run rings, so this only bounds a lost ring's wait; long, since each look costs a Redis
+    command and a query. At most 30: the blocking Redis client's 40 s read timeout must outlast the wait."""
     worker_metrics: Literal["off", "cloudwatch"] = "off"
     """`cloudwatch`: every worker logs the queue depth for autoscaling (ADR-037 §10), every API server its open
     streams (ADR-082), and every server the runs its sweeps end (ADR-079) and its file store's failed calls (ADR-086),

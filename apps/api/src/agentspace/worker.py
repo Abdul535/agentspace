@@ -4,10 +4,10 @@ A worker takes the next queued run while it has a free slot, people's before bac
 ones (ADR-084), builds the run's loop from the database (session, the user's key, their
 MCP servers) and hands it to the run manager, which drives it exactly as ADR-029
 describes. Background runs get only a share of its slots, so the rest are always there
-for people. An idle worker waits on the queue's doorbell, and looks at the queue anyway
-every few seconds in case a ring was lost. It runs inside the API in dev
-(`AGENTSPACE_EMBEDDED_WORKER`), or alone as `agentspace-worker` (`main` below), the same
-image with another command.
+for people. An idle worker waits on the doorbell of the runs it can take, and looks at
+the queue anyway every 30 s in case a ring was lost (ADR-088). It runs inside the API
+in dev (`AGENTSPACE_EMBEDDED_WORKER`), or alone as `agentspace-worker` (`main` below),
+the same image with another command.
 """
 
 import asyncio
@@ -301,7 +301,7 @@ class Worker:
         *,
         concurrency: int = 8,
         background_share: float = 0.5,
-        poll_seconds: float = 2.0,
+        poll_seconds: float = 30.0,
         metrics_seconds: float = 60.0,
         metrics: MetricSink | None = None,
         metrics_namespace: str = "agentspace",
@@ -393,9 +393,7 @@ class Worker:
                     continue
                 run = await self.runs.take(people_only=room == "people")
                 if run is None:
-                    # A background run that ends here frees its share again; the next look (a ring, or within
-                    # `poll_seconds`) takes the next one. Background work can wait that long.
-                    await self.until(self.runs.log.wait_for_ring(self.poll_seconds))
+                    await self.until(self.idle(room))
                     continue
                 log.info("Took run %s of session %s", run.run_id, run.session_id)
                 self.runs.start(run, self.build(run))
@@ -431,6 +429,30 @@ class Worker:
                 task.cancel()
             # Errors of the wait (a Redis blip) are logged by the caller's next round, not raised here.
             await asyncio.gather(wait, stop, return_exceptions=True)
+
+    async def idle(self, room: Literal["any", "people"]) -> None:
+        """Wait for a ring this worker can take, or for room for background runs; at most `poll_seconds` (ADR-088)."""
+        ring = self.runs.log.wait_for_ring(self.poll_seconds, people_only=room == "people")
+        if room == "any":
+            await ring
+            return
+        # Its background share is full, so it doesn't hear background rings: the end of one of its background runs
+        # (or their subagents) is what makes room for the next one, which may already be queued.
+        ended = [
+            asyncio.ensure_future(run.done.wait())
+            for run in self.runs.runs.values()
+            if run.priority == RunPriority.BACKGROUND
+        ]
+        waits = [asyncio.ensure_future(ring), *ended]
+        # TS: like `Promise.race(waits)`, except the losers are cancelled below rather than left running.
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # A cut-short `BLPOP` closes its connection (the next opens another); a ring it popped is not lost work,
+            # as the take that follows finds that run anyway.
+            for wait in waits:
+                wait.cancel()
+            await asyncio.gather(*waits, return_exceptions=True)
 
     async def slot_freed(self) -> None:
         """Wait until one of this worker's runs ends, or `poll_seconds`, whichever comes first."""

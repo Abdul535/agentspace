@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,7 @@ from transcript import transcript
 
 import agentspace.scale_in
 import agentspace.worker
+from agentspace.ai.messages import UserMessage
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.config import Settings
@@ -398,6 +400,104 @@ def test_a_full_worker_leaves_the_next_run_queued_and_a_closing_one_drains(
         portal(w2).call(provider.gate.set)
         second_post["thread"].join(5)
     assert run_statuses(second) == ["done"]
+
+
+def queue_background(client: TestClient, session_id: str) -> None:
+    """Queue a background run on the session the way a schedule's fire does, ringing its doorbell (ADR-084)."""
+    runs = runs_of(client)
+
+    async def go() -> None:
+        """Enqueue it on the app's loop, on a connection of its own."""
+        async with runs.db_factory() as db:
+            session = await db.get(SessionRow, session_id)
+            assert session is not None
+            store = SessionStore(db, session.user_id)
+            prompt = UserMessage(content="the schedule's prompt")
+            await runs.enqueue(session, store, "continue", priority=RunPriority.BACKGROUND, prompt=prompt)
+
+    portal(client).call(go)
+
+
+# Two slots, one of them for background runs (ADR-084), and a look at the queue only every 30 s (ADR-088).
+ONE_BACKGROUND_SLOT = {"worker_concurrency": 2, "worker_background_share": 0.5, "worker_poll_seconds": 30}
+
+
+def test_a_persons_run_is_taken_at_once_by_a_worker_between_its_looks(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    session_id = api.post("/sessions", json={}).json()["id"]
+    with worker(tmp_path, provider, worker_poll_seconds=30) as w:
+        # Past its first look: it waits on the doorbell, and won't look again by itself for 30 s.
+        asyncio.run(asyncio.sleep(0.5))
+        sent = time.monotonic()
+        post = prompt(api, session_id)
+        assert provider.waiting.wait(5)
+        # The prompt's ring woke it.
+        assert time.monotonic() - sent < 1
+        portal(w).call(provider.gate.set)
+        post["thread"].join(5)
+    assert run_statuses(session_id) == ["done"]
+
+
+def test_a_background_run_wakes_a_worker_that_can_take_it_not_one_whose_share_is_full(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    held, scheduled = (api.post("/sessions", json={}).json()["id"] for _ in range(2))
+    queue_background(api, held)
+    with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT) as full:
+        # It takes `held`, which stays at the gate: its background slot is full, so it waits for people's runs only.
+        assert provider.waiting.wait(5)
+        assert runs_of(full).owns(held)
+        # It waits on Redis first, so with one doorbell for both kinds the next ring would go to it.
+        asyncio.run(asyncio.sleep(0.3))
+        with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT) as free:
+            asyncio.run(asyncio.sleep(0.3))
+            sent = time.monotonic()
+            queue_background(api, scheduled)
+            # The worker with room heard it and took it, rather than finding it at its next look 30 s on.
+            wait_for(lambda: run_statuses(scheduled) == ["running"])
+            assert time.monotonic() - sent < 2
+            assert runs_of(free).owns(scheduled)
+
+
+def test_a_worker_whose_background_run_ends_takes_the_next_background_run_at_once(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    first, second = (api.post("/sessions", json={}).json()["id"] for _ in range(2))
+    queue_background(api, first)
+    with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT) as w:
+        assert provider.waiting.wait(5)
+        queue_background(api, second)
+        # Its one background slot is held: the next background run waits, though the worker has a free slot.
+        asyncio.run(asyncio.sleep(0.3))
+        assert run_statuses(second) == ["queued"]
+        ended = time.monotonic()
+        portal(w).call(provider.gate.set)
+        # The first run's end made room, and the worker looked at once rather than at its next look 30 s on.
+        wait_for(lambda: run_statuses(second) != ["queued"])
+        assert time.monotonic() - ended < 2
+        wait_for(lambda: run_statuses(first) == run_statuses(second) == ["done"])
+
+
+def test_a_closing_worker_stops_waiting_at_once_whatever_it_waits_for(
+    api: TestClient, provider: RecordingProvider, tmp_path: Path
+) -> None:
+    # Idle with room for any run: it waits on both doorbells.
+    with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT):
+        asyncio.run(asyncio.sleep(0.5))
+        closing = time.monotonic()
+    assert time.monotonic() - closing < 5
+
+    # Its background slot held: it waits on people's doorbell and on that run's end.
+    held = api.post("/sessions", json={}).json()["id"]
+    queue_background(api, held)
+    with worker(tmp_path, provider, **ONE_BACKGROUND_SLOT):
+        assert provider.waiting.wait(5)
+        asyncio.run(asyncio.sleep(0.5))
+        closing = time.monotonic()
+    assert time.monotonic() - closing < 5
+    # Not given a grace period, so the run it held ends as interrupted (ADR-030 §3).
+    assert run_statuses(held) == ["interrupted"]
 
 
 def test_a_run_whose_key_went_missing_after_queueing_ends_with_a_message_saying_so(

@@ -1,6 +1,7 @@
 # ADR-084 — People's runs first: run priorities, background runs on a share of each worker, schedules spread out
 
-- **Status:** Accepted
+- **Status:** Accepted; §3's one doorbell superseded by ADR-088 (a doorbell for each priority, and a worker whose
+  background share is full hears only people's and wakes when one of its background runs ends)
 - **Date:** 2026-12-22
 - **Deciders:** project owner (scaling to-do #10; the defaults are recorded here; supersedes in part ADR-037 §4 and
   §10 and ADR-046 §1 and §3)
