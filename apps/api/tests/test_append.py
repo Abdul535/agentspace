@@ -140,9 +140,9 @@ async def test_one_message_is_one_statement(engine: AsyncEngine, db_factory: asy
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", record)
 
-    # The timeout every transaction sets (ADR-081), then the save itself; BEGIN and COMMIT aren't statements here.
-    [timeout, save] = sent
-    assert timeout.startswith("SET LOCAL statement_timeout")
+    # Only the save itself: the statement timeout rides in the BEGIN (ADR-095), and BEGIN and COMMIT aren't
+    # statements here.
+    [save] = sent
     assert save.lstrip().startswith("WITH")
 
 

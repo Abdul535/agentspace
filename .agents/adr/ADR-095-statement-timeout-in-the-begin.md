@@ -88,6 +88,6 @@ transaction through `Transaction.start`, lazily, just before the transaction's f
 - **An asyncpg upgrade can break it**, which ADR-081 feared; the tests in §4 make that a red build, not a silent loss
   of the cap. If asyncpg ever begins differently, add its text to `ASYNCPG_BEGINS` or go back to a listener.
 - SQLAlchemy's `before_cursor_execute` no longer sees the timeout: a test counting statements counts one fewer per
-  transaction (`[timeout, save] = sent` in a test becomes `[save] = sent`).
+  transaction (`tests/test_append.py`: a message's save is now its transaction's only statement).
 - SQLAlchemy's own ping (`pool_pre_ping`, ADR-027) begins a transaction too, so it carries the setting: same message,
   no extra trip.
