@@ -46,6 +46,7 @@ dev = [
     "flask-cors>=6.0.5",
     "moto[s3]>=5.2.7",
     "pytest>=9.2.0",
+    "pytest-timeout>=2.4.0",
     "ruff>=0.17.5",
     "ty>=0.0.107",
     "types-pyyaml>=6.0.12.20261113",
@@ -56,6 +57,9 @@ entrypoint = "agentspace.main:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A hung test (a run waiting on an approval nobody gives, a broken lock) fails with every thread's stack instead of
+# stalling the suite and the commit hook for 10+ minutes; the slowest test takes ~14 s on a busy machine.
+timeout = 120
 markers = [
     "allow_two_connections(reason): the test holds two pooled DB connections in one task on purpose (tests/conftest.py)",
 ]
