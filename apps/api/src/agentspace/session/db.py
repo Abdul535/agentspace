@@ -7,7 +7,7 @@ import asyncpg
 from sqlalchemy import event
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.engine.interfaces import AdaptedConnection
-from sqlalchemy.exc import DisconnectionError
+from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -110,7 +110,9 @@ def ping_before_use(engine: AsyncEngine, timeout_seconds: float) -> None:
             await driver.execute("SELECT 1", timeout=timeout_seconds)
         except Exception as error:
             if not isinstance(error, DEAD_CONNECTION_ERRORS) and not driver.is_closed():
-                raise  # not a dead connection: surfaces to the request, as any database error does
+                # Not a dead connection: it fails the request as any database error does, as a SQLAlchemy error
+                # (what `pool_pre_ping` raised), so code that catches `SQLAlchemyError` still catches it.
+                raise OperationalError("SELECT 1", None, error) from error
             # Closed now, without the graceful goodbye SQLAlchemy would wait up to 2 s for on a silent connection.
             driver.terminate()
             # The pool discards this connection, opens a new one and hands that out instead (tried twice).

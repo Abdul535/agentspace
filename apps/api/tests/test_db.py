@@ -13,7 +13,7 @@ from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, make_url
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel import SQLModel
 
@@ -266,7 +266,8 @@ async def test_a_connection_that_stops_answering_fails_its_ping_and_is_replaced(
 ) -> None:
     # Without a timeout the ping waited as long as TCP did, minutes on a link that went quiet, and held the
     # request, or the heartbeat (ADR-079), all that time.
-    monkeypatch.setattr(db_module, timeout, 0.3)
+    # 1 s, not 5 or 10: short enough for the test, long enough to open a connection on a busy CI machine.
+    monkeypatch.setattr(db_module, timeout, 1.0)
     async with stand_in_pooler(database_url) as pooler:
         engine = engine_through(database_url, pooler.port)
         try:
@@ -285,7 +286,8 @@ async def test_a_connection_that_stops_answering_fails_its_ping_and_is_replaced(
 async def test_a_ping_that_fails_for_another_reason_fails_the_checkout_without_retrying(
     database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Only a dead connection is replaced; any other error is the request's to report, not one to retry in a loop.
+    # Only a dead connection is replaced; any other error is the request's to report, not one to retry in a loop,
+    # and it comes as a SQLAlchemy error, as `pool_pre_ping`'s did, so code catching `SQLAlchemyError` still does.
     engine = create_engine(database_url)
     calls = 0
 
@@ -299,9 +301,10 @@ async def test_a_ping_that_fails_for_another_reason_fails_the_checkout_without_r
         async with engine.connect() as connection:
             assert await connection.scalar(text("SELECT 1")) == 1
         monkeypatch.setattr(asyncpg.Connection, "execute", refuse)
-        with pytest.raises(asyncpg.exceptions.InsufficientPrivilegeError):
+        with pytest.raises(OperationalError) as failed:
             async with engine.connect():
                 pass
+        assert isinstance(failed.value.orig, asyncpg.exceptions.InsufficientPrivilegeError)
         assert calls == 1
     finally:
         await engine.dispose()

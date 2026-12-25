@@ -38,8 +38,9 @@ caller gets it.
    by the server or a pooler (`DEAD_CONNECTION_ERRORS`, or the connection reports itself closed) terminates the
    connection at once and raises SQLAlchemy's `DisconnectionError`. The pool (`_ConnectionFairy._checkout`) then
    discards that one connection, opens a new one and hands it out unpinged; it tries twice before giving up with
-   `This connection is closed`. Any other error raises unchanged and fails the checkout once, as any database error
-   fails a request. `pool_pre_ping` invalidated the whole pool when a ping found a dead connection; this replaces only
+   `This connection is closed`. Any other error fails the checkout once, as any database error fails a request,
+   raised as SQLAlchemy's `OperationalError` (the asyncpg error in `.orig`), as `pool_pre_ping`'s errors were, so code
+   that catches `SQLAlchemyError` still catches it. `pool_pre_ping` invalidated the whole pool when a ping found a dead connection; this replaces only
    the one that failed, and each other dead one fails its own ping.
 
 ## Alternatives considered
@@ -72,6 +73,10 @@ caller gets it.
   waits at most 5 s for it (ADR-079 §2's worst case gains those 5 s: a check-in still lands within 25 s once a frozen
   database answers, well inside 90). One that goes silent mid-statement still holds its caller until TCP gives up:
   that `shortcut:` stays in `create_heartbeat_engine`.
+- **A ping slower than its timeout drops a connection that was alive.** A database frozen for longer than 10 s
+  (the pool) or 5 s (the heartbeat) has its pooled connections closed one by one as they're checked out, and new ones
+  opened in their place, never more at once than the pool allows. Accepted: a connection that slow is as good as dead
+  to its request, which would otherwise wait with no bound, and the new one waits on the same database.
 - **Every checkout but a new connection's still costs one round trip.** A request that checks out twice (ADR-074's
   `release`) pays it twice.
 - **The test watch** (`tests/connection_watch.py`, ADR-074) counts the pool's second try at the same checkout as the

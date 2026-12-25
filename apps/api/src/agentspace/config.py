@@ -49,9 +49,10 @@ class Settings(BaseSettings):
 
     A false "dead" ends real work; a late one only frees a dead server's chats later. So this is far above how far
     apart a healthy server's check-ins get. They come every 5 s (`run_heartbeat_seconds`), and one that fails gives
-    up within 5 s waiting for the heartbeat's connection + 5 s opening it + 5 s for its update (`HEARTBEAT_*` in
-    `session/db.py`), the next coming 5 s later: once a frozen database answers again, a check-in lands within 20 s.
-    After a 40 s freeze (scaling to-do #7) that is 5 + 40 + 20 = 65 s since the last one at most, 25 s short of this.
+    up within 5 s waiting for the heartbeat's connection + 5 s for its ping (ADR-093) + 5 s opening a new one + 5 s
+    for its update (`HEARTBEAT_*` in `session/db.py`), the next coming 5 s later: once a frozen database answers
+    again, a check-in lands within 25 s. After a 40 s freeze (scaling to-do #7) that is 5 + 40 + 25 = 70 s since the
+    last one at most, 20 s short of this.
     """
     shutdown_grace_seconds: float = Field(default=0, ge=0)
     """On shutdown (a deploy's SIGTERM), how long running runs may go on to finish before the rest are interrupted.
