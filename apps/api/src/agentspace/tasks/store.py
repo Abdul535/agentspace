@@ -5,7 +5,7 @@ marked delivered (`mark_delivered`) in the same transaction that saves it to the
 reaches the transcript exactly once, in order with the user's own messages.
 """
 
-from sqlalchemy import func, update
+from sqlalchemy import exists, func, update
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -42,6 +42,13 @@ async def pending_results(db: AsyncSession, session_id: str) -> list[TaskResultM
         .order_by(col(TaskRow.ended_at), col(TaskRow.id))
     )
     return [result_message(row) for row in rows.all()]
+
+
+async def has_open_tasks(db: AsyncSession, session_id: str) -> bool:
+    """Whether the session has a task still running, or one ended whose result isn't in the transcript yet."""
+    # A running task's `delivered_at` is None too, so one condition covers both; `tasks_by_session` finds the rows.
+    open_task = exists().where(col(TaskRow.session_id) == session_id, col(TaskRow.delivered_at).is_(None))
+    return bool((await db.exec(select(open_task))).one())
 
 
 async def mark_delivered(db: AsyncSession, task_id: str) -> None:

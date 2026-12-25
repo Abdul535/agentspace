@@ -18,7 +18,8 @@ worker gives background runs only its share of slots (ADR-084).
 While a run is going, the user can queue messages (ADR-003 step 14): steering goes
 in after the current turn, follow-ups once the run would otherwise stop. Background tasks' results
 (ADR-055) go in at the same polls, read from Postgres, so a run on any worker gets them; a run queued
-on the session saves the ones waiting before its prompt.
+on the session saves the ones waiting before its prompt. A run whose session has no task open, and that starts
+none, skips that read (ADR-094).
 """
 
 import asyncio
@@ -74,7 +75,7 @@ from agentspace.session.models import LOCAL_USER_ID, RunKind, RunPriority, RunRo
 from agentspace.session.store import RunHistory, SessionStore, Tail
 from agentspace.stream_hub import FeedCut, StreamHub
 from agentspace.tasks.models import TaskRow
-from agentspace.tasks.store import mark_delivered, pending_results
+from agentspace.tasks.store import has_open_tasks, mark_delivered, pending_results
 from agentspace.tracing import RunTrace, Tracer
 
 log = logging.getLogger(__name__)
@@ -254,6 +255,9 @@ class ActiveRun:
     """The latest update of each running tool call, as a snapshot shows it."""
     results: ReadResults | None = None
     """Background tasks' results waiting for the model (ADR-055); set by `RunManager.start`."""
+    expects_results: bool = False
+    """Whether a background result can reach this run, so its polls read them (ADR-094): the session had a task
+    open when the run started, or the run started one. Never turned off: a result is only ever read too often."""
 
     @property
     def ended(self) -> bool:
@@ -269,7 +273,10 @@ class ActiveRun:
 
     async def waiting_results(self) -> list[AgentMessage]:
         """Background results for the model, before the user's queued messages: they ended earlier."""
-        return list(await self.results()) if self.results else []
+        # Most chats never start a task: skipping their read saves a transaction per turn (ADR-094).
+        if self.results is None or not self.expects_results:
+            return []
+        return list(await self.results())
 
     async def take_steering(self) -> list[AgentMessage]:
         """`LoopConfig.get_steering_messages` for this run."""
@@ -703,6 +710,9 @@ class RunManager:
                     history = await store.history(session_id, playbook=kind == "playbook")
                     # Stored images are only ids in a saved message (ADR-077): the model request needs their bytes.
                     await load_image_bytes(db, user_id, history.messages)
+                    # In the history's transaction, so it costs one statement, not a transaction (ADR-094). A task
+                    # still running counts: one an earlier run started can end during this one.
+                    run.expects_results = await has_open_tasks(db, session_id)
             except BaseException:
                 await self.fail(run)
                 raise
@@ -763,6 +773,13 @@ class RunManager:
                 await writer.write(event, saved=saved, pending=run.pending_tools)
 
             await loop(emit)
+
+    def expect_results(self, session_id: str) -> None:
+        """The session's run here starts a background task: from now on its polls read results (ADR-094)."""
+        # TS: `dict.get` returns None for a missing key, like `map.get`; a session with no run here has nothing to set.
+        run = self.runs.get(session_id)
+        if run is not None:
+            run.expects_results = True
 
     async def read_results(self, session_id: str) -> list[TaskResultMessage]:
         """The session's background results not yet in the transcript, on a connection of its own."""

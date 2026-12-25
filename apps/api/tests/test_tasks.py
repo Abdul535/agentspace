@@ -6,11 +6,13 @@ inside, so a result's way back (a run's poll, or a run of its own) is the one pr
 
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 
 import pg
 from fastapi.testclient import TestClient
+from sqlalchemy import event as sa_event
+from sqlalchemy.engine import Connection, Engine
 from test_runs import (
     in_background,
     make_client,
@@ -171,6 +173,36 @@ def test_a_result_that_lands_while_the_users_next_prompt_runs_joins_that_run(tmp
         # After the user's message and its reply, the result, then the model's answer to it, in the same run.
         assert roles(client, session_id)[3:] == ["assistant", "user", "assistant", "task_result", "assistant"]
         assert run_statuses(session_id) == ["done", "done"]
+
+
+def test_a_run_whose_chat_has_no_task_reads_tasks_once_whatever_its_turns(tmp_path: Path) -> None:
+    # Three tool calls, so four model turns and their polls, none of which may read the session's tasks (ADR-094).
+    calls = [
+        ToolCall(id="c1", name="write", arguments={"path": "a.md", "content": "a"}),
+        ToolCall(id="c2", name="read", arguments={"path": "a.md"}),
+        ToolCall(id="c3", name="write", arguments={"path": "b.md", "content": "b"}),
+    ]
+    provider = FakeProvider([*(tool_reply(call) for call in calls), text_reply("Saved.")])
+    reads: list[str] = []
+
+    def count(conn: Connection, cursor: object, statement: str, parameters: Sequence[object], *rest: object) -> None:
+        """Keep each statement that reads this session's tasks; sweeps by user or server don't name the session."""
+        if "FROM tasks" in statement and session_id in (parameters or ()):
+            reads.append(statement)
+
+    with server(tmp_path, provider) as client:
+        session_id = new_session(client)
+        sa_event.listen(Engine, "before_cursor_execute", count)
+        try:
+            prompt(client, session_id)
+            wait_for(lambda: idle(client, session_id))
+        finally:
+            sa_event.remove(Engine, "before_cursor_execute", count)
+
+        assert roles(client, session_id)[-1] == "assistant" and len(roles(client, session_id)) == 8
+        # The queueing's read of waiting results, then the run's one look at its start: no read per turn.
+        assert len(reads) == 2, reads
+        assert "EXISTS" in reads[1]
 
 
 def test_a_task_the_user_stops_starts_no_run_and_goes_in_before_the_next_prompt(tmp_path: Path) -> None:
