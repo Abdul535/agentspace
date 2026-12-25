@@ -26,6 +26,8 @@ from agentspace.session import models  # noqa: F401  (registers the tables on SQ
 from agentspace.session.db import (
     ASYNCPG_BEGINS,
     CappedConnection,
+    PoolerConnection,
+    capped_connection,
     connect_args,
     create_engine,
     create_heartbeat_engine,
@@ -154,9 +156,11 @@ async def test_every_begin_asyncpg_sends_carries_the_statement_timeout(database_
 
 def test_a_statement_timeout_postgres_would_refuse_stops_the_engine_being_made() -> None:
     # Past its int range Postgres refuses the setting, so every transaction's BEGIN would fail: said at startup instead.
-    for bad in (0, -1, 2**31):
+    for bad in (0, -1, 2**31, True):
         with pytest.raises(ValueError, match="statement_timeout_ms"):
             create_engine("postgresql+asyncpg://u:p@127.0.0.1:55322/db", statement_timeout_ms=bad)
+    # Named apart from its base, so a traceback shows which one ran.
+    assert capped_connection(PoolerConnection, 1).__name__ == "PoolerConnectionCapped"
 
 
 def test_the_transaction_pooler_gets_no_cached_or_named_prepared_statements() -> None:

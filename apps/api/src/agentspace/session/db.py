@@ -98,10 +98,12 @@ class PoolerConnection(CappedConnection):
 def capped_connection(base: type[CappedConnection], statement_timeout_ms: int) -> type[CappedConnection]:
     """A subclass of `base` whose transactions cancel any statement that runs longer than `statement_timeout_ms`."""
     # Checked here, when the engine is made: past Postgres's range, every transaction's BEGIN would fail.
-    if not 0 < statement_timeout_ms <= MAX_STATEMENT_TIMEOUT_MS:
+    # TS: `bool` is a subclass of `int` in Python, so `True` would pass as 1 ms without the first check.
+    if isinstance(statement_timeout_ms, bool) or not 0 < statement_timeout_ms <= MAX_STATEMENT_TIMEOUT_MS:
         raise ValueError(f"statement_timeout_ms must be 1 to {MAX_STATEMENT_TIMEOUT_MS}, got {statement_timeout_ms}")
-    # TS: `type(name, bases, fields)` makes a class at runtime, like `class extends base { static ms = … }`.
-    return type(base.__name__, (base,), {"statement_timeout_ms": statement_timeout_ms})
+    # TS: `type(name, bases, fields)` makes a class at runtime, like `class extends base { static ms = … }`. Its own
+    # name, so a traceback tells it from `base`.
+    return type(f"{base.__name__}Capped", (base,), {"statement_timeout_ms": statement_timeout_ms})
 
 
 def connect_args(
