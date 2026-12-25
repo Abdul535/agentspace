@@ -1,11 +1,12 @@
 """Database engine and connection setup: Postgres through asyncpg (ADR-027), within the connection budget (ADR-081)."""
 
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any
+from itertools import product
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import asyncpg
 from sqlalchemy import event
-from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.engine import make_url
 from sqlalchemy.engine.interfaces import AdaptedConnection
 from sqlalchemy.exc import DisconnectionError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
@@ -42,7 +43,47 @@ _FRESH = "agentspace.fresh"
 """Key in a pooled connection's `info` while it hasn't been handed out since it was opened."""
 
 
-class PoolerConnection(asyncpg.Connection):
+MAX_STATEMENT_TIMEOUT_MS = 2_147_483_647
+"""The longest statement timeout Postgres accepts (its int range): a larger one would fail every BEGIN."""
+
+# TS: a comprehension, like `product(...).map(...)`: every BEGIN asyncpg's `Transaction.start` can send, isolation
+# level, READ ONLY and DEFERRABLE in that order, each optional.
+ASYNCPG_BEGINS = frozenset(
+    f"BEGIN{isolation}{readonly}{deferrable};"
+    for isolation, readonly, deferrable in product(
+        (
+            "",
+            " ISOLATION LEVEL READ COMMITTED",
+            " ISOLATION LEVEL READ UNCOMMITTED",
+            " ISOLATION LEVEL REPEATABLE READ",
+            " ISOLATION LEVEL SERIALIZABLE",
+        ),
+        ("", " READ ONLY"),
+        ("", " DEFERRABLE"),
+    )
+)
+"""The exact texts `CappedConnection` adds the statement timeout to; any other statement passes through untouched."""
+
+
+class CappedConnection(asyncpg.Connection):
+    """asyncpg's connection, whose every transaction caps how long a statement may run, in the BEGIN's own message."""
+
+    # TS: like a `static` field; each engine gets a subclass with its own value (`capped_connection`).
+    statement_timeout_ms: ClassVar[int | None] = None
+    """None: no cap (a `PoolerConnection` made without one)."""
+
+    async def execute(self, query: str, *args: Any, timeout: float | None = None) -> str:
+        """asyncpg's `execute`; a transaction's BEGIN also sets the statement timeout for that transaction."""
+        # asyncpg's `Transaction.start` sends BEGIN through here, as a simple query (no arguments): one message, one
+        # round trip. The setting rides in the same message, so it costs no trip of its own, and SET LOCAL ends with
+        # the transaction, so nothing stays on the connection for the next client of a pooler (ADR-095).
+        if self.statement_timeout_ms is not None and not args and query in ASYNCPG_BEGINS:
+            # TS: like `${ms}` in a template string, but `:d` takes only an int, so nothing but digits reaches the SQL.
+            query = f"{query} SET LOCAL statement_timeout = {self.statement_timeout_ms:d};"
+        return await super().execute(query, *args, timeout=timeout)
+
+
+class PoolerConnection(CappedConnection):
     """asyncpg's connection, for a transaction pooler: it never changes a setting for the whole session."""
 
     # TS: `*args, **kwargs` are rest parameters, passed on as they came, like `constructor(...args) { super(...args) }`.
@@ -54,9 +95,27 @@ class PoolerConnection(asyncpg.Connection):
         self._server_caps = self._server_caps._replace(jit=False)
 
 
-def connect_args(database_url: str, connect_seconds: float = 10, *, transaction_pooler: bool = False) -> dict[str, Any]:
+def capped_connection(base: type[CappedConnection], statement_timeout_ms: int) -> type[CappedConnection]:
+    """A subclass of `base` whose transactions cancel any statement that runs longer than `statement_timeout_ms`."""
+    # Checked here, when the engine is made: past Postgres's range, every transaction's BEGIN would fail.
+    # TS: `bool` is a subclass of `int` in Python, so `True` would pass as 1 ms without the first check.
+    if isinstance(statement_timeout_ms, bool) or not 0 < statement_timeout_ms <= MAX_STATEMENT_TIMEOUT_MS:
+        raise ValueError(f"statement_timeout_ms must be 1 to {MAX_STATEMENT_TIMEOUT_MS}, got {statement_timeout_ms}")
+    # TS: `type(name, bases, fields)` makes a class at runtime, like `class extends base { static ms = … }`. Its own
+    # name, so a traceback tells it from `base`.
+    return type(f"{base.__name__}Capped", (base,), {"statement_timeout_ms": statement_timeout_ms})
+
+
+def connect_args(
+    database_url: str,
+    connect_seconds: float = 10,
+    *,
+    statement_timeout_ms: int | None = None,
+    transaction_pooler: bool = False,
+) -> dict[str, Any]:
     """asyncpg options for this URL: TLS to Supabase, and no lasting prepared statements through a transaction pooler.
 
+    `statement_timeout_ms`: Postgres cancels any statement that runs longer, set in each transaction (ADR-095).
     `transaction_pooler`: the URL is one, whatever its port; Supabase's (port 6543) is recognised by itself.
     """
     url = make_url(database_url)
@@ -75,25 +134,14 @@ def connect_args(database_url: str, connect_seconds: float = 10, *, transaction_
         args["statement_cache_size"] = 0
         args["prepared_statement_cache_size"] = 0
         args["connection_class"] = PoolerConnection
+    if statement_timeout_ms is not None:
+        # A stuck query then frees its connection, so it can't starve every other request. Set in each transaction
+        # (SET LOCAL), at its BEGIN: a setting on the connection would outlive the transaction and reach whichever
+        # client a transaction pooler hands it to next, and Supavisor drops one sent when connecting (ADR-081).
+        args["connection_class"] = capped_connection(
+            args.get("connection_class", CappedConnection), statement_timeout_ms
+        )
     return args
-
-
-def cap_statements(engine: AsyncEngine, statement_timeout_ms: int) -> None:
-    """Make Postgres cancel any statement on this engine that runs longer than `statement_timeout_ms`."""
-    # A stuck query then frees its connection, so it can't starve every other request. Set in each transaction
-    # (SET LOCAL), at its BEGIN: a setting on the connection would outlive the transaction and reach whichever
-    # client a transaction pooler hands it to next, and Supavisor drops one sent when connecting (ADR-081).
-    # TS: like `${ms}` in a template string, but `:d` takes only an int, so nothing but digits reaches the SQL.
-    sql = f"SET LOCAL statement_timeout = {statement_timeout_ms:d}"
-
-    def on_begin(connection: Connection) -> None:
-        """Runs as each transaction begins, before its first statement."""
-        connection.exec_driver_sql(sql)
-
-    # TS: like engine.on("begin", onBegin).
-    # shortcut: one statement more per transaction (two round trips on the transaction pooler, a millisecond or two in
-    # the same region); fold it into asyncpg's BEGIN if staging shows requests slowed by it.
-    event.listen(engine.sync_engine, "begin", on_begin)
 
 
 def ping_before_use(engine: AsyncEngine, timeout_seconds: float) -> None:
@@ -152,7 +200,10 @@ def create_engine(
     engine = create_async_engine(
         url,
         connect_args=connect_args(
-            database_url, POOL_CONNECT_SECONDS, transaction_pooler=transaction_pooler_port is not None
+            database_url,
+            POOL_CONNECT_SECONDS,
+            statement_timeout_ms=statement_timeout_ms,
+            transaction_pooler=transaction_pooler_port is not None,
         ),
         pool_size=pool_size,
         max_overflow=pool_size,
@@ -162,7 +213,6 @@ def create_engine(
     )
     # Replaces connections the server or a pooler dropped while they sat idle.
     ping_before_use(engine, POOL_CONNECT_SECONDS)
-    cap_statements(engine, statement_timeout_ms)
     return engine
 
 
@@ -177,7 +227,9 @@ def create_heartbeat_engine(database_url: str) -> AsyncEngine:
     """
     engine = create_async_engine(
         database_url,
-        connect_args=connect_args(database_url, HEARTBEAT_CONNECT_SECONDS),
+        connect_args=connect_args(
+            database_url, HEARTBEAT_CONNECT_SECONDS, statement_timeout_ms=HEARTBEAT_STATEMENT_TIMEOUT_MS
+        ),
         pool_size=1,
         max_overflow=0,
         pool_timeout=HEARTBEAT_POOL_WAIT_SECONDS,
@@ -188,7 +240,6 @@ def create_heartbeat_engine(database_url: str) -> AsyncEngine:
     # shortcut: one that goes silent mid-statement still holds it that long, as the statement timeout is the server's
     # (the Redis witness keeps its runs alive meanwhile); add asyncpg's `command_timeout` if seen.
     ping_before_use(engine, HEARTBEAT_CONNECT_SECONDS)
-    cap_statements(engine, HEARTBEAT_STATEMENT_TIMEOUT_MS)
     return engine
 
 
