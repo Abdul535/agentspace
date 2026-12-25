@@ -670,6 +670,9 @@ class SessionStore:
         bytes too. With `commit=False` it is written but not committed: the caller's transaction commits it with the
         rest of its work, or rolls it back (queueing a run saves the prompt with the run's row, ADR-037 §3).
 
+        Returns the saved row built in memory: the DB session doesn't track it, so don't `add` it or expect a later
+        query in the same session to hand back this object.
+
         One statement (`_append_statement`). Two writers at once both take the next `seq`: the unique
         `(session_id, seq)` index makes the second wait for the first, then refuses it with an `IntegrityError`.
         """
@@ -677,7 +680,9 @@ class SessionStore:
         # Written first, without leaning on autoflush: the image rows just added, and a new chat's own row that its
         # first message points at (`start_child`). With nothing pending this sends nothing.
         await self.db.flush()
-        message_id, data, now = new_message_id(), message.model_dump(mode="json"), utcnow()
+        message_id = new_message_id()
+        data = message.model_dump(mode="json")
+        now = utcnow()
         parent_id, seq = (await self.db.exec(_append_statement(message_id, session.id, message.role, data, now))).one()
         row = MessageRow(
             id=message_id,
