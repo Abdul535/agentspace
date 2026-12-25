@@ -1,4 +1,4 @@
-# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082).
+# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-089).
 name: CI
 
 on:
@@ -17,8 +17,35 @@ permissions:
   contents: read
 
 jobs:
+  # Which jobs a pull request can affect (ADR-089): a web-only change skips the API tests, and so on. Pushes to dev
+  # run everything. Each job below runs unless this said "false", so if this job fails, everything runs.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      api: ${{ steps.detect.outputs.api }}
+      web: ${{ steps.detect.outputs.web }}
+      landing: ${{ steps.detect.outputs.landing }}
+      infra: ${{ steps.detect.outputs.infra }}
+    steps:
+      # Depth 2: the PR's merge commit and the base branch commit it is diffed against.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Detect affected jobs
+        id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash .github/scripts/ci-changes.sh
+
   infra:
     name: infra (deploy script)
+    needs: changes
+    # A skipped job counts as passed for branch protection, so a required check never waits on a job that didn't run.
+    if: ${{ !cancelled() && needs.changes.outputs.infra != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -30,8 +57,14 @@ jobs:
       - name: Test
         run: bash infra/scripts/deploy-count.test.sh
 
+      # Which jobs a pull request runs, on throwaway git repos.
+      - name: Test CI change detection
+        run: bash .github/scripts/ci-changes.test.sh
+
   api:
     name: api (ruff, ty, pytest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.api != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The tests make their own databases on it (ADR-027): the same Postgres image local Supabase runs.
@@ -104,6 +137,8 @@ jobs:
 
   web:
     name: web (eslint, tsc, build, API types)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -151,6 +186,8 @@ jobs:
 
   landing:
     name: landing (eslint, tsc, build)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.landing != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
