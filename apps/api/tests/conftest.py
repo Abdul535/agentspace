@@ -13,6 +13,26 @@ from agentspace.encryption import SecretBox
 from agentspace.session.migrate import upgrade_to_head
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """`--shard i/n`: run only every n-th test, starting at the i-th (1-based), so CI can split the run over runners."""
+    parser.addoption("--shard", default=None, metavar="i/n", help="run only shard i of n (CI, ADR-088)")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep only this shard's tests when `--shard` is given; the rest are reported as deselected."""
+    shard: str | None = config.getoption("--shard")
+    if shard is None:
+        return
+    index, total = (int(part) for part in shard.split("/"))
+    if not 1 <= index <= total:
+        raise pytest.UsageError(f"--shard {shard}: i must be between 1 and n.")
+    # Round-robin rather than whole files: a file's slow tests sit together, and this spreads them over every shard.
+    # TS: `items[index - 1 :: total]` is `items.filter((_, i) => i % total === index - 1)`.
+    kept = items[index - 1 :: total]
+    config.hook.pytest_deselected(items=[item for i, item in enumerate(items) if i % total != index - 1])
+    items[:] = kept  # TS: `[:] =` replaces the list's contents in place, as pytest needs, rather than rebinding it
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
