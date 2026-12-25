@@ -23,9 +23,9 @@ Running them side by side showed four tests that leaned on timing a busy machine
   waited for.
 
 ## Decision
-- `pytest-xdist` is a dev dependency, and CI's shards run `pytest --shard i/n -n 4 --dist worksteal`: four workers,
-  twice the runner's CPUs since the tests mostly wait, and a free worker takes tests another hasn't started, so one
-  slow test doesn't hold up its queue.
+- `pytest-xdist` is a dev dependency, and CI's shards run `pytest --shard i/n -n auto --dist worksteal`: one worker
+  per CPU (2 on this runner), and a free worker takes tests another hasn't started, so one slow test doesn't hold up
+  its queue.
 - `pnpm check` (the pre-commit hook) still runs the tests in one process: the shared local Postgres is the dev database
   too, and how many CPUs a laptop has varies. `-n 4` works there and can be added by hand.
 - A test that waits for something to happen waits for that thing (an event, a file, a state read through the API), not
@@ -36,8 +36,10 @@ Running them side by side showed four tests that leaned on timing a busy machine
   inside a shard share that setup.
 - **`--dist loadfile`** — keeps a file's tests on one worker, which tests don't need here and which lets the slowest
   file set the time.
-- **`-n auto` (one worker per CPU)** — 2 workers on this runner, leaving the CPUs idle while tests wait.
-- **More workers still** — the timing-sensitive tests above fail more often the busier the runner; four held up.
+- **`-n 4` (twice the CPUs, since the tests mostly wait)** — tried: about 10 s faster a run, but 2 of 3 runs failed on
+  other tests that lean on timing (`test_a_command_that_does_not_exist_is_an_mcp_error[sandbox]`, which also fails
+  serially on a busy laptop, and `test_a_sandbox_shell_outlives_its_server_and_the_next_server_takes_it_over`). Worth
+  revisiting once those wait on events.
 
 ## Consequences
 - A shard's tests take about a third as long, and a run uses fewer runner minutes than with ADR-088 alone.

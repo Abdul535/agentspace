@@ -130,11 +130,10 @@ jobs:
         run: uv sync --locked
 
       # `--shard` is ours (tests/conftest.py): every n-th test, starting at this shard's; n is the matrix's size.
-      # `-n 4`: four pytest-xdist workers, each with its own template database (ADR-090). Twice the runner's 2 CPUs:
-      # the tests mostly wait on Postgres, Redis and subprocesses. worksteal hands a free worker the tests another
-      # hasn't started, so one slow test doesn't hold up a queue.
+      # `-n auto`: a pytest-xdist worker per CPU (2 on this runner), each with its own template database (ADR-090).
+      # worksteal hands a free worker the tests another hasn't started, so one slow test doesn't hold up a queue.
       - name: Test
-        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }} -n 4 --dist worksteal
+        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }} -n auto --dist worksteal
 
   # The one API check branch protection requires: green only when lint and every test shard passed. Keeping the old
   # job's name means the protection rule needs no change.
