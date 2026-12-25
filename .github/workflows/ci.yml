@@ -1,4 +1,4 @@
-# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082).
+# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-088).
 name: CI
 
 on:
@@ -30,10 +30,48 @@ jobs:
       - name: Test
         run: bash infra/scripts/deploy-count.test.sh
 
-  api:
-    name: api (ruff, ty, pytest)
+  # Lint and types need no database, so they run on their own runner, beside the test shards.
+  api-lint:
+    name: api lint (ruff, ty)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      # --locked fails if uv.lock is out of date with pyproject.toml instead of quietly updating it.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check --output-format=github .
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      - name: Typecheck
+        run: uv run ty check --error-on-warning --output-format=github
+
+  # The tests split four ways, each shard on its own runner with its own Postgres and Redis (ADR-088): every shard
+  # runs a quarter of them, one at a time as before, so the run takes about a quarter as long.
+  api-test:
+    name: api test (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      # One failing shard doesn't cancel the others: the run then shows every failing test, not only the first.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # The tests make their own databases on it (ADR-027): the same Postgres image local Supabase runs.
     # From GitHub's own registry: ECR Public refuses anonymous pulls from GitHub runners ("Data limit exceeded"), and
     # Docker Hub rate-limits them (429 Too Many Requests). Same image Supabase publishes to both.
@@ -79,21 +117,29 @@ jobs:
       - name: Install ripgrep
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep
 
-      # --locked fails if uv.lock is out of date with pyproject.toml instead of quietly updating it.
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Lint
-        run: uv run ruff check --output-format=github .
-
-      - name: Format
-        run: uv run ruff format --check .
-
-      - name: Typecheck
-        run: uv run ty check --error-on-warning --output-format=github
-
+      # `--shard` is ours (tests/conftest.py): every n-th test, starting at this shard's; n is the matrix's size.
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The one API check branch protection requires: green only when lint and every test shard passed. Keeping the old
+  # job's name means the protection rule needs no change.
+  api:
+    name: api (ruff, ty, pytest)
+    needs: [api-lint, api-test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Lint and every test shard passed
+        env:
+          LINT: ${{ needs.api-lint.result }}
+          TEST: ${{ needs.api-test.result }}
+        run: |
+          echo "lint: $LINT, tests: $TEST"
+          [ "$LINT" = success ] && [ "$TEST" = success ]
 
   web:
     name: web (eslint, tsc, build, API types)
