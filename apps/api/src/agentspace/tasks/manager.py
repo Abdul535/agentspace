@@ -144,6 +144,9 @@ class TaskManager:
             owner=self.runs.owner,
             child_session_id=child_session_id,
         )
+        # Before the row can exist, so its result can't land unread by the run that started it (ADR-094);
+        # a start refused at the cap only costs that run a few empty reads.
+        self.runs.expect_results(session.id)
         async with self.db_factory() as db:
             # Dead servers' tasks must not hold slots they will never free.
             await self.sweep(db, col(TaskRow.user_id) == session.user_id)
