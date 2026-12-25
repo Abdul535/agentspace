@@ -29,7 +29,7 @@ const CATCH_UP_PAGES = 4;
 
 /** A page of the transcript as cached: its messages, oldest first. */
 type TranscriptPage = { entries: TranscriptEntry[] };
-type TranscriptPages = InfiniteData<TranscriptPage, number | null>;
+export type TranscriptPages = InfiniteData<TranscriptPage, number | null>;
 
 /** Query key of a chat's transcript; under a root of its own, so refetching the chat never reloads its pages. */
 export const transcriptKey = (sessionId: string) => ["transcript", sessionId] as const;
