@@ -10,7 +10,7 @@ import { useCreateSession } from "@/lib/api/queries";
 // failure says why under the button (its parent lays the two out).
 export function NewSessionButton({ className }: { className?: string }) {
   const router = useRouter();
-  const create = useCreateSession();
+  const create = useCreateSession({ opensEmpty: true });
 
   return (
     <>

@@ -244,7 +244,7 @@ function AgentCard({
   const router = useRouter();
   const remove = useDeleteAgent();
   // A chat made with the agent set runs as it from its first message (ADR-059).
-  const newChat = useCreateSession();
+  const newChat = useCreateSession({ opensEmpty: true });
   const [confirming, setConfirming] = useState(false);
 
   return (
