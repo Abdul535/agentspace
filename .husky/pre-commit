@@ -1,2 +1,2 @@
-# Runs the same checks as CI (.github/workflows/ci.yml) before every commit; a failure stops the commit (ADR-010).
-pnpm check
+# Runs the CI checks (.github/workflows/ci.yml) this commit's changes can break; a failure stops the commit (ADR-010, ADR-092).
+bash scripts/check-changed.sh
