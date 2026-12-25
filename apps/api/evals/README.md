@@ -9,6 +9,7 @@ uv run agentspace-evals run --model <openrouter id>  # another model
 uv run agentspace-evals run -t file-write-hours      # one task (repeatable)
 uv run agentspace-evals run --agent oracle           # the scripted solutions: every task must pass (free)
 uv run agentspace-evals run --agent nop              # nobody answers: every task must fail (free)
+uv run agentspace-evals run -j 1                     # one trial at a time (default 4 side by side)
 ```
 
 It needs the local Postgres and Redis (`bash ../../scripts/db.sh --server`) and, for a model, `OPENROUTER_API_KEY` in

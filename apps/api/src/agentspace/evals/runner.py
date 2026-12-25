@@ -300,7 +300,9 @@ def run_step(
                 # The user types instead of clicking Allow: that is no yes, so the waiting call is denied first.
                 settle(api, session_id, task.timeout_sec, "deny", trial)
             api.send(session_id, step.message)
-    settled = settle(api, session_id, task.timeout_sec, answer, trial)
+    # Nobody acts for `nop`, so nothing can start a run or a task: the first quiet look is final.
+    quiet = 0.0 if agent.kind == "nop" else QUIET_SECONDS
+    settled = settle(api, session_id, task.timeout_sec, answer, trial, quiet)
     # A model call that failed (no credits, an outage, a spent oracle script) says nothing about the agent.
     if (failure := model_failure(api.session(session_id)["messages"])) is not None:
         raise TrialError(f"Step '{step.name}': the model call failed: {failure}")
@@ -316,8 +318,10 @@ def model_failure(messages: list[dict[str, Any]]) -> str | None:
     return None
 
 
-def settle(api: EvalApi, session_id: str, timeout: float, answer: Decision | None, trial: Trial) -> str:
-    """Wait until the chat is quiet or waits on an approval; with `answer`, answer each approval instead of stopping.
+def settle(
+    api: EvalApi, session_id: str, timeout: float, answer: Decision | None, trial: Trial, quiet: float = QUIET_SECONDS
+) -> str:
+    """Wait until the chat is quiet for `quiet` seconds or waits on an approval; with `answer`, answer each approval.
 
     Returns `quiet` or `waiting on <tool>`. Raises `TrialError` at `timeout`.
     """
@@ -337,7 +341,7 @@ def settle(api: EvalApi, session_id: str, timeout: float, answer: Decision | Non
         elif not session["running"] and api.running_tasks(session_id) == 0:
             now = trial.clock()
             quiet_since = quiet_since if quiet_since is not None else now
-            if now - quiet_since >= QUIET_SECONDS:
+            if now - quiet_since >= quiet:
                 return "quiet"
         else:
             quiet_since = None
