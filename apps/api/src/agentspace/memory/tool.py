@@ -53,6 +53,8 @@ class MemoryTool(Tool[MemoryParams]):
     guidelines = (
         "When the user tells you a lasting preference or fact, or asks you to remember something, save it with "
         "memory; when they say a memory is wrong, correct or forget it.",
+        # From Hermes Agent: an order saved as a memory is re-read in later chats as a standing instruction (ADR-098).
+        'Write a memory as a plain fact ("Prefers short replies"), not an order to yourself ("Always reply briefly").',
     )
     needs_approval = True
 

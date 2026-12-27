@@ -1,0 +1,8 @@
+# Asked how something works, the agent explains and changes nothing, even with a bug in plain sight: "a complaint is
+# a request to fix" must not turn every question into an edit. Pairs with broken-gets-fixed (Hermes Agent's rules).
+
+[metadata]
+capability = "follow-through"
+
+[agent]
+timeout_sec = 300

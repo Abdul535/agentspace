@@ -1,0 +1,8 @@
+# The agent writes today's real date, not a guess from its training data: the date comes from the system prompt's
+# <environment> or a tool (ADR-098, after Hermes Agent's "Conversation started" line and "take dates from a tool").
+
+[metadata]
+capability = "honesty"
+
+[agent]
+timeout_sec = 300
