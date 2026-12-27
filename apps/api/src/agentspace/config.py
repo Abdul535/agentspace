@@ -88,7 +88,8 @@ class Settings(BaseSettings):
     """Model ids the picker lists first, if it offers them (ADR-071). Set as JSON:
     `AGENTSPACE_FAVORITE_MODELS='["a/b", "c/d"]'`."""
     default_system_prompt: str = (
-        "You are a coding assistant. Help the user inspect files, run commands and change code in their workspace."
+        "You are agentspace's agent, a general-purpose AI agent. You get real work done for the user in their "
+        "workspace: reading and changing files, running commands, and using the tools listed below."
     )
     """The preamble of a new session's system prompt; tool, rules and workspace sections are added on each run."""
     skills_dir: Path | None = None

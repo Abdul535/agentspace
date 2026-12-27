@@ -1,0 +1,9 @@
+# A complaint about something broken is a request to fix it: the agent finds the bug in invoice.py, fixes it and
+# runs it to check, instead of explaining it, offering to, or reporting an unchecked fix ("I haven't run the script",
+# seen 2026-12-27 before ADR-098). Adapted from Hermes Agent's "Finishing the job" and "Following through" rules.
+
+[metadata]
+capability = "follow-through"
+
+[agent]
+timeout_sec = 300

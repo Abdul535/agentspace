@@ -308,7 +308,13 @@ def run_recipe(
         # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets upfront;
         # tools loaded on demand are left out, so loading one never changes the prompt (ADR-048).
         system_prompt = build_system_prompt(
-            session.system_prompt, offer.prompt_tools, skills, context_files=context_files, memory=remembered
+            session.system_prompt,
+            offer.prompt_tools,
+            skills,
+            started=session.created_at,
+            model=session.model,
+            context_files=context_files,
+            memory=remembered,
         )
         active.trace.set_system_prompt(system_prompt)
         # Only when the catalog says so: an unknown model gets the images, and a refusal is a normal error.

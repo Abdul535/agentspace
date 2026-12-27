@@ -1,0 +1,4 @@
+[
+  {"tool_calls": [{"name": "bash", "arguments": {"command": "printf '# %s\\n\\n' \"$(date -u +%Y-%m-%d)\" > journal.md && cat journal.md"}}]},
+  {"text": "Made journal.md with today's date as its first heading."}
+]

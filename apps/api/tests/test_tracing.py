@@ -107,7 +107,7 @@ def test_a_run_traces_its_model_calls_and_tool_calls_under_one_root(
     # The second call was sent the system prompt and the tool result; its streamed text marks time to first token.
     sent = attr(second, "input")
     assert [m["role"] for m in sent] == ["system", "user", "assistant", "tool_result"]
-    assert sent[0]["content"].startswith("You are a coding assistant") and "<tools>" in sent[0]["content"]
+    assert sent[0]["content"].startswith("You are agentspace's agent") and "<tools>" in sent[0]["content"]
     assert "langfuse.observation.completion_start_time" in (second.attributes or {})
 
 

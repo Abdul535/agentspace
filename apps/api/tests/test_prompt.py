@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
+
 from agentspace.agent.context_files import ContextFile
-from agentspace.agent.prompt import build_system_prompt
+from agentspace.agent.prompt import FIX_RULE, NO_FIX_RULE, build_system_prompt
 from agentspace.tools import TOOL_SETS, build_tools
 
 
@@ -10,9 +12,44 @@ def test_prompt_lists_the_tools_and_their_rules_once() -> None:
     rules = prompt.split("<rules>\n")[1].split("\n</rules>")[0].splitlines()
     assert rules[0] == "- Use bash for file operations like ls, rg, find"
     assert "- Use edit for targeted changes. Batch changes to one file in a single call." in rules
-    assert rules[-2:] == ["- Be concise in your responses", "- Show file paths clearly when working with files"]
     assert len(rules) == len(set(rules))
-    assert prompt.endswith("is refused.\n</workspace>")
+    assert prompt.endswith("is refused.\n</workspace>")  # no <environment> without a start time or model
+
+
+def section(prompt: str, name: str) -> str:
+    """The body of one tagged section of the prompt."""
+    return prompt.split(f"<{name}>\n")[1].split(f"\n</{name}>")[0]
+
+
+def test_work_and_reply_rules_follow_the_tool_rules() -> None:
+    prompt = build_system_prompt("p", build_tools(TOOL_SETS["coding"], bash=True))
+    assert prompt.index("</rules>") < prompt.index("<how_to_work>") < prompt.index("<how_to_reply>")
+    work = section(prompt, "how_to_work")
+    assert "Never make up output" in work and f"- {FIX_RULE}" in work
+    assert "answer and change nothing" in work and "they run at the same time" in work
+    reply = section(prompt, "how_to_reply")
+    assert reply.startswith("- Match the length of your reply to the ask")
+    assert reply.endswith("- Show file paths clearly when working with files.")
+
+
+def test_the_fix_rule_only_with_a_tool_that_changes_files() -> None:
+    read_only = build_system_prompt("p", build_tools(TOOL_SETS["read_only"], bash=True))
+    assert FIX_RULE not in read_only and NO_FIX_RULE in read_only
+    no_tools = section(build_system_prompt("p", []), "how_to_work")
+    # Nothing to run, fix or batch: only the honesty and answer-only rules.
+    assert FIX_RULE not in no_tools and NO_FIX_RULE not in no_tools and "same time" not in no_tools
+    assert "Never make up output" in no_tools and "<rules>\n(none)\n</rules>" in build_system_prompt("p", [])
+
+
+def test_environment_gives_the_chat_start_date_and_model() -> None:
+    started = datetime(2026, 12, 27, 23, 59, tzinfo=UTC)
+    prompt = build_system_prompt("p", [], started=started, model="anthropic/claude-haiku-5.5")
+    assert section(prompt, "environment") == (
+        "Chat started: Sunday, 27 December 2026 (UTC).\nModel: anthropic/claude-haiku-5.5"
+    )
+    assert prompt.index("</workspace>") < prompt.index("<environment>")
+    # Built from the start time, never the clock: the same chat builds the same bytes tomorrow (ADR-053).
+    assert build_system_prompt("p", [], started=started, model="anthropic/claude-haiku-5.5") == prompt
 
 
 def test_bash_hint_only_without_the_file_tools() -> None:
