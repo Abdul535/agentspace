@@ -47,7 +47,7 @@ export function Schedules() {
     : chats.isError && !chats.data
       ? `Couldn't load your chats, so there's none to pick: ${chats.error.message}`
       : needsChat
-        ? "Start a chat first: a schedule sends its prompt to one."
+        ? "Start a chat first, by sending it a message: a schedule sends its prompt to one."
         : undefined;
 
   function openForm() {

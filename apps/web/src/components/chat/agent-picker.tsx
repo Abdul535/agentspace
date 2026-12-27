@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { modelNameFor } from "@/components/chat/model-list";
+import type { SettingsEditor } from "@/components/chat/settings-editor";
 import { NewSessionButton } from "@/components/new-session-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,7 +19,7 @@ import {
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useAgents, useDefaultAgent, useModels, useUpdateSession } from "@/lib/api/queries";
+import { useAgents, useDefaultAgent, useModels } from "@/lib/api/queries";
 
 // cmdk needs a value per item; no agent id is this, so it stands for the default agent.
 const DEFAULT_VALUE = "__default__";
@@ -29,12 +30,13 @@ const DEFAULT_VALUE = "__default__";
  * the header's `AgentLabel` says which one it is.
  */
 export function AgentPicker({
-  sessionId,
+  editor: switchTo,
   agentId,
   agentName,
   running,
 }: {
-  sessionId: string;
+  /** Saves a pick: on the chat, or for the chat its first message makes (ADR-097). */
+  editor: SettingsEditor;
   agentId: string | null;
   agentName: string | null;
   running: boolean;
@@ -44,11 +46,10 @@ export function AgentPicker({
   const agents = useAgents();
   const models = useModels().data?.models;
   const defaultAgent = useDefaultAgent();
-  const switchTo = useUpdateSession(sessionId);
   const current = agents.data?.find((a) => a.id === agentId);
   const pendingName =
-    switchTo.isPending && switchTo.variables.agent_id !== undefined
-      ? (agents.data?.find((a) => a.id === switchTo.variables.agent_id)?.name ?? "Default agent")
+    switchTo.pending && switchTo.variables?.agent_id !== undefined
+      ? (agents.data?.find((a) => a.id === switchTo.variables?.agent_id)?.name ?? "Default agent")
       : null;
   const shown = pendingName ?? agentName ?? "Default agent";
   const tools = agentId ? current?.tools : defaultAgent.data?.tools;
@@ -56,7 +57,7 @@ export function AgentPicker({
   function select(value: string) {
     const next = value === DEFAULT_VALUE ? null : value;
     if (next === agentId) return setOpen(false);
-    switchTo.mutate({ agent_id: next }, { onSuccess: () => setOpen(false) });
+    switchTo.apply({ agent_id: next }, () => setOpen(false));
   }
 
   return (
@@ -69,12 +70,12 @@ export function AgentPicker({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={running || switchTo.isPending}
+                disabled={running || switchTo.pending}
                 aria-label={`Agent: ${shown}. Change which agent this chat runs as`}
               >
                 <Bot />
                 <span className="max-w-48 truncate">{shown}</span>
-                {switchTo.isPending ? <LoaderCircle className="animate-spin" /> : <ChevronsUpDown />}
+                {switchTo.pending ? <LoaderCircle className="animate-spin" /> : <ChevronsUpDown />}
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
@@ -85,9 +86,9 @@ export function AgentPicker({
         <PopoverContent align="start" className="w-80 p-0">
           <Command defaultValue={agentId ?? DEFAULT_VALUE}>
             <CommandInput placeholder="Search agents…" />
-            {switchTo.isError && (
+            {switchTo.error !== null && (
               <p role="alert" className="px-3 pt-2 text-xs text-pretty text-destructive">
-                Couldn&apos;t switch the agent: {switchTo.error.message}
+                Couldn&apos;t switch the agent: {switchTo.error}
               </p>
             )}
             <CommandList>

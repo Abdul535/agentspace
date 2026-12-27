@@ -4,11 +4,12 @@ import { ChevronsUpDown, LoaderCircle } from "lucide-react";
 import { useState } from "react";
 
 import { ModelList, modelName } from "@/components/chat/model-list";
+import type { SettingsEditor } from "@/components/chat/settings-editor";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ThinkingLevel } from "@/lib/api/client";
-import { useModels, useUpdateSession } from "@/lib/api/queries";
+import { useModels } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 
 // Every level the API takes, lightest first, with what each one asks of the model (ADR-012).
@@ -25,23 +26,23 @@ const LEVELS: { level: ThinkingLevel; label: string; hint: string }[] = [
  * The trigger reads "Sonnet 4.5 · High"; the menu lists model names (ADR-071) and sets the thinking level for the next run.
  */
 export function ModelPicker({
-  sessionId,
+  editor: update,
   model,
   thinking,
   running,
 }: {
-  sessionId: string;
+  /** Saves a pick: on the chat, or for the chat its first message makes (ADR-097). */
+  editor: SettingsEditor;
   model: string;
   thinking: ThinkingLevel;
   running: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const catalog = useModels();
-  const update = useUpdateSession(sessionId);
 
   // While a switch is on its way the trigger already shows it, with a spinner, so the click visibly landed.
-  const shownModel = update.isPending && update.variables.model ? update.variables.model : model;
-  const shownLevel = (update.isPending ? update.variables.thinking_level : undefined) ?? thinking;
+  const shownModel = (update.pending ? update.variables?.model : undefined) ?? model;
+  const shownLevel = (update.pending ? update.variables?.thinking_level : undefined) ?? thinking;
   // From every known model, not only those offered: an older chat may be on one we no longer offer.
   const info = catalog.data?.models.find((m) => m.id === shownModel);
   // Still offered when a level is set, so a session moved to a model that can't reason can turn it back off.
@@ -53,13 +54,13 @@ export function ModelPicker({
 
   function selectModel(id: string) {
     if (id === model) return setOpen(false);
-    update.mutate({ model: id }, { onSuccess: () => setOpen(false) });
+    update.apply({ model: id }, () => setOpen(false));
   }
 
   function selectLevel(level: ThinkingLevel) {
     if (level === thinking) return;
     // The menu stays open: a level is often picked right after a model.
-    update.mutate({ thinking_level: level });
+    update.apply({ thinking_level: level });
   }
 
   return (
@@ -73,7 +74,7 @@ export function ModelPicker({
                 variant="ghost"
                 size="sm"
                 className="max-w-72 min-w-0"
-                disabled={blocked !== null || update.isPending}
+                disabled={blocked !== null || update.pending}
                 aria-label={`Model: ${shortName}${offersThinking ? `, thinking ${levelLabel}` : ""}`}
                 aria-describedby={blocked ? "model-blocked-reason" : undefined}
               >
@@ -81,7 +82,7 @@ export function ModelPicker({
                 {offersThinking && shownLevel !== "off" && (
                   <span className="shrink-0 text-muted-foreground">· {levelLabel}</span>
                 )}
-                {update.isPending ? <LoaderCircle className="animate-spin" /> : <ChevronsUpDown />}
+                {update.pending ? <LoaderCircle className="animate-spin" /> : <ChevronsUpDown />}
               </Button>
             </PopoverTrigger>
           </span>
@@ -91,15 +92,14 @@ export function ModelPicker({
         </TooltipContent>
       </Tooltip>
       <PopoverContent align="start" side="top" className="w-72 gap-0 p-0">
-        {update.isError && (
+        {update.error !== null && (
           <p role="alert" className="border-b px-3 py-2 text-xs text-pretty text-destructive">
-            Couldn&apos;t {update.variables.model ? "switch the model" : "change the thinking level"}:{" "}
-            {update.error.message}
+            Couldn&apos;t {update.variables?.model ? "switch the model" : "change the thinking level"}: {update.error}
           </p>
         )}
-        <ModelList value={shownModel} onSelect={selectModel} disabled={update.isPending} />
+        <ModelList value={shownModel} onSelect={selectModel} disabled={update.pending} />
         {offersThinking ? (
-          <ThinkingLevels level={shownLevel} pending={update.isPending} onSelect={selectLevel} />
+          <ThinkingLevels level={shownLevel} pending={update.pending} onSelect={selectLevel} />
         ) : (
           <p className="border-t px-3 py-2 text-xs text-pretty text-muted-foreground">
             {info ? `${shortName} doesn't take a thinking level.` : "Thinking depends on the model."}

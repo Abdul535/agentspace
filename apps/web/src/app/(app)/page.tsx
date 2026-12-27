@@ -1,16 +1,13 @@
-import { NewSessionButton } from "@/components/new-session-button";
-import { SetupChecklist } from "@/components/setup-checklist";
+import { Suspense } from "react";
 
-// The home page with no chat open: what a chat is, the button that starts one, and any keys still to add.
+import { NewChatFromUrl } from "@/components/chat/new-chat";
+
+// The home page: a new chat's message box, made into a chat only when its first message is sent (ADR-097).
 export default function Home() {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
-      <h1 className="text-2xl font-semibold tracking-tight text-balance">Start a chat</h1>
-      <p className="max-w-sm text-pretty text-muted-foreground">
-        Each chat runs an agent on its own computer: it can run commands and read and write files there.
-      </p>
-      <NewSessionButton />
-      <SetupChecklist />
-    </div>
+    // The agent to start with comes from the URL (`?agent=`), which is only known per request.
+    <Suspense>
+      <NewChatFromUrl />
+    </Suspense>
   );
 }

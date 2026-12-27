@@ -41,6 +41,7 @@ import { modelNameFor } from "@/components/chat/model-list";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { useSessionSettings } from "@/components/chat/settings-editor";
 import { RateLimitCue } from "@/components/chat/rate-limit-cue";
 import { RetryCue } from "@/components/chat/retry-cue";
 import { NO_USAGE, SessionCost } from "@/components/chat/session-cost";
@@ -137,6 +138,10 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const terminalOpen = sidePanel === "terminal";
   // Once opened, the terminal stays mounted while another panel shows, so its shell and screen live on.
   const [terminalUsed, setTerminalUsed] = useState(false);
+  // The pickers on the message box save to this chat, each with its own change on its way.
+  const agentSettings = useSessionSettings(sessionId);
+  const modelSettings = useSessionSettings(sessionId);
+  const approvalSettings = useSessionSettings(sessionId);
   const catalog = useModels();
   const contextLimit = catalog.data?.models.find((m) => m.id === session.data?.model)?.context_length;
   // What `@` may offer in this chat: its agent's skills, and whether it can hand work to another agent (ADR-064).
@@ -655,7 +660,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
           {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
           {session.data && !parentId && !agentDeleted && length === 0 && !run.running && (
             <AgentPicker
-              sessionId={sessionId}
+              editor={agentSettings}
               agentId={session.data.agent_id ?? null}
               agentName={session.data.agent_name ?? null}
               running={busy}
@@ -695,13 +700,13 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 session.data && (
                   <>
                     <ModelPicker
-                      sessionId={sessionId}
+                      editor={modelSettings}
                       model={session.data.model}
                       thinking={session.data.thinking_level}
                       running={run.running}
                     />
                     <ApprovalModePicker
-                      sessionId={sessionId}
+                      editor={approvalSettings}
                       mode={session.data.approval_mode ?? "ask"}
                       allowed={session.data.allowed_tools ?? []}
                       running={run.running}

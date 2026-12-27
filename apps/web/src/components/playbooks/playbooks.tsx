@@ -27,14 +27,13 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { DiscardChanges, FINISH_OPEN_EDIT, useUnsavedChanges, Waits } from "@/components/unsaved-changes";
 import type { Playbook, PlaybookInput, PlaybookStep } from "@/lib/api/client";
 import {
-  useArchiveSession,
   useCreatePlaybook,
-  useCreateSession,
   useDeletePlaybook,
   usePlaybooks,
   useUpdatePlaybook,
 } from "@/lib/api/queries";
-import { HttpError, streamPlaybook } from "@/lib/api/stream";
+import { useStartChat } from "@/lib/api/start-chat";
+import { streamPlaybook } from "@/lib/api/stream";
 import { TEMPLATE_NAME } from "@/lib/commands";
 import { INPUT_NAME, LIMITS, placeholdersIn } from "@/lib/playbooks";
 import { useFlip } from "@/lib/use-flip";
@@ -158,22 +157,9 @@ export function Playbooks() {
 // `onStarted` runs just before the chat opens.
 function useStartInNewChat(onStarted: () => void) {
   const router = useRouter();
-  const create = useCreateSession();
-  const archive = useArchiveSession();
+  const startChat = useStartChat();
   return async (playbookId: string, inputs: Record<string, string>) => {
-    const session = await create.mutateAsync();
-    const abort = new AbortController();
-    try {
-      // The first event means the run is queued; the chat then attaches to it. Closing this stream never stops it.
-      await streamPlaybook(session.id, playbookId, inputs, abort.signal).next();
-    } catch (error) {
-      // A refusal (no key, too many runs) means nothing ran: hide the chat it made, so each retry doesn't leave an
-      // empty one in the sidebar. A dropped connection is left alone: the run may have started there.
-      if (error instanceof HttpError) archive.mutate(session.id);
-      throw error;
-    } finally {
-      abort.abort();
-    }
+    const session = await startChat({}, (id, signal) => streamPlaybook(id, playbookId, inputs, signal));
     onStarted();
     router.push(`/sessions/${session.id}`);
   };

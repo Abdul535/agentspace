@@ -3063,6 +3063,7 @@ export interface components {
             thinking_level?: components["schemas"]["ThinkingLevel"] | null;
             /** Title */
             title?: string | null;
+            approval_mode?: components["schemas"]["ApprovalMode"] | null;
             /** Agent Id */
             agent_id?: string | null;
         };

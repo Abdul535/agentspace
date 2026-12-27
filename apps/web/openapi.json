@@ -8516,6 +8516,16 @@
             ],
             "title": "Title"
           },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agent_id": {
             "anyOf": [
               {

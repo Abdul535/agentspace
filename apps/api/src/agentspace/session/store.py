@@ -281,6 +281,7 @@ class SessionStore:
         system_prompt: str,
         tools: list[str],
         thinking_level: ThinkingLevel = "off",
+        approval_mode: ApprovalMode = "ask",
         title: str | None = None,
         agent: AgentRow | None = None,
     ) -> SessionRow:
@@ -292,6 +293,7 @@ class SessionStore:
             system_prompt=system_prompt,
             tools=tools,
             thinking_level=thinking_level,
+            approval_mode=approval_mode,
             title=title,
             agent_id=agent.id if agent else None,
             agent_name=agent.name if agent else None,

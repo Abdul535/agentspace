@@ -3,11 +3,11 @@
 import { Check, ChevronsUpDown, LoaderCircle, ShieldAlert, ShieldCheck, Undo2 } from "lucide-react";
 import { useState } from "react";
 
+import type { SettingsEditor } from "@/components/chat/settings-editor";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ApprovalMode } from "@/lib/api/client";
-import { useUpdateSession } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 
 // The two modes (ADR-063), in the words the menu and the trigger use.
@@ -29,33 +29,33 @@ const MODES: { mode: ApprovalMode; label: string; hint: string }[] = [
  * plus the tools this chat always allows, each with "Ask again".
  */
 export function ApprovalModePicker({
-  sessionId,
+  editor: update,
   mode,
   allowed,
   running,
 }: {
-  sessionId: string;
+  /** Saves a pick: on the chat, or for the chat its first message makes (ADR-097). */
+  editor: SettingsEditor;
   mode: ApprovalMode;
   allowed: string[];
   running: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const update = useUpdateSession(sessionId);
 
   // The API refuses changes mid-run: the run read them when it started.
   const blocked = running ? "Wait for the agent to finish to change what it may do without asking" : null;
-  const shown = (update.isPending ? update.variables.approval_mode : undefined) ?? mode;
-  const removing = update.isPending ? update.variables.allowed_tools : undefined;
+  const shown = (update.pending ? update.variables?.approval_mode : undefined) ?? mode;
+  const removing = update.pending ? update.variables?.allowed_tools : undefined;
   const full = shown === "full";
   const label = MODES.find((m) => m.mode === shown)?.label ?? shown;
 
   function select(next: ApprovalMode) {
     if (next === mode) return;
-    update.mutate({ approval_mode: next });
+    update.apply({ approval_mode: next });
   }
 
   function askAgain(tool: string) {
-    update.mutate({ allowed_tools: allowed.filter((t) => t !== tool) });
+    update.apply({ allowed_tools: allowed.filter((t) => t !== tool) });
   }
 
   return (
@@ -70,11 +70,11 @@ export function ApprovalModePicker({
                 size="sm"
                 // Red only for danger (DESIGN.md): full access is the one risky state.
                 className={cn(full && "text-destructive hover:text-destructive aria-expanded:text-destructive")}
-                disabled={blocked !== null || update.isPending}
+                disabled={blocked !== null || update.pending}
                 aria-label={`Approvals: ${label}${!full && allowed.length ? `, ${allowed.length} always allowed` : ""}`}
                 aria-describedby={blocked ? "approval-blocked-reason" : undefined}
               >
-                {update.isPending ? (
+                {update.pending ? (
                   <LoaderCircle className="animate-spin" />
                 ) : full ? (
                   <ShieldAlert />
@@ -105,7 +105,7 @@ export function ApprovalModePicker({
                 type="button"
                 role="radio"
                 aria-checked={checked}
-                disabled={update.isPending}
+                disabled={update.pending}
                 onClick={() => select(m.mode)}
                 className={cn(
                   "flex items-start gap-2 border-b px-3 py-2.5 text-left transition-colors outline-none hover:bg-accent focus-visible:bg-accent disabled:opacity-60",
@@ -129,10 +129,10 @@ export function ApprovalModePicker({
             );
           })}
         </div>
-        <AlwaysAllowed allowed={allowed} full={mode === "full"} removing={removing} busy={update.isPending} onAskAgain={askAgain} />
-        {update.isError && (
+        <AlwaysAllowed allowed={allowed} full={mode === "full"} removing={removing} busy={update.pending} onAskAgain={askAgain} />
+        {update.error !== null && (
           <p role="alert" className="px-3 pb-2 text-xs text-pretty text-destructive">
-            Couldn&apos;t change the approvals: {update.error.message}
+            Couldn&apos;t change the approvals: {update.error}
           </p>
         )}
       </PopoverContent>

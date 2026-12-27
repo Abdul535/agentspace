@@ -22,7 +22,8 @@ export function mentionOptionId(index: number): string {
 
 /** What the chat may mention, from the agent it runs as (ADR-059): which skills, and whether it can hand off. */
 export type MentionRules = {
-  sessionId: string;
+  /** The chat whose files `@` offers; null before its first message makes it (ADR-097), when it has no files. */
+  sessionId: string | null;
   /** The chat's custom agent; null for the default agent. */
   agent: { id: string; name: string; skills: string[] } | null;
   /** Why this chat can't hand work to another agent, or null when it can. */
@@ -53,8 +54,8 @@ function useSettled(value: string, ms: number): string {
 /** The menu's options for `query`, files then skills then agents, and each group's loading or empty state. */
 export function useMentionOptions(query: string, open: boolean, rules: MentionRules) {
   const search = useSettled(query, 150);
-  const files = useFileSearch(rules.sessionId, search, open);
-  const skills = useSkills();
+  const files = useFileSearch(rules.sessionId ?? "", search, open && rules.sessionId !== null);
+  const skills = useSkills(open);
   const agents = useAgents(open);
 
   const fileData = files.data;
@@ -88,7 +89,7 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
         rules.agent?.id === agent.id ? "This chat already runs as this agent." : rules.handOffBlocked,
     }));
 
-  const groups: { title: string; options: MentionOption[]; state: GroupState }[] = [
+  const all: { title: string; options: MentionOption[]; state: GroupState }[] = [
     {
       title: "Files",
       options: fileOptions,
@@ -144,6 +145,8 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
       },
     },
   ];
+  // A chat not made yet has no workspace, so no Files group to show as loading or empty.
+  const groups = rules.sessionId === null ? all.filter((group) => group.title !== "Files") : all;
   const truncated = fileData?.status === "ready" && fileData.truncated;
   return { groups, options: groups.flatMap((g) => g.options), searching: files.isFetching, truncated };
 }
