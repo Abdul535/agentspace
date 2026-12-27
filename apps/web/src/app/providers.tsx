@@ -1,5 +1,6 @@
 "use client";
 
+import * as Sentry from "@sentry/nextjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { useEffect, useState } from "react";
@@ -40,7 +41,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
 
   // A session that ends outside this page (sign-out in another tab, a refresh that failed) sends us to sign in.
   useEffect(() => {
-    const listener = supabase?.auth.onAuthStateChange((event) => {
+    const listener = supabase?.auth.onAuthStateChange((event, session) => {
+      // What the browser reports to Sentry carries who it hit, by id only (ADR-096); a no-op when it's off.
+      Sentry.setUser(session ? { id: session.user.id } : null);
       if (event === "SIGNED_OUT") onSessionEnded();
     });
     return () => listener?.data.subscription.unsubscribe();

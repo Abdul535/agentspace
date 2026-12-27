@@ -95,6 +95,10 @@ if ask LANGFUSE_PUBLIC_KEY "pk-lf-" optional; then
   ask LANGFUSE_BASE_URL "https://" optional || true
 fi
 
+# Optional: Sentry error reporting (ADR-096), on only when the DSN is set. The agentspace-api project's DSN
+# (Sentry → Project Settings → Client Keys); docker-compose.yml names the environment and the release.
+ask SENTRY_DSN "https://" optional || true
+
 # Generated here and set only once: a new one makes every saved key in the database unreadable (ADR-030 §7).
 if has AGENTSPACE_SECRET_KEY; then
   echo "already set: AGENTSPACE_SECRET_KEY (never replace it)"

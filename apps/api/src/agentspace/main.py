@@ -42,6 +42,7 @@ from agentspace.preview.links import PreviewSigner
 from agentspace.preview.previews import PortWatch
 from agentspace.preview.proxy import PreviewProxy
 from agentspace.rate_limits import RateLimiter, limiter_client
+from agentspace.sentry import start_sentry
 from agentspace.services import open_services
 from agentspace.terminal.computer import Computer, NoComputer, find_computer
 from agentspace.terminal.hub import TerminalHub
@@ -199,5 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-# The app `fastapi dev` / `fastapi run` serve (see `[tool.fastapi]` in pyproject.toml).
+# The app `fastapi dev` / `fastapi run` serve (see `[tool.fastapi]` in pyproject.toml). Sentry starts first, so its
+# FastAPI integration sees the app being built; tests call `create_app` themselves and never start it.
+start_sentry(get_settings(), "api")
 app = create_app()
