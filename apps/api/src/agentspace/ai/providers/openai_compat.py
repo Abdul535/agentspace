@@ -390,12 +390,14 @@ def to_wire_messages(system_prompt: str, messages: list[Message], *, provider: s
                 entry: dict[str, Any] = {"role": "assistant", "content": message.text() or None}
                 entry.update(replay_thinking(message, provider=provider, model=model))
                 if calls := message.tool_calls():
+                    # Sorted keys: a reply reloaded from JSONB has its arguments' keys reordered, and unsorted
+                    # they'd send other bytes than in the run that made them, missing the prompt cache (ADR-053).
                     # TS: calls.map((call) => ({ id: call.id, type: "function", function: {...} }))
                     entry["tool_calls"] = [
                         {
                             "id": call.id,
                             "type": "function",
-                            "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+                            "function": {"name": call.name, "arguments": json.dumps(call.arguments, sort_keys=True)},
                         }
                         for call in calls
                     ]

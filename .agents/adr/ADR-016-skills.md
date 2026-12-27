@@ -1,6 +1,6 @@
 # ADR-016 — Skills: a shared folder, listed in the prompt, read on demand
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by ADR-099 (the system prompt, skills list included, is built on a chat's first run and frozen)
 - **Date:** 2026-11-21
 - **Deciders:** project owner
 

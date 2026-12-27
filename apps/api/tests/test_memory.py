@@ -238,15 +238,18 @@ def test_a_second_run_reuses_the_chats_pick_so_its_prompt_stays_the_same(tmp_pat
     assert first == second and "Added between the runs." not in second
 
 
-def test_a_forgotten_memory_leaves_the_prompt_of_the_chat_that_had_picked_it(tmp_path: Path) -> None:
-    client, provider = app(tmp_path, [text_reply("One."), text_reply("Two.")])
+def test_a_forgotten_memory_stays_in_its_chats_frozen_prompt_and_leaves_new_chats(tmp_path: Path) -> None:
+    client, provider = app(tmp_path, [text_reply("One."), text_reply("Two."), text_reply("Three.")])
     with client:
         saved = add(client)
         chat = new_chat(client)
         send(client, chat, "first")
         client.delete(f"/memories/{saved['id']}", headers=ALICE)
         send(client, chat, "second")
-    assert FACT in provider.contexts[0].system_prompt and FACT not in provider.contexts[1].system_prompt
+        send(client, new_chat(client), "third")
+    # The open chat's prompt is frozen (ADR-099), so its prompt cache holds; a new chat no longer sees it.
+    first, second, other = (c.system_prompt for c in provider.contexts)
+    assert first == second and FACT in second and FACT not in other
 
 
 def test_a_secret_saved_through_the_tool_is_refused_and_the_model_is_told_why(tmp_path: Path) -> None:
@@ -264,6 +267,8 @@ def test_a_chat_memory_shows_only_in_its_own_chat(tmp_path: Path) -> None:
     with client:
         chat = new_chat(client)
         send(client, chat, "Let's use Postgres.")
+        # The agent saw its own save; its prompt picks the memory up when rebuilt, here for another model (ADR-099).
+        client.patch(f"/sessions/{chat}", json={"model": "openai/gpt-5-mini"}, headers=ALICE)
         send(client, chat, "Go on.")
         send(client, new_chat(client), "Something else.")
     assert "We picked Postgres" in provider.contexts[2].system_prompt

@@ -125,6 +125,21 @@ def test_the_prefix_is_the_same_bytes_on_the_next_turn() -> None:
     assert without_breakpoints(second["messages"])[: len(old)] == old
 
 
+def test_a_tool_call_reloaded_with_its_keys_reordered_sends_the_same_bytes() -> None:
+    # A run holds the arguments in the model's key order; the next run reloads them from JSONB, which reorders
+    # an object's keys (shortest first). Both must send the same bytes, or every new message misses the cache.
+    def asked(arguments: dict[str, Any]) -> list:
+        call = ToolCall(id="c1", name="edit", arguments=arguments)
+        return [
+            UserMessage(content="Fix the bug"),
+            AssistantMessage(provider="openrouter", model=CLAUDE, content=[call], stop_reason="tool_use"),
+        ]
+
+    in_run = {"path": "a.py", "edits": [{"old_text": "1", "new_text": "2"}]}
+    reloaded = {"path": "a.py", "edits": [{"new_text": "2", "old_text": "1"}]}
+    assert json.dumps(body(CLAUDE, asked(in_run))) == json.dumps(body(CLAUDE, asked(reloaded)))
+
+
 def test_after_compaction_the_head_still_hits_and_the_breakpoint_moves_to_the_summary() -> None:
     before = body(CLAUDE, turn_two())
     # Compaction (ADR-009) swaps old turns for a summary: everything after the system prompt changes.

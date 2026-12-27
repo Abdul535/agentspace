@@ -1,6 +1,6 @@
 # ADR-041 — Context files: the project's AGENTS.md and CLAUDE.md in the system prompt
 
-- **Status:** Accepted (built 2026-12-14)
+- **Status:** Accepted (built 2026-12-14); superseded in part by ADR-099 (the prompt, context files included, is built on a chat's first run and frozen)
 - **Date:** 2026-12-14
 - **Deciders:** project owner
 

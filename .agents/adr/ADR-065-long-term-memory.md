@@ -1,6 +1,6 @@
 # ADR-065 — Long-term memory: three layers in Postgres, a `memory` tool, a reflector, and a budgeted recall
 
-- **Status:** Accepted (built 2026-12-16)
+- **Status:** Accepted (built 2026-12-16); §4 superseded in part by ADR-099 (the memory section is frozen with the chat's prompt: edits and forgotten memories reach it at the next rebuild)
 - **Date:** 2026-12-16
 - **Deciders:** project owner
 - **Number:** the brief asked for ADR-063, but ADR-063 (composer controls) was already merged and ADR-064 is held by
