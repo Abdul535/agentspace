@@ -413,6 +413,19 @@ def test_full_access_is_saved_and_the_next_run_does_not_ask_until_it_is_turned_b
         post["thread"].join(10)
 
 
+def test_a_chat_made_with_full_access_runs_its_first_message_without_asking_or_a_notice(tmp_path: Path) -> None:
+    provider = bash_then_done("a")
+    with server(tmp_path, provider) as client:
+        # A chat made on its first message (ADR-097) takes the mode the user picked before sending.
+        session = client.post("/sessions", json={"approval_mode": "full"}).json()
+        assert session["approval_mode"] == "full"
+        events = sse_events(client.post(f"/sessions/{session['id']}/messages", json={"content": "go"}).text)
+        assert not any(e["type"] == "tool_approval_request" for e in events)
+        # Nothing was switched, so the transcript holds no notice ahead of the first message.
+        assert [m["role"] for m in transcript(client, session["id"])][0] == "user"
+        assert client.post("/sessions", json={"approval_mode": "yolo"}).status_code == 422
+
+
 def test_an_unknown_approval_mode_is_refused(tmp_path: Path) -> None:
     with server(tmp_path, bash_then_done()) as client:
         session_id = client.post("/sessions", json={}).json()["id"]

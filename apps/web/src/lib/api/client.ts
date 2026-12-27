@@ -64,6 +64,10 @@ type Schemas = components["schemas"];
 export type SessionListItem = Schemas["SessionListItem"];
 export type SessionStatus = Schemas["SessionStatus"];
 export type SessionDetail = Schemas["SessionDetail"];
+/** The settings a new chat starts with; each left out takes the default (ADR-097). */
+export type SessionCreate = Schemas["SessionCreate"];
+/** A chat as `POST /sessions` and `PATCH` return it: its settings, without what `GET` adds. */
+export type SessionPublic = Schemas["SessionPublic"];
 /** What a chat's replies cost, summed by the server through `through` messages (ADR-077). */
 export type SessionUsage = Schemas["SessionUsage"];
 export type BranchPublic = Schemas["BranchPublic"];

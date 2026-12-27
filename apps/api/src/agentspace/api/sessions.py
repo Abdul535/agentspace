@@ -70,6 +70,9 @@ class SessionCreate(BaseModel):
     thinking_level: ThinkingLevel | None = None
     """How hard the model thinks; "off" (the model's own default) when left out."""
     title: str | None = None
+    approval_mode: ApprovalMode | None = None
+    """Whether risky tools ask first; "ask" when left out. Set here so a chat made on its first message (ADR-097)
+    starts with what the user picked, with no PATCH and no switch notice before that message."""
     agent_id: str | None = None
     """One of the caller's agents to run as (ADR-059); its instructions and allow-lists replace `system_prompt` and
     `tool_set`, and its model is the default. None: the built-in default agent."""
@@ -300,6 +303,7 @@ async def create_session(body: SessionCreate, store: StoreDep, settings: Setting
         system_prompt=agent.instructions if agent else body.system_prompt or settings.default_system_prompt,
         tools=agent_session_tools() if agent else list(TOOL_SETS[body.tool_set or settings.default_tool_set]),
         thinking_level=body.thinking_level or "off",
+        approval_mode=body.approval_mode or "ask",
         title=body.title,
         agent=agent,
     )

@@ -1,7 +1,7 @@
 "use client";
 
 import { Bot, Copy, Loader2, MessageSquarePlus, Pencil, Plus, Trash2 } from "lucide-react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useState } from "react";
 
 import { AgentForm, type AgentOrigin, type AgentValues } from "@/components/agents/agent-form";
@@ -13,7 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { FINISH_OPEN_EDIT, Waits } from "@/components/unsaved-changes";
 import type { Agent, DefaultAgent } from "@/lib/api/client";
-import { useAgents, useCreateSession, useDefaultAgent, useDeleteAgent, useModels } from "@/lib/api/queries";
+import { useAgents, useDefaultAgent, useDeleteAgent, useModels } from "@/lib/api/queries";
 
 // What the page is editing: nothing, a saved agent, or a new one with its starting values.
 type Editing = null | { kind: "edit"; id: string } | { kind: "new"; values: AgentValues; origin: AgentOrigin };
@@ -241,10 +241,7 @@ function AgentCard({
   onEdit: () => void;
   onDuplicate: () => void;
 }) {
-  const router = useRouter();
   const remove = useDeleteAgent();
-  // A chat made with the agent set runs as it from its first message (ADR-059).
-  const newChat = useCreateSession({ opensEmpty: true });
   const [confirming, setConfirming] = useState(false);
 
   return (
@@ -262,30 +259,16 @@ function AgentCard({
         </div>
         <div className="flex shrink-0 gap-1">
           <Tooltip>
-            {/* A span keeps the tooltip working while the button is disabled for the pending start. */}
+            {/* The home page's message box, set to this agent; the chat is made by its first message (ADR-097). */}
             <TooltipTrigger asChild>
-              <span tabIndex={newChat.isPending ? 0 : undefined}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={newChat.isPending}
-                  onClick={() =>
-                    newChat.mutate(agent.id, { onSuccess: (session) => router.push(`/sessions/${session.id}`) })
-                  }
-                  aria-label={`New chat with ${agent.name}`}
-                >
-                  {newChat.isPending ? (
-                    <Loader2 className="animate-spin" data-icon="inline-start" />
-                  ) : (
-                    <MessageSquarePlus data-icon="inline-start" />
-                  )}
-                  {newChat.isPending ? "Opening…" : "New chat"}
-                </Button>
-              </span>
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/?agent=${encodeURIComponent(agent.id)}`} aria-label={`New chat with ${agent.name}`}>
+                  <MessageSquarePlus data-icon="inline-start" />
+                  New chat
+                </Link>
+              </Button>
             </TooltipTrigger>
-            <TooltipContent side="top">
-              {newChat.isPending ? "Opening a new chat…" : `Start a chat that runs as ${agent.name}`}
-            </TooltipContent>
+            <TooltipContent side="top">{`Start a chat that runs as ${agent.name}`}</TooltipContent>
           </Tooltip>
           <Waits reason={waits}>
             <Button variant="ghost" size="sm" onClick={onEdit} disabled={waits !== null} aria-label={`Edit ${agent.name}`}>
@@ -322,11 +305,6 @@ function AgentCard({
           )}
         </div>
       </div>
-      {newChat.isError && (
-        <p role="alert" className="border-t px-4 py-2 text-sm text-pretty text-destructive">
-          Couldn&apos;t start a chat with {agent.name}: {newChat.error.message}
-        </p>
-      )}
       {confirming && (
         <div className="flex items-center justify-end gap-2 border-t p-3">
           <span className="mr-auto text-xs text-pretty text-muted-foreground">

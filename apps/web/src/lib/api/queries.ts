@@ -29,6 +29,7 @@ import {
   type SkillUpdate,
   type ScheduleCreate,
   type ScheduleStatus,
+  type SessionCreate,
   type SessionDetail,
   type ApprovalMode,
   type ImageInput,
@@ -36,7 +37,7 @@ import {
 } from "./client";
 import { mcpAdminHeaders } from "./mcp-admin-token";
 import { pollAfter } from "./rate-limit";
-import { catchUpTranscript, transcriptKey, type TranscriptPages } from "./transcript";
+import { catchUpTranscript } from "./transcript";
 
 export const queryKeys = {
   // The start of every chat's own queries: the chat, its undo points and tasks. Its transcript is under a root of its
@@ -66,15 +67,6 @@ export const queryKeys = {
   snapshots: (id: string) => ["sessions", id, "snapshots"] as const,
   tasks: (id: string) => ["sessions", id, "tasks"] as const,
 };
-
-// Caches what a chat just made by `POST /sessions` must hold: no messages, undo points or tasks, so its page opens
-// without asking. Fresh as set, so mounting doesn't refetch; a run's refreshes replace them as usual. Not for a chat
-// something may already run in (a playbook's) or one copied from another (a branch): theirs aren't empty.
-function seedEmptyChat(queryClient: QueryClient, sessionId: string) {
-  queryClient.setQueryData<TranscriptPages>(transcriptKey(sessionId), { pages: [{ entries: [] }], pageParams: [null] });
-  queryClient.setQueryData(queryKeys.snapshots(sessionId), []);
-  queryClient.setQueryData(queryKeys.tasks(sessionId), []);
-}
 
 /** Chats in a page of the list; the API allows up to 100. */
 export const CHAT_PAGE_SIZE = 50;
@@ -295,20 +287,19 @@ export function useStopTask(sessionId: string) {
   });
 }
 
-// Makes a chat; given an agent's id, the chat runs as that agent from its first message (ADR-059). The status is
-// asked for again: the new chat moved the list's version, so the sidebar lists it. `opensEmpty` is for a caller that
-// opens the chat before anything runs in it: its empty transcript, undo points and tasks are cached, not fetched.
-export function useCreateSession({ opensEmpty = false }: { opensEmpty?: boolean } = {}) {
+// Makes a chat with the settings picked before its first message; left out, a setting takes the default (ADR-059,
+// ADR-097). The status is asked for again, not waited on: the new chat moved the list's version, so the sidebar lists
+// it, and the caller opens the chat meanwhile.
+export function useCreateSession() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (agentId?: string) => {
-      const { data, error } = await api.POST("/sessions", { body: agentId ? { agent_id: agentId } : {} });
+    mutationFn: async (settings: SessionCreate = {}) => {
+      const { data, error } = await api.POST("/sessions", { body: settings });
       if (error) throw new Error(errorMessage(error));
       return data;
     },
-    onSuccess: (session) => {
-      if (opensEmpty) seedEmptyChat(queryClient, session.id);
-      return queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
     },
   });
 }
@@ -361,9 +352,11 @@ export function useUpdateSession(id: string) {
   });
 }
 
-// Skills on the shared shelf; the API rescans on every request, so refetch on each mount and window focus.
-export function useSkills() {
+// Skills on the shared shelf; the API rescans on every request, so refetch on each mount and window focus. `enabled`
+// false waits until they're shown, e.g. the `@` menu opening, so a chat doesn't rescan the shelf just by opening.
+export function useSkills(enabled = true) {
   return useQuery({
+    enabled,
     queryKey: queryKeys.skills,
     queryFn: async () => {
       const { data, error } = await api.GET("/skills");

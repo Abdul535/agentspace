@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils";
 // The chip icon for each kind of mention (ADR-064).
 const MENTION_ICONS = { file: FileText, skill: BookOpen, agent: Bot } as const;
 // Stands in when mentions are off, so the options hook is always called the same way.
-const EMPTY_RULES: MentionRules = { sessionId: "", agent: null, handOffBlocked: null };
+const EMPTY_RULES: MentionRules = { sessionId: null, agent: null, handOffBlocked: null };
 
 // The server's limits (ADR-015), checked here too so the user hears about them before sending.
 const MAX_IMAGES = 5;
@@ -58,9 +58,10 @@ function readAsDataUrl(file: File): Promise<string> {
 }
 
 // What the attach button's tooltip says: what it does, or why it's off right now.
-function attachHint(canAttach: boolean, running: boolean): string {
+function attachHint(canAttach: boolean, running: boolean, sending: boolean): string {
   if (!canAttach) return "This model can't see images. Pick one that can in the model menu.";
   if (running) return "Images go with your next prompt. Wait for this run to finish.";
+  if (sending) return "Your message is on its way. Wait for the chat to open.";
   return "Attach images (or paste or drop them)";
 }
 
@@ -85,6 +86,7 @@ export function Composer({
   onQueue,
   onStop,
   stopping = false,
+  sending = false,
   blockedReason = null,
   controls,
   images,
@@ -104,6 +106,8 @@ export function Composer({
   onStop: () => void;
   /** Stop was pressed and the server hasn't confirmed it yet: the button spins and can't be pressed again. */
   stopping?: boolean;
+  /** The message sent is on its way to a chat being made for it (ADR-097): the box shows it read-only, Send spins. */
+  sending?: boolean;
   /** Why nothing can be sent right now (e.g. no API key saved), shown on the send button; null when it can. */
   blockedReason?: string | null;
   /** Settings for the next message, shown under the input; nothing when left out. */
@@ -138,9 +142,10 @@ export function Composer({
   const mentionOpen = mention !== null && mentionDismissed !== mentionKey;
   const mentionMenu = useMentionOptions(mention?.query ?? "", mentionOpen, mentionRules ?? EMPTY_RULES);
   const mentionActive = Math.min(active, Math.max(mentionMenu.options.length - 1, 0));
-  const attachable = canAttach && !running;
+  const attachable = canAttach && !running && !sending;
   const canSend =
     !running &&
+    !sending &&
     !blockedReason &&
     !expand.isPending &&
     (value.trim().length > 0 || images.length > 0 || mentions.length > 0);
@@ -204,7 +209,7 @@ export function Composer({
 
   // Sends the text and images, or queues the text alone while a run is going; a command is expanded first.
   async function submit(kind: QueueKind) {
-    if (expand.isPending) return;
+    if (expand.isPending || sending) return;
     let content = value.trim();
     if (!running && blockedReason) return;
     // Checked on the untrimmed text: a leading space is how the user sends "/something" as plain text.
@@ -252,6 +257,7 @@ export function Composer({
                 size="icon-xs"
                 variant="secondary"
                 className="absolute -top-1.5 -right-1.5 rounded-full shadow-sm after:absolute after:-inset-2"
+                disabled={sending}
                 aria-label={`Remove attached image ${index + 1}`}
                 onClick={() => setImages((current) => current.filter((_, i) => i !== index))}
               >
@@ -280,6 +286,7 @@ export function Composer({
                   size="icon-xs"
                   variant="ghost"
                   className="relative size-5 after:absolute after:-inset-2"
+                  disabled={sending}
                   aria-label={`Remove mention ${pickLabel(pick)}`}
                   onClick={() => {
                     onMentionsChange?.(mentions.filter((m) => pickKey(m) !== pickKey(pick)));
@@ -318,7 +325,7 @@ export function Composer({
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
           if (!attachable) {
-            setAttachError(attachHint(canAttach, running));
+            setAttachError(attachHint(canAttach, running, sending));
             return;
           }
           void addFiles([...event.dataTransfer.files]);
@@ -363,7 +370,7 @@ export function Composer({
           ref={textarea}
           value={value}
           // Read-only while a command expands, so nothing typed meanwhile is lost when the input clears.
-          readOnly={expand.isPending}
+          readOnly={expand.isPending || sending}
           role={menuOpen || mentionOpen ? "combobox" : undefined}
           aria-expanded={menuOpen || mentionOpen ? true : undefined}
           aria-controls={
@@ -449,7 +456,9 @@ export function Composer({
             running
               ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done. Esc stops it."
               : mentionRules
-                ? "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
+                ? mentionRules.sessionId === null
+                  ? "Ask the agent… Type / for saved prompts, @ to mention a skill or agent."
+                  : "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
                 : "Ask the agent to read or write files… Type / for your saved prompts."
           }
           aria-label="Message"
@@ -476,14 +485,14 @@ export function Composer({
             </span>
           </TooltipTrigger>
           <TooltipContent side="top" id={attachable ? undefined : "attach-disabled-reason"}>
-            {attachHint(canAttach, running)}
+            {attachHint(canAttach, running, sending)}
           </TooltipContent>
         </Tooltip>
         {/* One button for Send and Stop, so a run starting or ending swaps its icon in place instead of popping a new
             button in. A span keeps the tooltip working: a disabled button gets no hover events. */}
         <Tooltip>
           <TooltipTrigger asChild>
-            <span className="absolute right-2 bottom-2" tabIndex={!running && blockedReason ? 0 : undefined}>
+            <span className="absolute right-2 bottom-2" tabIndex={!running && (blockedReason || sending) ? 0 : undefined}>
               <Button
                 type={running ? "button" : "submit"}
                 size="icon"
@@ -498,30 +507,34 @@ export function Composer({
                     ? stopping
                       ? "Stopping the agent"
                       : "Stop the agent"
-                    : expand.isPending
-                      ? "Filling in your command"
-                      : "Send"
+                    : sending
+                      ? "Starting your chat"
+                      : expand.isPending
+                        ? "Filling in your command"
+                        : "Send"
                 }
-                aria-describedby={!running && blockedReason ? "send-blocked-reason" : undefined}
+                aria-describedby={!running && (blockedReason || sending) ? "send-blocked-reason" : undefined}
               >
-                <SwapIcon shown={!running && !expand.isPending}>
+                <SwapIcon shown={!running && !expand.isPending && !sending}>
                   <ArrowUp />
                 </SwapIcon>
                 <SwapIcon shown={running && !stopping}>
                   <Square className="fill-current" />
                 </SwapIcon>
-                <SwapIcon shown={stopping || (!running && expand.isPending)}>
+                <SwapIcon shown={stopping || (!running && (expand.isPending || sending))}>
                   <Loader2 className="animate-spin" />
                 </SwapIcon>
               </Button>
             </span>
           </TooltipTrigger>
-          <TooltipContent side="top" id={!running && blockedReason ? "send-blocked-reason" : undefined}>
+          <TooltipContent side="top" id={!running && (blockedReason || sending) ? "send-blocked-reason" : undefined}>
             {running
               ? stopping
                 ? "Stopping the agent…"
                 : "Stop the agent (Esc)"
-              : (blockedReason ??
+              : sending
+                ? "Starting your chat…"
+                : (blockedReason ??
                 (expand.isPending
                   ? "Filling in your command…"
                   : canSend
