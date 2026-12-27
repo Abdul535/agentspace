@@ -6,14 +6,15 @@ Staging runs on one DigitalOcean VPS (`178.128.104.130`) with Docker Compose (AD
 ```
 browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (grey cloud) → VPS
             VPS: Caddy :443 → api :8000 ─┐
-                                 worker ─┴→ Supabase (staging) + Upstash (staging) + Daytona (each user's key)
+                                 worker ─┼→ redis (on the VPS, ADR-097)
+                                         └→ Supabase (staging) + Daytona (each user's key)
 ```
 
 | File | Job | When |
 |---|---|---|
 | `setup.sh` | Runs on the server: swap, Docker check, secrets into `/opt/agentspace/app.env`. | Once, and to add a missing secret |
 | `deploy.sh` | Runs on your laptop: build → send over SSH → migrate → restart → check `/health`. | Every release |
-| `docker-compose.yml` | What runs: `api`, `worker`, `caddy`, and the one-off `migrate`. | Copied by `deploy.sh` |
+| `docker-compose.yml` | What runs: `api`, `worker`, `redis`, `caddy`, and the one-off `migrate`. | Copied by `deploy.sh` |
 | `Caddyfile` | HTTPS for `api-staging.hackerlab.network`. | Copied by `deploy.sh` |
 
 ## First time
@@ -23,8 +24,7 @@ browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (
 2. **Firewall.** In DigitalOcean → Networking → Firewalls, allow inbound `22` (SSH), `80` and `443` only, and apply
    it to the droplet.
 3. **SSH.** Check `ssh root@178.128.104.130` logs in with your key, without a password.
-4. **Setup.** Have the staging values ready: the Supabase session pooler URL, the Upstash `rediss://` URL, and
-   optionally a staging Langfuse project's keys and the Sentry `agentspace-api` DSN (ADR-096). (Users bring their
+4. **Setup.** Have the staging values ready: the Supabase session pooler URL, and optionally a staging Langfuse project's keys and the Sentry `agentspace-api` DSN (ADR-096). (Users bring their
    own Daytona keys, ADR-072.) Then:
    ```sh
    scp infra/vps/setup.sh root@178.128.104.130:/tmp/ && ssh -t root@178.128.104.130 bash /tmp/setup.sh
@@ -50,6 +50,7 @@ To try a branch before it's merged: `STAGING_ANY_COMMIT=1 infra/vps/deploy.sh`.
 |---|---|
 | See what's running | `docker compose ps` |
 | Read logs | `docker compose logs -f --tail 100 api worker` |
+| Look inside Redis | `docker compose exec redis redis-cli` (e.g. `info memory`, `dbsize`) |
 | Change a secret | edit `app.env`, then `docker compose up -d --force-recreate api worker` |
 | Restart everything | `docker compose restart` |
 | Go back one deploy | `docker images agentspace-api`, set `TAG=` in `.env` to the older tag, then `docker compose up -d` (only if no migration was added since) |
