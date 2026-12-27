@@ -11,7 +11,7 @@ from test_memory import FACT, add, app, new_chat, send, services_of
 
 from agentspace.agent.events import ContextFileNote
 from agentspace.agent.frozen_prompt import FrozenPrompt, frozen_prompt, prompt_key
-from agentspace.agent.messages import CompactionSummaryMessage
+from agentspace.agent.messages import CompactionSummaryMessage, PromptState
 from agentspace.ai.messages import UserMessage
 from agentspace.ai.providers.fake import text_reply
 
@@ -39,9 +39,9 @@ class Builder:
     def __init__(self, text: str) -> None:
         self.text, self.calls = text, 0
 
-    async def __call__(self) -> tuple[str, list[ContextFileNote]]:
+    async def __call__(self) -> tuple[str, list[ContextFileNote], PromptState]:
         self.calls += 1
-        return self.text, [ContextFileNote(path="AGENTS.md", status="loaded")]
+        return self.text, [ContextFileNote(path="AGENTS.md", status="loaded")], PromptState(instructions="i")
 
 
 # --- The key and the reuse rule ---
@@ -65,20 +65,22 @@ def test_the_key_changes_with_the_model_the_listed_tools_and_a_compaction_and_no
 async def test_a_saved_prompt_for_the_same_key_is_reused_without_building() -> None:
     store = MemoryStore(FrozenPrompt(key="k", text="old"))
     build = Builder("new")
-    assert (await frozen_prompt(store, "k", build)).text == "old"
+    prompt, built = await frozen_prompt(store, "k", build)
+    assert prompt.text == "old" and not built
     assert build.calls == 0 and store.saves == 0
 
 
 @pytest.mark.anyio
 async def test_another_key_builds_and_saves_a_new_prompt() -> None:
     store = MemoryStore(FrozenPrompt(key="k", text="old"))
-    prompt = await frozen_prompt(store, "k2", Builder("new"))
-    assert prompt.text == "new" and store.saved == prompt and store.saves == 1
+    prompt, built = await frozen_prompt(store, "k2", Builder("new"), at=7)
+    assert built and prompt.text == "new" and store.saved == prompt and store.saves == 1
+    assert prompt.at == 7 and prompt.state.instructions == "i"
 
 
 @pytest.mark.anyio
 async def test_a_store_that_fails_never_fails_the_run() -> None:
-    prompt = await frozen_prompt(MemoryStore(broken=True), "k", Builder("built"))
+    prompt, _ = await frozen_prompt(MemoryStore(broken=True), "k", Builder("built"))
     assert prompt.text == "built" and prompt.context_files[0].path == "AGENTS.md"
 
 

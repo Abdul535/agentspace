@@ -18,6 +18,7 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Index,
+    Integer,
     LargeBinary,
     SmallInteger,
     String,
@@ -194,11 +195,20 @@ class SessionPromptRow(SQLModel, table=True):
     __tablename__ = "session_prompts"
 
     session_id: str = Field(foreign_key="sessions.id", primary_key=True, ondelete="CASCADE")
+    # Server defaults, so rows saved before these columns existed still load; their old key rebuilds them anyway.
+    prompt_id: str = Field(default="", sa_column=Column(String, nullable=False, server_default=text("''")))
+    """Names this build of the prompt; prompt-change notes say which build they update (ADR-100)."""
     key: str
     """What the prompt was built for (`frozen_prompt.prompt_key`); a run whose key differs builds a new one."""
     text: str
     context_files: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
     """The `ContextFileNote`s of the files in `text`, so a run that reuses it shows what the agent follows."""
+    state: dict[str, Any] = Field(
+        default_factory=dict, sa_column=Column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    )
+    """The `PromptState` of `text`: what the agent was told, to work out what changed since (ADR-100)."""
+    at: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default=text("0")))
+    """The transcript position the prompt was built at."""
     updated_at: datetime = Field(default_factory=utcnow)
 
 

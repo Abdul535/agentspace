@@ -77,6 +77,8 @@ export type NoticeMessage = Schemas["NoticeMessage"];
 export type CompactionSummaryMessage = Schemas["CompactionSummaryMessage"];
 export type FileUndoMessage = Schemas["FileUndoMessage"];
 export type MemoryRecallMessage = Schemas["MemoryRecallMessage"];
+// What changed after a chat's system prompt was frozen, told to the agent with the next message (ADR-100).
+export type PromptChangeMessage = Schemas["PromptChangeMessage"];
 // Background tasks (ADR-055): one as the task panel lists it, and its result as the transcript keeps it.
 export type Task = Schemas["TaskPublic"];
 export type TaskResultMessage = Schemas["TaskResultMessage"];

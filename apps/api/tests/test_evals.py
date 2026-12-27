@@ -34,6 +34,8 @@ from agentspace.evals.runner import (
     Trial,
     TrialError,
     TrialResult,
+    checkout_database_url,
+    eval_database,
     model_failure,
     read_reward,
     settle,
@@ -152,6 +154,34 @@ def test_setup_skills_are_read_as_the_users_own(tmp_path: Path) -> None:
         ("meeting-notes", "Our notes format.", "Start with DRAFT.\n")
     ]
     assert load_task(write(tmp_path / "no-skills", ONE_STEP)).skills == ()
+    # The one step of a one-step task shares the task's folder, but its skills are saved once, before it.
+    assert task.steps[0].skills == ()
+
+
+def test_a_steps_own_setup_skills_belong_to_that_step_only(tmp_path: Path) -> None:
+    skill = "---\nname: meeting-notes\ndescription: Our notes format.\n---\n\nStart with DRAFT.\n"
+    task = load_task(
+        write(tmp_path / "mid-chat", {**TWO_STEPS, "steps/allow/setup/skills/meeting-notes/SKILL.md": skill})
+    )
+    ask, allow = task.steps
+    assert task.skills == () and ask.skills == ()
+    assert [(s.name, s.body) for s in allow.skills] == [("meeting-notes", "Start with DRAFT.\n")]
+
+
+def test_a_steps_setup_memories_add_or_edit_a_memory(tmp_path: Path) -> None:
+    lines = "Likes short answers.\n\nPrefers British English. => Prefers American English.\n"
+    task = load_task(write(tmp_path / "mid-chat", {**TWO_STEPS, "steps/allow/setup/memories.txt": lines}))
+    ask, allow = task.steps
+    assert ask.memories == ()
+    assert [(m.content, m.replaces) for m in allow.memories] == [
+        ("Likes short answers.", None),
+        ("Prefers American English.", "Prefers British English."),
+    ]
+
+
+def test_a_setup_memory_edit_with_one_side_empty_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(TaskError, match="both sides"):
+        load_task(write(tmp_path / "mid-chat", {**TWO_STEPS, "steps/allow/setup/memories.txt": " => New text.\n"}))
 
 
 def test_a_setup_skill_the_app_would_skip_is_refused(tmp_path: Path) -> None:
@@ -164,6 +194,25 @@ def test_a_folder_without_task_toml_is_refused(tmp_path: Path) -> None:
     (tmp_path / "empty-task").mkdir()
     with pytest.raises(TaskError, match="missing"):
         load_task(tmp_path / "empty-task")
+
+
+def test_evals_get_a_database_of_their_own_next_to_a_checkouts_own_database() -> None:
+    host = "postgresql+asyncpg://postgres:pw@127.0.0.1:55322"
+    assert eval_database(f"{host}/postgres") == "agentspace_evals"
+    assert eval_database(f"{host}/agentspace_feat_x") == "agentspace_feat_x_evals"
+    assert len(eval_database(f"{host}/{'a' * 63}")) == 63
+
+
+def test_evals_use_the_database_pnpm_db_own_wrote_for_the_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("AGENTSPACE_DATABASE_URL", raising=False)
+    env = tmp_path / ".worktree.env"
+    assert checkout_database_url("pg://h/postgres", env) == "pg://h/postgres"
+    env.write_text("export API_PORT=8600\nexport AGENTSPACE_DATABASE_URL=pg://h/agentspace_feat_x\n")
+    assert checkout_database_url("pg://h/postgres", env) == "pg://h/agentspace_feat_x"
+    monkeypatch.setenv("AGENTSPACE_DATABASE_URL", "pg://h/set")
+    assert checkout_database_url("pg://h/set", env) == "pg://h/set"
 
 
 # --- The oracle's scripted model ----------------------------------------------------------------------------------

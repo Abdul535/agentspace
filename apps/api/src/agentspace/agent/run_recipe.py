@@ -30,11 +30,12 @@ from agentspace.agent.events import (
     MessageStartEvent,
     WorkspaceStatusEvent,
 )
-from agentspace.agent.frozen_prompt import PromptStore, frozen_prompt, prompt_key
+from agentspace.agent.frozen_prompt import FrozenPrompt, PromptStore, frozen_prompt, prompt_key
 from agentspace.agent.hooks import BeforeToolCallContext, BeforeToolCallResult, LoopConfig
 from agentspace.agent.loop import Emit, run_loop
-from agentspace.agent.messages import AgentMessage, convert_to_llm
-from agentspace.agent.prompt import build_system_prompt
+from agentspace.agent.messages import AgentMessage, PromptState, convert_to_llm
+from agentspace.agent.prompt import build_system_prompt, skill_reader
+from agentspace.agent.prompt_changes import PromptInputs, known_state, prompt_change_note, state_of
 from agentspace.agent.retry import RetryPolicy
 from agentspace.agent.skills import Skill, load_skills
 from agentspace.agent.tool import Tool, ToolContext, ToolError
@@ -308,11 +309,13 @@ def run_recipe(
         """One pass of the agent loop over the transcript so far."""
         info = await find_model()
 
-        async def build() -> tuple[str, list[ContextFileNote]]:
+        # Exactly the skills the prompt lists, so a note never names one the model can't load.
+        listed = skills if skill_reader(offer.prompt_tools) else []
+
+        async def build() -> tuple[str, list[ContextFileNote], PromptState]:
             """A new system prompt, from the memories, skills and project files as they are now."""
-            # Read only here: a run that reuses the frozen prompt never wakes the sandbox or searches memory.
             context_files = await context_files_for(workspace)
-            remembered = await recall(emit)
+            found = await recall(emit)
             text = build_system_prompt(
                 session.system_prompt,
                 offer.prompt_tools,
@@ -320,17 +323,40 @@ def run_recipe(
                 started=session.created_at,
                 model=session.model,
                 context_files=context_files,
-                memory=remembered,
+                memory=found.section,
             )
             notes = [ContextFileNote(path=f.path, status=f.status, reason=f.reason or None) for f in context_files]
-            return text, notes
+            inputs = PromptInputs(session.system_prompt, found.memories, listed, context_files)
+            return text, notes, state_of(inputs)
+
+        async def tell_changes(frozen: FrozenPrompt) -> None:
+            """Save a note of what changed since `frozen` was built, so this run's model reads it (ADR-100).
+
+            Reading what changed never fails the run: it runs on the frozen prompt as it is, and the next run tries
+            again, since nothing was noted.
+            """
+            try:
+                # Messages from the prompt's position on came after it; positions count from `active.start`.
+                later = active.messages[max(0, frozen.at - active.start) :]
+                known = known_state(frozen.state, frozen.id, later)
+                memories = await memory.current(list(known.memories)) if memory is not None and not child else []
+                now = PromptInputs(session.system_prompt, memories, listed, await context_files_for(workspace))
+            except Exception:
+                log.exception("Reading what changed for session %s failed; its prompt stays as it was", session.id)
+                return
+            if note := prompt_change_note(frozen.id, known, now):
+                await emit(MessageStartEvent(message=note))
+                await emit(MessageEndEvent(message=note))
 
         # Checked per pass, after MCP joined, so the prompt lists exactly the tools the model gets upfront;
         # tools loaded on demand are left out, so loading one never changes the prompt (ADR-048). The chat's
         # frozen prompt is reused while the key holds, so a memory or skill changed meanwhile never breaks the
         # prompt cache (ADR-099); the compaction a retry follows changes the key, so that pass builds anew.
         key = prompt_key(session.model, [tool.name for tool in offer.prompt_tools], active.messages)
-        frozen = await frozen_prompt(prompt_store, key, build)
+        frozen, built = await frozen_prompt(prompt_store, key, build, at=active.start + len(active.messages))
+        if not built:
+            # What changed meanwhile rides this run's message instead of a rebuilt prompt.
+            await tell_changes(frozen)
         if frozen.context_files:
             # The UI says what was followed, cut or skipped: the files in the prompt, as they were read.
             await emit(ContextFilesEvent(files=frozen.context_files))
@@ -422,22 +448,22 @@ def run_recipe(
         active.approvals = gate
         return gate
 
-    async def recall(emit: Emit) -> str:
-        """The memories section of this run's prompt; a new pick is saved as a `memory_recall` message the chat shows.
+    async def recall(emit: Emit) -> Recall:
+        """The memories of this run's prompt; a new pick is saved as a `memory_recall` message the chat shows.
 
         A failure to read memory never fails the run: it runs without memories, as a chat with none does.
         """
         if memory is None or child:
-            return ""
+            return Recall("", None)
         try:
             found: Recall = await memory.recall(active.messages)
         except Exception:
             log.exception("Recalling memories for session %s failed; running without them", session.id)
-            return ""
+            return Recall("", None)
         if found.message is not None:
             await emit(MessageStartEvent(message=found.message))
             await emit(MessageEndEvent(message=found.message))
-        return found.section
+        return found
 
     async def over_threshold() -> bool:
         """Whether the context is within the reserve of the model's window, with an older part to summarize."""

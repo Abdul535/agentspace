@@ -1,0 +1,15 @@
+# The user saves a skill of their own while a chat is open; on the chat's next message the agent hears of it (a
+# prompt-change note, ADR-100), loads it and follows rules it can't guess. Without the note the chat's frozen system
+# prompt (ADR-099) never lists the new skill.
+
+[metadata]
+capability = "skills"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "before"
+
+[[steps]]
+name = "notes"

@@ -31,6 +31,8 @@ API_DIR = Path(__file__).resolve().parents[3]
 """`apps/api`: where the eval API runs from, so it reads the same `.env` as `pnpm dev:api`."""
 EVAL_DATABASE = "agentspace_evals"
 """The eval API's own database on the local Postgres, so trials never land in the shared dev data."""
+SHARED_DATABASE = "postgres"
+"""The dev database every checkout shares unless it ran `pnpm db:own` (`scripts/db.sh`)."""
 QUIET_SECONDS = 5.0
 """How long a chat must have nothing running before its step counts as done (a finished run can start a task)."""
 POLL_SECONDS = 1.0
@@ -91,8 +93,10 @@ class Agent:
 @contextmanager
 def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Settings) -> Generator[str]:
     """Start the eval API (ADR-066 §2) and yield its URL; it is stopped when the block ends, also on Ctrl-C."""
-    database_url = make_url(settings.database_url).set(database=EVAL_DATABASE)
-    ensure_database(settings.database_url, EVAL_DATABASE)
+    checkout_url = checkout_database_url(settings.database_url, API_DIR.parents[1] / ".worktree.env")
+    name = eval_database(checkout_url)
+    database_url = make_url(checkout_url).set(database=name)
+    ensure_database(checkout_url, name)
     port = free_port()
     env = {
         **os.environ,
@@ -138,6 +142,31 @@ def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Setti
 def eval_data_dir(run_dir: Path) -> Path:
     """The eval API's data folder (its workspaces, skills, keys), shared by every run in the runs folder."""
     return run_dir.parent / "data"
+
+
+def checkout_database_url(database_url: str, worktree_env: Path) -> str:
+    """This checkout's database: `database_url`, or the one `pnpm db:own` wrote to `.worktree.env` when it isn't set.
+
+    `uv run agentspace-evals` doesn't load `.worktree.env` as the `pnpm dev:*` scripts do.
+    """
+    if "AGENTSPACE_DATABASE_URL" in os.environ or not worktree_env.is_file():
+        return database_url
+    for line in worktree_env.read_text(encoding="utf-8").splitlines():
+        # TS: removeprefix is like `line.startsWith(p) ? line.slice(p.length) : line`.
+        value = line.strip().removeprefix("export ").strip()
+        if value.startswith("AGENTSPACE_DATABASE_URL="):
+            return value.split("=", 1)[1].strip().strip("'\"")
+    return database_url
+
+
+def eval_database(database_url: str) -> str:
+    """The eval API's database: `agentspace_evals` for the shared dev database, `<own>_evals` for a checkout's own.
+
+    A branch that adds a migration has its own database (`pnpm db:own`); its evals must not migrate the one every other
+    checkout runs its evals on, or theirs stop starting ("Can't locate revision").
+    """
+    own = make_url(database_url).database
+    return EVAL_DATABASE if own in (None, SHARED_DATABASE) else f"{own}_evals"[:63]
 
 
 def ensure_database(admin_url: str, name: str) -> None:
@@ -229,6 +258,11 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
         for step in task.steps:
             if step.new_chat:
                 session_id = new_chat(api, task, agent, sessions)
+            # Saved while the chat is open: the agent hears of them with this step's message (ADR-100).
+            for skill in step.skills:
+                api.create_skill(skill.name, skill.description, skill.body)
+            for memory in step.memories:
+                api.set_memory(memory.content, memory.replaces)
             step_out = out / "steps" / step.name
             step_out.mkdir(parents=True, exist_ok=True)
             step_result = run_step(task, step, agent, trial, api, session_id, user_id, step_out)

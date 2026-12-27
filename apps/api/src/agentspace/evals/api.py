@@ -136,6 +136,17 @@ class EvalApi:
         """Save one of the user's own skills (ADR-069)."""
         self.call("POST", "/skills", {"name": name, "description": description, "body": body})
 
+    def set_memory(self, content: str, replaces: str | None = None) -> None:
+        """Save a memory about the user, or rewrite the one reading `replaces`, as on the Memory page (ADR-065 §6)."""
+        if replaces is None:
+            self.call("POST", "/memories", {"scope": "user", "content": content})
+            return
+        # TS: next(...) is like Array.find; the None default makes "not found" a value, not an exception.
+        memory = next((m for m in self.memories() if m["content"] == replaces), None)
+        if memory is None:
+            raise EvalApiError(f"no memory reads {replaces!r} to edit", 404)
+        self.call("PATCH", f"/memories/{memory['id']}", {"version": memory["version"], "content": content})
+
     def memories(self) -> list[dict[str, Any]]:
         """The user's memories (ADR-065), newest edit first."""
         return self.call("GET", "/memories").json()["memories"]

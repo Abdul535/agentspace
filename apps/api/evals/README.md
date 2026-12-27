@@ -13,8 +13,8 @@ uv run agentspace-evals run -j 1                     # one trial at a time (defa
 ```
 
 It needs the local Postgres and Redis (`bash ../../scripts/db.sh --server`) and, for a model, `OPENROUTER_API_KEY` in
-`apps/api/.env` with credits on it. Each trial is a fresh user on its own eval API and database (`agentspace_evals`);
-reports, logs and the eval API's `server.log` land in `evals/.runs/<time>-<agent>/`.
+`apps/api/.env` with credits on it. Each trial is a fresh user on its own eval API and database (`agentspace_evals`,
+or `<own>_evals` after `pnpm db:own`, so a branch's migrations don't break other checkouts' evals; ADR-101); reports, logs and the eval API's `server.log` land in `evals/.runs/<time>-<agent>/`.
 
 A trial **passes** when every step's checks are 1, **fails** when the agent got a check wrong, and is **errored** when
 something else broke (the model call failed, a grader crashed, a step ran past its timeout). Errored says nothing
@@ -70,6 +70,11 @@ Two more step options:
   may ask in words or through an approval card and both are fine.
 - `new_chat = true`: this step and the later ones run in a new chat for the same user, e.g. to check what a later
   chat remembers.
+
+A step can also carry its own `steps/<step-name>/setup/skills/<name>/SKILL.md`: the runner saves those just before
+that step, while the chat is already open, as when the user saves a skill mid-chat (ADR-100). Likewise
+`steps/<step-name>/setup/memories.txt`, one line per memory about the user: `text` adds one, `old text => new text`
+edits the one that reads `old text`, as on the Memory page.
 
 A message step that starts while a call still waits denies it first: typing something else is not clicking Allow.
 

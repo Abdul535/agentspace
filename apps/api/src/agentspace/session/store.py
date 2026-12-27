@@ -761,7 +761,13 @@ class SessionStore:
         if prompt is not None:
             self.db.add(
                 SessionPromptRow(
-                    session_id=branch.id, key=prompt.key, text=prompt.text, context_files=prompt.context_files
+                    session_id=branch.id,
+                    prompt_id=prompt.prompt_id,
+                    key=prompt.key,
+                    text=prompt.text,
+                    context_files=prompt.context_files,
+                    state=prompt.state,
+                    at=prompt.at,
                 )
             )
         await self.db.commit()

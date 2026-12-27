@@ -1,6 +1,6 @@
 # ADR-066 — Evals: Harbor-shaped task folders, our own runner, a fresh user per trial, graded on the state left behind
 
-- **Status:** Accepted (step 1 built 2026-12-16)
+- **Status:** Accepted (step 1 built 2026-12-16); superseded in part by ADR-101 (§2: the eval database's name)
 - **Date:** 2026-12-16
 - **Deciders:** project owner
 

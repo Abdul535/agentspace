@@ -1532,7 +1532,7 @@ export interface components {
             /** Id */
             id: string;
         };
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"] | components["schemas"]["MemoryRecallMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"] | components["schemas"]["MemoryRecallMessage"] | components["schemas"]["PromptChangeMessage"];
         /**
          * AgentOptions
          * @description Everything an agent can be given, for the form and the drafter.
@@ -2785,12 +2785,85 @@ export interface components {
             message: string;
         };
         /**
+         * PromptChange
+         * @description One thing that changed after the agent's system prompt was frozen, as the chat lists it.
+         */
+        PromptChange: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "memory" | "skill" | "context_file" | "instructions";
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "added" | "changed" | "removed";
+            /** Label */
+            label: string;
+        };
+        /**
+         * PromptChangeMessage
+         * @description What changed since an open chat's system prompt was frozen (ADR-100), sent with the next message instead of
+         *     rebuilding the prompt, so the prompt cache holds (ADR-099). The model reads `text` with the user's message.
+         */
+        PromptChangeMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "prompt_change";
+            /** Prompt Id */
+            prompt_id: string;
+            /** Changes */
+            changes: components["schemas"]["PromptChange"][];
+            state: components["schemas"]["PromptState"];
+            /** Text */
+            text: string;
+            /** Timestamp */
+            timestamp?: number;
+        };
+        /**
          * PromptCreate
          * @description A text message for a run: steering or a follow-up.
          */
         PromptCreate: {
             /** Content */
             content: string;
+        };
+        /**
+         * PromptState
+         * @description Fingerprints of what a chat's agent was told about its memories, skills, project files and instructions
+         *     (ADR-100): its frozen system prompt's, or a later prompt-change note's. Keys are memory ids, skill names and
+         *     file paths; a value changes when what the agent reads of it changes.
+         */
+        PromptState: {
+            /**
+             * Instructions
+             * @default
+             */
+            instructions: string;
+            /**
+             * Memories
+             * @default {}
+             */
+            memories: {
+                [key: string]: string;
+            };
+            /**
+             * Skills
+             * @default {}
+             */
+            skills: {
+                [key: string]: string;
+            };
+            /**
+             * Context Files
+             * @default {}
+             */
+            context_files: {
+                [key: string]: string;
+            };
         };
         /**
          * PromptStep
