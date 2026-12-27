@@ -29,6 +29,17 @@ so the no-framework rule allows it.
   `tests/test_sentry.py` (each setting removed turns it red): request bodies, query strings, cookies, IP
   addresses, stack frame variables, SQL parameters, AI and MCP inputs and outputs. The web app uses the SDK's
   `ExhaustiveDataCollection` type, so an SDK update that adds a category fails the build until it is decided.
+- **What the data settings don't cover, closed by hand** (found in a security review of this change):
+  - SQLAlchemy writes a failed statement's values into the error's text: both engines set `hide_parameters=True`,
+    which keeps them out of the logs too.
+  - Postgres quotes the row's values on a constraint error (`Key (body)=(…) already exists.`, `Failing row
+    contains (…)`): `scrub` in `before_send` and `before_send_log` replaces them, keeping the column names.
+  - A preview's host carries its signed link (ADR-061): `scrub` replaces any label matching `preview.links.LABEL`,
+    and the sampler never traces a request to a preview.
+  - The Stdlib integration records every subprocess's full command line (the agent's `bash` commands with the
+    local backend), and the HTTP client integrations record outgoing URLs, whose paths can hold a key (an MCP
+    server's URL). `Stdlib`, `Httpx`, `Httpx2` and `AioHttp` are disabled: no breadcrumbs or spans for outgoing
+    calls.
 - **Traces only for requests.** Sentry 3 makes every database query outside a request its own trace; the worker's
   heartbeats and sweeps would send one every few seconds. `request_sampler` keeps a trace only when it starts at an
   HTTP request or a WebSocket, never for `/health`, and follows the browser's choice when the web app's trace
@@ -51,6 +62,8 @@ so the no-framework rule allows it.
 ## Consequences
 - A new category of data the SDKs start collecting needs a decision here first (the web build enforces it; the
   Python SDK has no such type, so `data_collection` is reviewed on each `sentry-sdk` upgrade).
+- Postgres also quotes a value in some messages the scrub doesn't know, such as a failed cast (`invalid input
+  syntax for type integer: "…"`). Typed parameters make those rare; a new pattern goes in `POSTGRES_VALUES`.
 - Without `SENTRY_AUTH_TOKEN` the web build warns that it uploads no source maps; browser stack traces are then
   minified.
 - Sentry's servers still derive a rough location (city) from the sender's IP even though the IP isn't stored;

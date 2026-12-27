@@ -207,6 +207,8 @@ def create_engine(
         ),
         pool_size=pool_size,
         max_overflow=pool_size,
+        # An error's text leaves out the statement's values (chats, names), so logs and Sentry never carry them.
+        hide_parameters=True,
         # A request waits this long for a free connection, then fails, instead of queueing forever.
         pool_timeout=10,
         pool_recycle=30 * 60,
@@ -232,6 +234,7 @@ def create_heartbeat_engine(database_url: str) -> AsyncEngine:
         ),
         pool_size=1,
         max_overflow=0,
+        hide_parameters=True,
         pool_timeout=HEARTBEAT_POOL_WAIT_SECONDS,
         pool_recycle=30 * 60,
     )
