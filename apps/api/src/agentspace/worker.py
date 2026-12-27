@@ -39,6 +39,7 @@ from agentspace.outputs.store import OutputStore
 from agentspace.runs import ActiveRun, LoopFn, QueueStats, RunManager
 from agentspace.scale_in import ScaleInGuard, from_environment
 from agentspace.schedules.scheduler import Scheduler
+from agentspace.sentry import start_sentry
 from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.keys import read_key
@@ -509,6 +510,7 @@ async def run_worker() -> None:
 def main() -> None:
     """`agentspace-worker`: the worker service's command."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    start_sentry(get_settings(), "worker")
     asyncio.run(run_worker())
 
 

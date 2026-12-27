@@ -1,3 +1,4 @@
+import { withSentryConfig } from "@sentry/nextjs/config";
 import type { NextConfig } from "next";
 
 // The browser calls the FastAPI backend at /api/* on this origin, so no CORS is needed.
@@ -23,4 +24,11 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+// Sentry (ADR-096): readable stack traces from the minified build. With SENTRY_AUTH_TOKEN, SENTRY_ORG and
+// SENTRY_PROJECT set where it builds (Vercel), `next build` uploads the source maps and keeps them off the site;
+// without them it builds as before and uploads nothing.
+export default withSentryConfig(nextConfig, {
+  silent: !process.env.CI,
+  // The build plugin's own usage reports to Sentry: not ours to send.
+  telemetry: false,
+});

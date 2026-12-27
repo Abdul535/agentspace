@@ -208,6 +208,8 @@ Edit the `.tf` files (or an environment's `env/<env>.tfvars`), then run `ENV=<en
   so the setting is written down: `alert_email = "you@example.com"` (then click the link AWS emails you),
   `workers_max = 8` (or `workers_min`, `worker_slots`), `api_max = 4` (or `api_min`; ADR-082).
 - **Tracing:** `langfuse_enabled = true`, apply, then run `set-secrets.sh` and deploy.
+- **Error reporting** (ADR-096): `sentry_dsn = "<the agentspace-api project's DSN>"`, apply, and deploy. The web
+  app's settings are on Vercel: see ADR-096, "Owner steps".
 - **Database connections** (ADR-081, `database.tf`): more workers or API tasks, or a bigger `db_pool_size`, count
   against what the project's poolers serve, and `plan` stops with the numbers when a deploy's tasks could need more.
   Each task's pool goes through the transaction pooler (`db_transaction_pooler`); its heartbeat and the migrations

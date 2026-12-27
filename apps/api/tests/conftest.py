@@ -8,9 +8,13 @@ import pytest
 import redis
 from connection_watch import ConnectionWatch
 
-from agentspace.ai.catalog import ModelInfo, OpenRouterCatalog
-from agentspace.encryption import SecretBox
-from agentspace.session.migrate import upgrade_to_head
+# Before any app module is imported: importing `agentspace.main` starts Sentry when a DSN is set, and a developer's
+# `.env` may set one; the empty variable wins over the file, so no test sends a report. tests/test_sentry.py opts in.
+os.environ["SENTRY_DSN"] = ""
+
+from agentspace.ai.catalog import ModelInfo, OpenRouterCatalog  # noqa: E402
+from agentspace.encryption import SecretBox  # noqa: E402
+from agentspace.session.migrate import upgrade_to_head  # noqa: E402
 
 
 @pytest.fixture

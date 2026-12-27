@@ -8,6 +8,8 @@ from asyncer import asyncify
 from fastapi import HTTPException, Request, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from agentspace.sentry import report_user
+
 
 @dataclass(frozen=True)
 class AuthUser:
@@ -68,7 +70,7 @@ async def require_user(
     if credentials is None:
         raise _unauthorized("Sign in to use agentspace.")
     try:
-        return await verifier.verify(credentials.credentials)
+        user = await verifier.verify(credentials.credentials)
     except jwt.ExpiredSignatureError as exc:
         raise _unauthorized("Your session expired. Sign in again.") from exc
     except jwt.PyJWKClientConnectionError as exc:
@@ -76,3 +78,5 @@ async def require_user(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Can't reach the sign-in service.") from exc
     except (jwt.InvalidTokenError, jwt.PyJWKClientError) as exc:
         raise _unauthorized("Your sign-in isn't valid. Sign in again.") from exc
+    report_user(user.id)
+    return user

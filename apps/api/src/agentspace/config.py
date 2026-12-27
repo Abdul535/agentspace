@@ -276,6 +276,15 @@ class Settings(BaseSettings):
     langfuse_base_url: str = Field(default="https://cloud.langfuse.com", validation_alias="LANGFUSE_BASE_URL")
     """The EU cloud by default; `https://us.cloud.langfuse.com` for the US one, or a self-hosted URL."""
 
+    # Sentry error reporting (ADR-096): off unless the DSN is set. The SDK's own variable names, as Sentry documents.
+    sentry_dsn: str | None = Field(default=None, validation_alias="SENTRY_DSN")
+    """The project's DSN, from Sentry's Settings → Client Keys. Unset or empty: nothing is sent."""
+    sentry_environment: str = Field(default="development", validation_alias="SENTRY_ENVIRONMENT")
+    """`staging` or `production` where deployed (ADR-040), so their issues stay apart from a laptop's. `development`
+    sends every request's trace; anything else a 10% sample."""
+    sentry_release: str | None = Field(default=None, validation_alias="SENTRY_RELEASE")
+    """The deployed code's version, so an issue shows which deploy brought it. Unset: the git commit, if any."""
+
     # TS: runs once the fields are parsed, like zod's .superRefine() on the whole object.
     @model_validator(mode="after")
     def _pool_fits_the_budget(self) -> Self:

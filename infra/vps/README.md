@@ -24,7 +24,8 @@ browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (
    it to the droplet.
 3. **SSH.** Check `ssh root@178.128.104.130` logs in with your key, without a password.
 4. **Setup.** Have the staging values ready: the Supabase session pooler URL, the Upstash `rediss://` URL, and
-   optionally a staging Langfuse project's keys. (Users bring their own Daytona keys, ADR-072.) Then:
+   optionally a staging Langfuse project's keys and the Sentry `agentspace-api` DSN (ADR-096). (Users bring their
+   own Daytona keys, ADR-072.) Then:
    ```sh
    scp infra/vps/setup.sh root@178.128.104.130:/tmp/ && ssh -t root@178.128.104.130 bash /tmp/setup.sh
    ```

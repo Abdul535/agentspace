@@ -62,6 +62,12 @@ variable "langfuse_enabled" {
   default     = false
 }
 
+variable "sentry_dsn" {
+  description = "The agentspace-api Sentry project's DSN (error reporting, ADR-096). Empty: nothing is sent."
+  type        = string
+  default     = ""
+}
+
 variable "workers_min" {
   description = "Fewest worker tasks. At least 1: workers report the queue the scaling policy reads (workers.tf)."
   type        = number

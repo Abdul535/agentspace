@@ -27,6 +27,10 @@ x-app-environment: &app-environment
   # Each process's share of those 15: 2 kept free (the migration, a person), the rest split between the api and the
   # worker. A process whose own settings could open more refuses to start.
   AGENTSPACE_DATABASE_CONNECTION_BUDGET: "6"
+  # Sentry (ADR-096), when app.env has SENTRY_DSN: staging's issues apart from production's, each tagged with the
+  # image that raised it.
+  SENTRY_ENVIRONMENT: staging
+  SENTRY_RELEASE: ${TAG}
 
 services:
   # A one-off: `docker compose run --rm migrate`. The profile keeps `up` from starting it.

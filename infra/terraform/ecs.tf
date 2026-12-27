@@ -76,6 +76,11 @@ locals {
       { name = "AGENTSPACE_WORKSPACE_BACKEND", value = "daytona" },
       { name = "AGENTSPACE_SANDBOX_PREFIX", value = local.name },
     ] : [],
+    # Errors to Sentry, each environment's apart (ADR-096). A DSN only lets a client send events, so it isn't a secret.
+    var.sentry_dsn != "" ? [
+      { name = "SENTRY_DSN", value = var.sentry_dsn },
+      { name = "SENTRY_ENVIRONMENT", value = var.env == "prod" ? "production" : "staging" },
+    ] : [],
   )
   app_secrets = [for name, arn in local.secret_arns : { name = name, valueFrom = arn }]
 }
