@@ -1,7 +1,7 @@
 """The `Workspace` protocol on every backend: its contract, sad paths and races (ADR-004, ADR-034, ADR-035).
 
-Each test runs on `LocalWorkspace`, on `SandboxWorkspace` over a fake sandbox on this machine, and,
-when `DAYTONA_API_KEY` is set, on `SandboxWorkspace` over a real Daytona sandbox. Tests make their
+Each test runs on `LocalWorkspace`, on `SandboxWorkspace` over a fake sandbox on this machine, over a Docker one when
+its image is here (ADR-106), and, when `DAYTONA_API_KEY` is set, over a real Daytona sandbox. Tests make their
 files with the workspace's own `exec`, so they never reach past the protocol.
 """
 
@@ -14,17 +14,20 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from daytona import AsyncDaytona, CreateSandboxFromSnapshotParams, Daytona, DaytonaConfig
+from docker_sandbox import NO_DOCKER, SPEC, remove
 from host_box import HostBox
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import PIECE_BYTES, DirEntry, FileTooBigError, Workspace
 from agentspace.workspace.daytona import DaytonaBox
+from agentspace.workspace.docker import DockerBox, DockerSandboxes
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import Box, SandboxWorkspace
 
@@ -63,10 +66,24 @@ def daytona_sandbox() -> Iterator[str]:
         client.delete(sandbox)
 
 
+@pytest.fixture(scope="session")
+def docker_sandbox() -> Iterator[str]:
+    """One Docker sandbox for the whole test run, deleted at the end; its container id."""
+    name = f"agentspace-test-{uuid.uuid4().hex[:12]}"
+    try:
+        # On a thread of its own: this fixture isn't async, but the first test's event loop is already running.
+        with ThreadPoolExecutor(1) as thread:
+            made = thread.submit(asyncio.run, DockerSandboxes(SPEC).create(name, {"agentspace-test": "1"}))
+        yield made.result().id
+    finally:
+        remove(name)
+
+
 @pytest.fixture(
     params=[
         "local",
         "sandbox",
+        pytest.param("docker", marks=pytest.mark.skipif(NO_DOCKER is not None, reason=str(NO_DOCKER))),
         pytest.param("daytona", marks=pytest.mark.skipif(DAYTONA_KEY is None, reason="DAYTONA_API_KEY is not set")),
     ]
 )
@@ -88,11 +105,16 @@ async def backend(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncGenera
             "sandbox", str(tmp_path), str(tmp_path / "ws"), lambda roots: _sandbox_ws(box, str(tmp_path / "ws"), roots)
         )
         return
+    base = f"/home/daytona/t-{uuid.uuid4().hex[:8]}"  # each test gets its own folders in the shared sandbox
+    if request.param == "docker":
+        docker_box = DockerBox(request.getfixturevalue("docker_sandbox"))
+        await docker_box.run(f"mkdir -p {base}/ws", cwd="/", on_stdout=lambda _c: None, on_stderr=lambda _c: None)
+        yield Backend("docker", base, f"{base}/ws", lambda roots: _sandbox_ws(docker_box, f"{base}/ws", roots))
+        return
     name = request.getfixturevalue("daytona_sandbox")
     # TS: `async with` closes the client when the test ends, like `await using`.
     async with AsyncDaytona(DaytonaConfig(api_key=DAYTONA_KEY)) as client:
         daytona_box = DaytonaBox(await client.get(name))
-        base = f"/home/daytona/t-{uuid.uuid4().hex[:8]}"  # each test gets its own folders in the shared sandbox
         await daytona_box.run(f"mkdir -p {base}/ws", cwd="/", on_stdout=lambda _c: None, on_stderr=lambda _c: None)
         yield Backend("daytona", base, f"{base}/ws", lambda roots: _sandbox_ws(daytona_box, f"{base}/ws", roots))
 
@@ -478,8 +500,8 @@ for line in sys.stdin:
 
 
 def python_for(backend: Backend) -> str:
-    """This test run's Python on this machine; the sandbox image's own in Daytona."""
-    return "python3" if backend.name == "daytona" else sys.executable
+    """This test run's Python on this machine; the sandbox image's own in Docker and Daytona."""
+    return "python3" if backend.name in ("docker", "daytona") else sys.executable
 
 
 async def test_spawn_talks_both_ways_in_the_root_and_keeps_stderr_apart(backend: Backend) -> None:

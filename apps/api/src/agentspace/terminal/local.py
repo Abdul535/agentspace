@@ -15,6 +15,8 @@ import signal
 import struct
 import sys
 import termios
+import tty
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agentspace.workspace.local import ENV_ALLOWLIST
@@ -47,27 +49,39 @@ async def open_local_terminal(folder: Path, size: TerminalSize, on_output: OnByt
     shell = shutil.which("bash") or "/bin/sh"
     # Absolute, so bash shows the folder as `~` in the prompt.
     folder = folder.resolve()
+    env = {key: os.environ[key] for key in ENV_ALLOWLIST if key in os.environ} | {
+        "HOME": str(folder),
+        "TERM": "xterm-256color",
+        "COLORTERM": "truecolor",
+        "PS1": PROMPT,
+        # Keeps `.bash_history` out of the workspace (and so out of the files panel).
+        "HISTFILE": "/dev/null",
+        # macOS's bash otherwise opens every shell with "the default interactive shell is now zsh".
+        "BASH_SILENCE_DEPRECATION_WARNING": "1",
+    }
+    args = [shell, "--noprofile", "--norc", "-i"] if shell.endswith("bash") else [shell, "-i"]
+    return await open_on_pty(args, cwd=folder, env=env, size=size, on_output=on_output)
+
+
+async def open_on_pty(
+    args: Sequence[str], *, cwd: Path, env: Mapping[str, str], size: TerminalSize, on_output: OnBytes, raw: bool = False
+) -> "LocalTerminal":
+    """Run a program (`args`, its path first) on a new pseudo-terminal here, with exactly the environment `env`.
+
+    `raw` passes every byte through as it is from the start, for a program that relays to a terminal elsewhere.
+    """
     main, child = pty.openpty()
     try:
         _set_size(main, size)
-        env = {key: os.environ[key] for key in ENV_ALLOWLIST if key in os.environ} | {
-            "HOME": str(folder),
-            "TERM": "xterm-256color",
-            "COLORTERM": "truecolor",
-            "PS1": PROMPT,
-            # Keeps `.bash_history` out of the workspace (and so out of the files panel).
-            "HISTFILE": "/dev/null",
-            # macOS's bash otherwise opens every shell with "the default interactive shell is now zsh".
-            "BASH_SILENCE_DEPRECATION_WARNING": "1",
-        }
-        args = [shell, "--noprofile", "--norc", "-i"] if shell.endswith("bash") else [shell, "-i"]
+        if raw:
+            tty.setraw(child)
         proc = await asyncio.create_subprocess_exec(
             sys.executable,
             "-I",
             "-c",
             _CONTROLLING_TTY,
             *args,
-            cwd=folder,
+            cwd=cwd,
             env=env,
             stdin=child,
             stdout=child,

@@ -13,7 +13,7 @@ framework: the loop, tool calling, provider adapter, skills and sessions are all
 - **Skills, playbooks and slash commands** — reusable instructions the agent loads when a task fits.
 - **Memory** — long-term notes the agent keeps across chats, plus context files per workspace.
 - **MCP and app connections** — any MCP server, and apps (Gmail, GitHub, Slack, …) through Composio.
-- **Sandboxes** — each chat gets its own workspace: a local folder, or a Daytona sandbox on your own account.
+- **Sandboxes** — each chat gets its own workspace: a local folder, a Docker container, or a Daytona sandbox on your own account.
 - **Terminal and live preview** — a shell into the workspace and a preview of the app the agent is running.
 - **Any model through OpenRouter** — switch models per chat, with thinking levels, images and prompt caching.
 - And: tools for files, `bash`, web search and fetch, todos and background tasks; tool approval; branching and undo;
@@ -73,7 +73,7 @@ prompt ──> agent loop ──> provider (OpenRouter) ──> model
   (`turn_start`, `message_delta`, `tool_start`, `message_end`, …) and owns no storage.
 - **`tools/`** — `read`, `write`, `edit`, `grep`, `find`, `ls`, `bash`, `web_fetch`, `web_search`, `todo`,
   `task`, `subagent` and more; file tools are refused for any path outside the session's workspace.
-- **`workspace/`** — where a session's files live: a local folder or a Daytona sandbox, behind one protocol.
+- **`workspace/`** — where a session's files live: a local folder, a Docker container or a Daytona sandbox, behind one protocol.
 - **`session/`** — sessions and an append-only message transcript in Postgres.
 - **`api/`** — `POST /sessions`, `GET /sessions`, `GET /sessions/{id}`, and
   `POST /sessions/{id}/messages`, which streams the run's events as SSE. One run per session
@@ -91,9 +91,24 @@ Everything already finished is saved.
 Set in the environment or `apps/api/.env`: `OPENROUTER_API_KEY`, `AGENTSPACE_DEFAULT_MODEL`
 (default `anthropic/claude-sonnet-5.5`), `AGENTSPACE_DEFAULT_PROVIDER`, `AGENTSPACE_DATA_DIR`,
 `AGENTSPACE_DATABASE_URL`, `AGENTSPACE_REDIS_URL` (default the local one on port 55379), `AGENTSPACE_MAX_TURNS`, `AGENTSPACE_MAX_OUTPUT_TOKENS`, `AGENTSPACE_ENABLE_BASH`
-(default `false`: the `bash` tool runs commands unsandboxed as your user), `AGENTSPACE_ENABLE_WEB_TOOLS` (default `false`: gives `all`-preset sessions `web_fetch` and `web_search`; search needs a Tavily key on the API keys page), `AGENTSPACE_WORKSPACE_BACKEND` (default `local`; `daytona` runs each chat in a sandbox on the user's own Daytona account, with the key they save on the API keys page; `DAYTONA_API_KEY` fills it once for the local user), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (both set turns on a Langfuse trace per run;
+(default `false`: the `bash` tool runs commands unsandboxed as your user), `AGENTSPACE_ENABLE_WEB_TOOLS` (default `false`: gives `all`-preset sessions `web_fetch` and `web_search`; search needs a Tavily key on the API keys page), `AGENTSPACE_WORKSPACE_BACKEND` (default `local`; `daytona` runs each chat in a sandbox on the user's own Daytona account, with the key they save on the API keys page; `DAYTONA_API_KEY` fills it once for the local user; `docker` runs each chat in a local container made like a Daytona sandbox, see below), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (both set turns on a Langfuse trace per run;
 `LANGFUSE_BASE_URL` defaults to the EU cloud, `https://us.cloud.langfuse.com` for the US one). See
 [`config.py`](apps/api/src/agentspace/config.py).
+
+### Local Docker sandboxes
+
+`AGENTSPACE_WORKSPACE_BACKEND=docker` in `apps/api/.env` gives each chat a container with a Daytona sandbox's image,
+user, memory and CPU, and no key ([ADR-106](.agents/adr/ADR-106-docker-sandboxes-for-development.md)). The next
+`pnpm dev:api` downloads the image once (7.7 GB, 24 GB on disk). Its disk size and network are not limited as Daytona's are.
+
+Checkouts share one run queue, so set it in every checkout you run, or run `pnpm db:own` in the worktree: otherwise a
+server on `local` may take the chat and run its commands on your machine.
+
+```bash
+docker ps -a --filter label=agentspace.session                               # each chat's container
+docker exec -it agentspace-<chat id> zsh                                     # look inside one
+docker rm -f $(docker ps -aq --filter label=agentspace.session)              # delete them all, with their files
+```
 
 Sign-in (Google through Supabase) is on when `AGENTSPACE_SUPABASE_URL` is set in `apps/api/.env` and
 `NEXT_PUBLIC_SUPABASE_URL` plus `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `apps/web/.env.local`. Without them the

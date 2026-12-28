@@ -54,10 +54,14 @@ def _asleep(settings: Settings) -> NoComputer:
     )
 
 
-EMPTY = NoComputer(
-    "empty",
-    "The agent gets one the first time it uses a tool, or you can start one now.",
-)
+def _empty(settings: Settings) -> NoComputer:
+    """The answer for a chat that has no sandbox yet, saying who pays for one."""
+    message = "The agent gets one the first time it uses a tool, or you can start one now."
+    if settings.workspace_backend == "daytona":
+        message += " It runs on your Daytona account, which bills a little while it's on."
+    return NoComputer("empty", message)
+
+
 NO_KEY = NoComputer(
     "no_key",
     "This chat's computer runs on your own Daytona account. Add your Daytona API key to open a terminal.",
@@ -65,7 +69,7 @@ NO_KEY = NoComputer(
 OFF = NoComputer(
     "off",
     "The terminal is off on this server: with the local backend it would run commands here, unsandboxed. "
-    "Set AGENTSPACE_ENABLE_BASH=true to allow it, or use the daytona backend.",
+    "Set AGENTSPACE_ENABLE_BASH=true to allow it, or use the docker or daytona backend.",
 )
 
 
@@ -110,7 +114,7 @@ async def find_computer(
         if found is not None and found.running:
             return _sandbox_computer(found.box, root)
         if not start:
-            return EMPTY if found is None else _asleep(settings)
+            return _empty(settings) if found is None else _asleep(settings)
         if found is not None:
             return _sandbox_computer(await sandboxes.start(name), root)
         labels = {"agentspace.session": workspace_id, "agentspace.prefix": settings.sandbox_prefix}
