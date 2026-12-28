@@ -60,6 +60,28 @@ export function ToolIcon({ name, className }: { name: string; className?: string
   return <Icon className={className} />;
 }
 
+/** How a call ended: "skipped" when the user (or no answer in time) refused it, "refused" when its agent may not use the tool. */
+type CallEnd = "done" | "failed" | "skipped" | "refused";
+
+/** How a call ended, from its saved result, or null while it has none. */
+export function callEnd(result: ToolResultMessage | undefined): CallEnd | null {
+  if (!result) return null;
+  if (!result.is_error) return "done";
+  // A call to a tool the chat's agent doesn't have, refused by the server (ADR-059 §3): it never ran.
+  if (result.details?.refused === "not_allowed") return "refused";
+  const settled = settledFrom(result.details)?.outcome;
+  return settled === "deny" || settled === "timeout" ? "skipped" : "failed";
+}
+
+/** The one argument that best says what a call did: the shell command, the search pattern, the path or the page. */
+export function toolSummary(call: ToolCall): string | null {
+  for (const key of ["command", "pattern", "path", "url"]) {
+    const value = call.arguments[key];
+    if (typeof value === "string") return value;
+  }
+  return null;
+}
+
 /** One tool call: the question if it waits for the user (ADR-039), its live output while it runs, then its result (collapsed by default). */
 export function ToolCallView({
   call,
@@ -71,6 +93,8 @@ export function ToolCallView({
   approval,
   outcome,
   onAnswer,
+  defaultOpen = false,
+  className,
 }: {
   call: ToolCall;
   result: ToolResultMessage | undefined;
@@ -85,15 +109,17 @@ export function ToolCallView({
   /** How this call's question was settled in this run. */
   outcome?: ApprovalEnd;
   onAnswer?: (decision: ApprovalDecision, note?: string) => Promise<void>;
+  /** Starts with its output showing: the only call of an opened group (ADR-105). */
+  defaultOpen?: boolean;
+  className?: string;
 }) {
   // A subagent's card shows the child's progress and links to its chat (ADR-052); it never asks the user itself.
   if (call.name === "subagent") {
     return <SubagentCallView call={call} result={result} pending={pending} liveDetails={liveDetails} unfinished={unfinished} />;
   }
-  // What a call is about, shown next to the tool's name: the file, the page `web_fetch` opens (ADR-045),
-  // or what `tool_search` or `web_search` looked for.
-  const path = typeof call.arguments.path === "string" ? call.arguments.path : null;
-  const url = call.name === "web_fetch" && typeof call.arguments.url === "string" ? call.arguments.url : null;
+  // What a call is about, shown next to the tool's name: the command, the file, the page, or what `tool_search` or
+  // `web_search` looked for. An open question spells it out itself.
+  const summary = approval ? null : toolSummary(call);
   const searches = call.name === "tool_search" || call.name === "web_search";
   const query = searches && typeof call.arguments.query === "string" ? call.arguments.query : null;
   // What a `memory` call saves, so the approval question and the running call say it before the result does.
@@ -106,20 +132,18 @@ export function ToolCallView({
   const failed = result?.is_error ?? false;
   // Live while the run streams; afterwards from the saved result, so a reload still says the user skipped it.
   const settled = outcome ?? settledFrom(result?.details);
-  const skipped = settled?.outcome === "deny" || settled?.outcome === "timeout";
-  // A call to a tool the chat's agent doesn't have, refused by the server (ADR-059 §3): it never ran.
-  const refusedBy = result?.details?.refused === "not_allowed" ? String(result.details.agent ?? "this agent") : null;
+  const end = callEnd(result);
+  const refusedBy = end === "refused" ? String(result?.details?.agent ?? "this agent") : null;
 
   return (
-    <Collapsible className="rounded-lg border bg-card text-sm">
+    <Collapsible defaultOpen={defaultOpen} className={cn("rounded-lg border bg-card text-sm", className)}>
       <CollapsibleTrigger
         disabled={!result}
         className="group flex min-h-9 w-full items-center gap-2 px-3 py-1.5 text-left disabled:cursor-default"
       >
         <ToolIcon name={call.name} className="size-4 shrink-0 text-muted-foreground" />
         <span className="font-medium">{call.name}</span>
-        {path && <span className="truncate font-mono text-xs text-muted-foreground">{path}</span>}
-        {url && <span className="truncate font-mono text-xs text-muted-foreground">{url}</span>}
+        {summary && <span className="truncate font-mono text-xs text-muted-foreground">{summary}</span>}
         {query && <span className="truncate text-xs text-muted-foreground">“{query}”</span>}
         {remembering && !result && <span className="truncate text-xs text-muted-foreground">“{remembering}”</span>}
         <span className="ml-auto flex shrink-0 items-center gap-2">
@@ -130,7 +154,7 @@ export function ToolCallView({
           )}
           {failed && (
             <span className="font-mono text-[10.5px] tracking-[0.06em] text-destructive uppercase">
-              {refusedBy ? "Not allowed" : skipped ? "Not run" : "Failed"}
+              {refusedBy ? "Not allowed" : end === "skipped" ? "Not run" : "Failed"}
             </span>
           )}
           {loaded !== null && (

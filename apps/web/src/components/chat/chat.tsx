@@ -267,8 +267,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
       />,
     );
   }
-  const actionsFor = (seq: number, role: "user" | "assistant") => (
+  const actionsFor = (seq: number, role: "user" | "assistant", compact = false) => (
     <MessageActions
+      compact={compact}
       align={role === "user" ? "end" : "start"}
       blocked={blocked}
       busy={makeBranch.isPending && branchingAt === seq && editing === null}

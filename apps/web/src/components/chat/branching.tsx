@@ -23,6 +23,7 @@ function Action({
   blocked,
   busy,
   icon,
+  iconOnly = false,
   onClick,
 }: {
   label: string;
@@ -30,6 +31,7 @@ function Action({
   blocked: string | null;
   busy?: boolean;
   icon: React.ReactNode;
+  iconOnly?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -41,10 +43,11 @@ function Action({
             size="sm"
             disabled={blocked !== null}
             onClick={onClick}
-            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+            aria-label={iconOnly ? label : undefined}
+            className={`${iconOnly ? "h-9" : "h-7"} px-2 text-xs text-muted-foreground hover:text-foreground`}
           >
             {busy ? <LoaderCircle className="animate-spin" strokeWidth={1.5} /> : icon}
-            {busy ? "Branching…" : label}
+            {!iconOnly && (busy ? "Branching…" : label)}
           </Button>
         </span>
       </TooltipTrigger>
@@ -61,6 +64,7 @@ export function MessageActions({
   blocked,
   busy,
   error,
+  compact = false,
   onBranch,
   onEdit,
 }: {
@@ -70,14 +74,18 @@ export function MessageActions({
   busy: boolean;
   /** Why making a branch from this message failed, shown until the next try. */
   error: string | null;
+  /** Only the branch icon, beside a tool call in an opened group (ADR-105) instead of under it. */
+  compact?: boolean;
   onBranch: () => void;
   /** Present on the user's own prompts only. */
   onEdit?: () => void;
 }) {
+  const stacked = `flex flex-col gap-1 ${align === "end" ? "items-end self-end" : "items-start self-start"}`;
   return (
-    <div className={`flex flex-col gap-1 ${align === "end" ? "items-end self-end" : "items-start self-start"}`}>
+    // Compact, both parts lay out in the wrapping row they sit in: the icon at its end, an error on a line of its own.
+    <div className={compact ? "contents" : stacked}>
       <div
-        className={`-mx-2 flex gap-0.5 transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 ${
+        className={`${compact ? "shrink-0" : "-mx-2"} flex gap-0.5 transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 ${
           busy || error ? "opacity-100" : "opacity-0 max-sm:opacity-100"
         }`}
       >
@@ -96,11 +104,12 @@ export function MessageActions({
           blocked={busy ? null : blocked}
           busy={busy}
           icon={<GitBranch strokeWidth={1.5} />}
+          iconOnly={compact}
           onClick={onBranch}
         />
       </div>
       {error && (
-        <p role="alert" className="text-xs text-pretty text-destructive">
+        <p role="alert" className={`text-xs text-pretty text-destructive ${compact ? "basis-full px-3 pb-1.5" : ""}`}>
           Couldn&apos;t branch: {error}
         </p>
       )}
