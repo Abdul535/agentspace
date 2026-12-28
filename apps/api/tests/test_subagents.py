@@ -63,8 +63,11 @@ def delegate(task: str = "Name three primes.", call_id: str = "call-1", **extra:
 
 
 def server(tmp_path: Path, provider: FakeProvider, **settings: object) -> TestClient:
-    """An API server with a worker inside, on this test's database and Redis."""
-    return make_client(tmp_path, provider, **settings)  # ty: ignore[invalid-argument-type]
+    """An API server with a worker inside, on this test's database and Redis.
+
+    No rate limits: on a slow machine, `wait_for` asks more often than a person's budget allows.
+    """
+    return make_client(tmp_path, provider, enable_rate_limits=False, **settings)  # ty: ignore[invalid-argument-type]
 
 
 def results(events: list[dict]) -> dict[str, dict]:
@@ -299,8 +302,7 @@ def test_a_child_past_its_time_limit_is_stopped_and_says_so(tmp_path: Path) -> N
 def test_a_child_that_needs_approval_asks_in_its_own_session_and_flags_the_parent(tmp_path: Path) -> None:
     bash = tool_reply(ToolCall(id="b1", name="bash", arguments={"command": "echo hi"}))
     provider = HoldingProvider([delegate(), bash, text_reply("ran it"), text_reply("ok")])
-    # No rate limits: on a slow machine, waiting below asks more often than a person's budget allows.
-    with server(tmp_path, provider, enable_bash=True, enable_rate_limits=False) as client:
+    with server(tmp_path, provider, enable_bash=True) as client:
         session_id, post = start(client)
         wait_for(lambda: bool(children(session_id)))
         (child_id,) = children(session_id)

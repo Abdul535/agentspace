@@ -36,8 +36,11 @@ from agentspace.tasks.manager import TaskManager
 
 
 def server(tmp_path: Path, provider: FakeProvider, **settings: object) -> TestClient:
-    """An API server with a worker inside and bash on, on this test's database and Redis."""
-    return make_client(tmp_path, provider, enable_bash=True, **settings)  # ty: ignore[invalid-argument-type]
+    """An API server with a worker inside and bash on, on this test's database and Redis.
+
+    No rate limits: on a slow machine, `wait_for` asks more often than a person's budget allows.
+    """
+    return make_client(tmp_path, provider, enable_bash=True, enable_rate_limits=False, **settings)  # ty: ignore[invalid-argument-type]
 
 
 def bash(command: str, call_id: str = "call-1", **extra: object) -> AssistantMessage:
@@ -100,7 +103,11 @@ def says_it_lives(client: TestClient) -> bool:
 
 
 def test_a_result_that_lands_after_the_run_ended_starts_a_run_that_reads_it(tmp_path: Path) -> None:
-    provider = HoldingProvider([bash("sleep 0.3; echo built"), text_reply("Started it."), text_reply("It built.")])
+    # The task ends only once the run is over: a fixed `sleep 0.3` could end first on a slow machine, and the result
+    # then joined that run instead of starting one.
+    go = tmp_path / "go"
+    build = bash(f"until [ -e '{go}' ]; do sleep 0.05; done; echo built")
+    provider = HoldingProvider([build, text_reply("Started it."), text_reply("It built.")])
     with server(tmp_path, provider) as client:
         session_id = new_session(client)
         events = prompt(client, session_id)
@@ -111,6 +118,8 @@ def test_a_result_that_lands_after_the_run_ended_starts_a_run_that_reads_it(tmp_
         task_id = started["details"]["task_id"]
         assert f"task {task_id}" in started["content"][0]["text"]
         assert events[-1]["type"] == "agent_end"
+        wait_for(lambda: idle(client, session_id))
+        go.touch()
 
         wait_for(lambda: roles(client, session_id)[-1:] == ["assistant"] and len(roles(client, session_id)) == 6)
         assert roles(client, session_id) == [
