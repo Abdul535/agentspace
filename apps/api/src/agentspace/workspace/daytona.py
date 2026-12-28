@@ -15,6 +15,7 @@ import contextlib
 import gc
 import hashlib
 import logging
+import re
 import shlex
 import time
 import uuid
@@ -28,7 +29,7 @@ import aiohttp
 from daytona import (
     AsyncDaytona,
     AsyncSandbox,
-    CreateSandboxFromSnapshotParams,
+    CreateSandboxFromImageParams,
     DaytonaAuthenticationError,
     DaytonaConfig,
     DaytonaConflictError,
@@ -38,6 +39,7 @@ from daytona import (
     DaytonaForbiddenError,
     DaytonaNotFoundError,
     PtySize,
+    Resources,
     SandboxState,
     SessionExecuteRequest,
 )
@@ -58,6 +60,12 @@ DAYTONA_LABEL = "Daytona"
 CALL_TIMEOUT_SECONDS = 30
 # Uploads and downloads move whole files.
 TRANSFER_TIMEOUT_SECONDS = 300
+# What a new sandbox is made from: the image of Daytona's default snapshot, which has git, Node, Python, ripgrep and
+# Chromium. Named here because only a create from an image takes a memory size, and only by an exact tag (ADR-104).
+SANDBOX_IMAGE = "daytonaio/sandbox:0.11.0"
+# The default snapshot's CPU and disk, kept: a stopped sandbox still counts its disk against the account (ADR-104).
+SANDBOX_CPU = 1
+SANDBOX_DISK_GIB = 3
 # Creating, starting or waking a sandbox, including from archive.
 LIFECYCLE_TIMEOUT_SECONDS = 300
 # A long command pings the sandbox this often, so auto-stop (15 min without API calls) doesn't stop it.
@@ -84,9 +92,20 @@ CLOSE_TIMEOUT_SECONDS = 10
 COLLECT_AFTER_CLOSES = 50
 
 # States a sandbox passes through on its way to running or stopped; we wait them out.
-_WAKING = {SandboxState.CREATING, SandboxState.STARTING, SandboxState.RESTORING, SandboxState.RESUMING}
+_WAKING = {
+    SandboxState.PENDING_BUILD,
+    SandboxState.BUILDING_SNAPSHOT,
+    SandboxState.PULLING_SNAPSHOT,
+    SandboxState.CREATING,
+    SandboxState.STARTING,
+    SandboxState.RESTORING,
+    SandboxState.RESUMING,
+}
 _SLEEPING = {SandboxState.STOPPING, SandboxState.ARCHIVING, SandboxState.PAUSING}
 _ASLEEP = {SandboxState.STOPPED, SandboxState.ARCHIVED, SandboxState.PAUSED}
+
+# How Daytona says the account's running (or stored) sandboxes use up its tier: a plain 400, told apart by its text.
+_ACCOUNT_FULL = re.compile(r"Total (\w+) limit exceeded", re.IGNORECASE)
 
 # Session deletions still in flight; kept here so they aren't garbage-collected mid-call.
 _forgetting: set[asyncio.Task[None]] = set()
@@ -103,7 +122,13 @@ async def _vendor_call(what: str, timeout: float = CALL_TIMEOUT_SECONDS) -> Asyn
     except DaytonaError as exc:
         # The detail goes to the log; the model gets the kind of failure, never request internals.
         log.warning("Daytona %s failed: %s", what, exc)
-        # The account is the user's own (ADR-072), so these two are theirs to fix, and trying again won't.
+        # The account is the user's own (ADR-072), so these are theirs to fix, and trying again at once won't.
+        if full := _ACCOUNT_FULL.search(str(exc)):  # TS: `:=` assigns inside the condition
+            raise ToolError(
+                f"Your Daytona account is at its {full[1].lower()} limit, so this chat's computer can't start. Another "
+                "chat's computer stops by itself some minutes after its last use; then try again. To have room for "
+                "more, delete sandboxes you don't need or raise the limit at https://app.daytona.io/dashboard/limits."
+            ) from exc
         if isinstance(exc, DaytonaAuthenticationError):
             raise ToolError("Daytona refused your API key. Replace it in Settings → API keys.") from exc
         if isinstance(exc, DaytonaForbiddenError) and not isinstance(exc, DaytonaFileAccessDeniedError):
@@ -425,18 +450,31 @@ class DaytonaSandboxes:
         self._spec = spec
 
     async def find(self, name: str) -> Found | None:
-        """The sandbox called `name` and whether it is running, or None when there is none."""
+        """The sandbox called `name` and whether it is running, or None when there is none.
+
+        One whose image never built is deleted and reported as none: it never ran, so it holds no files, and its name
+        would otherwise keep the chat from ever getting a computer.
+        """
         async with _vendor_call("find sandbox"):
             try:
                 sandbox = await self._client.get(name)
             except DaytonaNotFoundError:
                 return None
+        if sandbox.state == SandboxState.BUILD_FAILED:
+            log.warning("Deleting Daytona sandbox %s, whose image didn't build: %s", name, sandbox.error_reason)
+            async with _vendor_call("delete a broken sandbox", LIFECYCLE_TIMEOUT_SECONDS):
+                # Another server may have deleted it first. `wait`: the name is free only once it is gone.
+                with contextlib.suppress(DaytonaNotFoundError):
+                    await self._client.delete(sandbox, timeout=LIFECYCLE_TIMEOUT_SECONDS, wait=True)
+            return None
         return Found(DaytonaBox(sandbox, self), running=sandbox.state == SandboxState.STARTED)
 
     async def create(self, name: str, labels: Mapping[str, str]) -> DaytonaBox:
         """A new started sandbox; `SandboxNameTakenError` if one with this name already exists."""
-        params = CreateSandboxFromSnapshotParams(
+        params = CreateSandboxFromImageParams(
             name=name,
+            image=SANDBOX_IMAGE,
+            resources=Resources(cpu=SANDBOX_CPU, memory=self._spec.memory_gib, disk=SANDBOX_DISK_GIB),
             labels=dict(labels),
             auto_stop_interval=self._spec.auto_stop_minutes,
             auto_archive_interval=self._spec.auto_archive_minutes,

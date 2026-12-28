@@ -32,8 +32,9 @@ type SandboxNetwork = Literal["vendor_default", "allow_list", "blocked"]
 
 @dataclass(frozen=True)
 class SandboxSpec:
-    """How new sandboxes are made: idle timers and the network policy."""
+    """How new sandboxes are made: their memory, idle timers and the network policy."""
 
+    memory_gib: int
     auto_stop_minutes: int
     auto_archive_minutes: int
     network: SandboxNetwork

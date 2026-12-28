@@ -20,7 +20,7 @@ from agentspace.workspace.sandboxes import SandboxSpec
 
 pytestmark = pytest.mark.anyio
 
-SPEC = SandboxSpec(auto_stop_minutes=15, auto_archive_minutes=60, network="vendor_default")
+SPEC = SandboxSpec(memory_gib=3, auto_stop_minutes=15, auto_archive_minutes=60, network="vendor_default")
 
 
 class FakeClient:

@@ -227,6 +227,7 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
     sandboxes: SandboxSource = local_workspaces
     if settings.workspace_backend == "daytona":
         spec = SandboxSpec(
+            memory_gib=settings.sandbox_memory_gib,
             auto_stop_minutes=settings.sandbox_auto_stop_minutes,
             auto_archive_minutes=settings.sandbox_auto_archive_minutes,
             network=settings.sandbox_network,
