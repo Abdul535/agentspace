@@ -21,6 +21,14 @@ from agentspace.workspace.sandbox import Box, OpenBox
 # Written next to a copied skill: the hash of the server's copy, so an unchanged skill isn't copied again.
 SKILL_HASH_FILE = ".agentspace-hash"
 
+# What a new sandbox is made from: the image of Daytona's default snapshot, which has git, Node, Python, ripgrep and
+# Chromium. Named here because Daytona takes a memory size only when creating from an image, by an exact tag (ADR-104),
+# and local Docker sandboxes are made from the same one (ADR-106); `scripts/sandbox-image.sh` reads this line.
+SANDBOX_IMAGE = "daytonaio/sandbox:0.11.0"
+# The default snapshot's CPU and disk, kept: a stopped sandbox still counts its disk against the account (ADR-104).
+SANDBOX_CPU = 1
+SANDBOX_DISK_GIB = 3
+
 
 # Outbound network of a sandbox (ADR-035):
 # - "vendor_default": the vendor's own policy. Daytona's Tiers 1–2 allow only essential services (package

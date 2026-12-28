@@ -47,8 +47,16 @@ from daytona.handle.async_pty_handle import AsyncPtyHandle
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import DirEntry, PathKind
+from agentspace.workspace.exit_marker import ExitMarker
 from agentspace.workspace.sandbox import OnBytes, OnOutput, TerminalSize
-from agentspace.workspace.sandboxes import Found, SandboxNameTakenError, SandboxSpec
+from agentspace.workspace.sandboxes import (
+    SANDBOX_CPU,
+    SANDBOX_DISK_GIB,
+    SANDBOX_IMAGE,
+    Found,
+    SandboxNameTakenError,
+    SandboxSpec,
+)
 
 log = logging.getLogger(__name__)
 
@@ -60,12 +68,6 @@ DAYTONA_LABEL = "Daytona"
 CALL_TIMEOUT_SECONDS = 30
 # Uploads and downloads move whole files.
 TRANSFER_TIMEOUT_SECONDS = 300
-# What a new sandbox is made from: the image of Daytona's default snapshot, which has git, Node, Python, ripgrep and
-# Chromium. Named here because only a create from an image takes a memory size, and only by an exact tag (ADR-104).
-SANDBOX_IMAGE = "daytonaio/sandbox:0.11.0"
-# The default snapshot's CPU and disk, kept: a stopped sandbox still counts its disk against the account (ADR-104).
-SANDBOX_CPU = 1
-SANDBOX_DISK_GIB = 3
 # Creating, starting or waking a sandbox, including from archive.
 LIFECYCLE_TIMEOUT_SECONDS = 300
 # A long command pings the sandbox this often, so auto-stop (15 min without API calls) doesn't stop it.
@@ -213,15 +215,7 @@ class DaytonaBox:
         session = f"agentspace-{uuid.uuid4().hex}"
         pidfile = f"/tmp/{session}.pid"
         marker = ExitMarker(uuid.uuid4().hex, on_stdout)
-        # setsid gives the command its own process group, whose id the leader writes down (for a cancel).
-        # `eval` keeps a bare `exit` from ending the session's shell (spike Q2b). On exit the trap prints
-        # the code with a one-time nonce, then kills the group: the code arrives even while a background
-        # child holds the output open, and no extra call is needed to clean up. It goes to stdout, after
-        # everything the command wrote there, so seeing it means stdout is complete.
-        trap = f"c=$?; printf '\\n{marker.nonce}:%d\\n' $c; kill -KILL -- -$$"
-        inner = f'trap {shlex.quote(trap)} EXIT; echo $$ > "$0"; eval "$1"'
-        setsid = shlex.join(["setsid", "-w", "bash", "-c", inner, pidfile, command])
-        script = f"cd {shlex.quote(cwd)} && {setsid} < /dev/null"
+        script = marker.wrap(command, cwd=cwd, pidfile=pidfile)
         async with _vendor_call("start command"):
             await process.create_session(session)
             response = await process.execute_session_command(
@@ -388,50 +382,6 @@ class DaytonaTerminal:
     async def detach(self) -> None:
         """Close the socket only: the PTY session keeps running in the sandbox for another to attach to."""
         await self._handle.disconnect()
-
-
-class ExitMarker:
-    """Takes a command's stdout, passes it on, and picks out the `<nonce>:<code>` line its exit trap prints."""
-
-    def __init__(self, nonce: str, on_output: OnOutput) -> None:
-        """`nonce` is unique to the command, so its output can't fake the line."""
-        self.nonce = nonce
-        self._line = f"\n{nonce}:"
-        self._on_output = on_output
-        self._pending = ""
-        self.code: int | None = None
-        self.seen = asyncio.Event()
-
-    def feed(self, chunk: str) -> None:
-        """One stdout chunk; text that might be the start of the marker is held back until the next one."""
-        if self.code is not None:
-            return
-        text = self._pending + chunk
-        start = text.find(self._line)
-        if start != -1:
-            end = text.find("\n", start + len(self._line))
-            if end != -1:
-                self._pending = ""
-                if start:
-                    self._on_output(text[:start])
-                self.code = int(text[start + len(self._line) : end])
-                self.seen.set()
-                return
-            self._pending = text[start:]  # the marker's line hasn't ended yet
-            if start:
-                self._on_output(text[:start])
-            return
-        # Hold back a tail that could be the marker's beginning, cut across two chunks.
-        keep = max((n for n in range(1, len(self._line)) if text.endswith(self._line[:n])), default=0)
-        self._pending = text[len(text) - keep :] if keep else ""
-        if passed := text[: len(text) - keep]:
-            self._on_output(passed)
-
-    def flush(self) -> None:
-        """Pass on what was held back once the output has ended."""
-        if self._pending and self.code is None:
-            self._on_output(self._pending)
-        self._pending = ""
 
 
 class DaytonaSandboxes:

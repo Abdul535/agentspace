@@ -306,7 +306,7 @@ function FullState({
               <Power />
               Start it
             </Button>
-            <Hint>It runs on your Daytona account, which bills a little while it&apos;s on. It sleeps after a while without use.</Hint>
+            <Hint>It sleeps after a while without use.</Hint>
           </Centered>
         );
       }

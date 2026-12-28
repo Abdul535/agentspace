@@ -32,6 +32,7 @@ from agentspace.stream_hub import READ_TIMEOUT_SECONDS, StreamHub
 from agentspace.tasks.manager import TaskManager
 from agentspace.tracing import Tracer
 from agentspace.workspace.daytona import DAYTONA, DaytonaAccounts, DaytonaSandboxes
+from agentspace.workspace.docker import DockerSandboxes
 from agentspace.workspace.sandboxes import KeylessSandboxes, Sandboxes, SandboxSpec
 
 log = logging.getLogger(__name__)
@@ -92,6 +93,16 @@ def keyed_sandboxes(accounts: DaytonaAccounts, box: SecretBox) -> SandboxSource:
     return source
 
 
+def docker_sandboxes(docker: DockerSandboxes) -> SandboxSource:
+    """The sandbox source of the Docker backend: this machine's containers, for every user, with no key (ADR-106)."""
+
+    async def source(db: AsyncSession, user_id: str) -> Sandboxes:
+        """The same for everyone; a session's name tells its container apart."""
+        return docker
+
+    return source
+
+
 def keyed_providers(settings: Settings, box: SecretBox) -> ProviderSource:
     """The production provider source: each user's saved keys, decrypted when a provider is built.
 
@@ -125,7 +136,7 @@ class Services:
     mcp_sign_in: McpSignIn
     catalog: OpenRouterCatalog
     sandboxes: SandboxSource
-    """Each user's sandboxes, on their own Daytona account (ADR-072)."""
+    """Each user's sandboxes, on their own Daytona account (ADR-072), or this machine's Docker (ADR-106)."""
     providers: ProviderSource
     redis: Redis
     """The Redis client for commands, at most `redis_max_connections` at once; never for a read that blocks."""
@@ -225,7 +236,7 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
     # this machine.
     daytona: DaytonaAccounts | None = None
     sandboxes: SandboxSource = local_workspaces
-    if settings.workspace_backend == "daytona":
+    if settings.workspace_backend != "local":
         spec = SandboxSpec(
             memory_gib=settings.sandbox_memory_gib,
             auto_stop_minutes=settings.sandbox_auto_stop_minutes,
@@ -233,8 +244,11 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
             network=settings.sandbox_network,
             allowed_domains=tuple(settings.sandbox_allowed_domains),
         )
-        daytona = DaytonaAccounts(spec)
-        sandboxes = keyed_sandboxes(daytona, box)
+        if settings.workspace_backend == "daytona":
+            daytona = DaytonaAccounts(spec)
+            sandboxes = keyed_sandboxes(daytona, box)
+        else:
+            sandboxes = docker_sandboxes(DockerSandboxes(spec))
     try:
         yield Services(
             settings=settings,

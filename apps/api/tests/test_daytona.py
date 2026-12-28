@@ -22,7 +22,8 @@ from daytona import (
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import daytona as daytona_adapter
-from agentspace.workspace.daytona import DaytonaBox, DaytonaSandboxes, ExitMarker
+from agentspace.workspace.daytona import DaytonaBox, DaytonaSandboxes
+from agentspace.workspace.exit_marker import ExitMarker
 from agentspace.workspace.sandbox import Box
 from agentspace.workspace.sandboxes import SandboxNameTakenError, SandboxSpec, ensure
 

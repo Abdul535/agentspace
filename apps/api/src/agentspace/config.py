@@ -155,8 +155,9 @@ class Settings(BaseSettings):
     """Give sessions `web_fetch` and `web_search` (ADR-045), with either backend: the fetch leaves from this server,
     behind the private-address guard. Off by default, since the model then reaches the internet."""
 
-    workspace_backend: Literal["local", "daytona"] = "local"
-    """Where sessions' files and commands live: a folder on this server, or a Daytona sandbox per session (ADR-035)."""
+    workspace_backend: Literal["local", "docker", "daytona"] = "local"
+    """Where sessions' files and commands live: a folder on this server, a Daytona sandbox per session (ADR-035), or,
+    for development, a Docker container per session made like Daytona's (ADR-106)."""
     daytona_api_key: str | None = Field(default=None, validation_alias="DAYTONA_API_KEY")
     """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-072). With the
     `daytona` backend every user's sandboxes run on their own Daytona account, with the key they saved."""
@@ -168,7 +169,7 @@ class Settings(BaseSettings):
     """RAM of each new sandbox (ADR-104); one made earlier keeps its size. 3 fits a Next.js dev server with a browser,
     and three running sandboxes (`max_runs_per_user`) in the 10 GiB of Daytona's Tier 1. Daytona's most is 8."""
     sandbox_auto_stop_minutes: int = Field(default=15, ge=1)
-    """Daytona stops a sandbox after this long without API calls; its files are kept."""
+    """A sandbox stops after this long without API calls; its files are kept."""
     sandbox_auto_archive_minutes: int = Field(default=1440, ge=1)
     """Daytona moves a stopped sandbox to cheaper storage after this long; it wakes a little slower."""
     sandbox_network: Literal["vendor_default", "allow_list", "blocked"] = "vendor_default"
@@ -193,14 +194,14 @@ class Settings(BaseSettings):
     preview pane asks for a new one when it reloads."""
     enable_mcp: bool = False
     """Start (or, for a URL, connect to) the saved MCP servers with the `local` backend. Off by default: a stdio one
-    runs a command on the host (ADR-017). With `daytona` MCP is always on: stdio servers run in the user's own
+    runs a command on the host (ADR-017). In a sandbox MCP is always on: stdio servers run in the user's own
     sandbox, and remote ones are called from this server behind the address guard (ADR-036)."""
     composio_api_key: str | None = Field(default=None, validation_alias="COMPOSIO_API_KEY")
     """A Composio project key (`ak_…`, dashboard.composio.dev). Set, every user's runs get a built-in `composio` MCP
     server for their apps (Gmail, Notion, …), wherever MCP is on (ADR-067). Unset, nothing changes."""
     mcp_admin_token: str | None = None
     """With the `local` backend, the secret the web page must send to add, change, delete or test MCP servers; those
-    routes refuse all while unset. Not used with `daytona`, where a server can reach only its user's sandbox."""
+    routes refuse all while unset. Not used with sandboxes, where a server can reach only its user's sandbox."""
     public_web_url: str | None = None
     """The web app's address as users open it (`https://app.example.com`), for the MCP sign-in redirect URI
     `<it>/api/mcp-oauth/callback` (ADR-047), and the only page allowed to open terminal sockets (ADR-062). Unset
@@ -290,6 +291,16 @@ class Settings(BaseSettings):
     """The deployed code's version, so an issue shows which deploy brought it. Unset: the git commit, if any."""
 
     # TS: runs once the fields are parsed, like zod's .superRefine() on the whole object.
+    @model_validator(mode="after")
+    def _docker_has_an_open_network(self) -> Self:
+        """Refuse a network policy that the Docker backend would silently not apply (ADR-106)."""
+        if self.workspace_backend == "docker" and self.sandbox_network != "vendor_default":
+            raise ValueError(
+                f"AGENTSPACE_SANDBOX_NETWORK={self.sandbox_network} needs the daytona backend: Docker sandboxes "
+                "always reach the whole internet. Remove it, or set AGENTSPACE_WORKSPACE_BACKEND=daytona"
+            )
+        return self
+
     @model_validator(mode="after")
     def _pool_fits_the_budget(self) -> Self:
         """Refuse pool settings that could open more connections than this process's budget (ADR-081)."""
