@@ -84,6 +84,18 @@ export function useTranscript(sessionId: string) {
   });
 }
 
+/**
+ * Shows a new chat's first prompt as typed before its transcript loads, so the chat opens on it instead of a skeleton.
+ * The copy is marked stale: the chat's page refetches it on open and the saved message, which can differ (stored
+ * images, resolved `@` mentions), takes its place. Leaves a transcript that already loaded alone.
+ */
+export function seedFirstPrompt(queryClient: QueryClient, sessionId: string, prompt: UserMessage) {
+  const key = transcriptKey(sessionId);
+  if (queryClient.getQueryData(key)) return;
+  queryClient.setQueryData<TranscriptPages>(key, { pages: [{ entries: [{ seq: 0, message: prompt }] }], pageParams: [null] });
+  void queryClient.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
+}
+
 /** The position after the newest message of the chat's loaded transcript; null until its first page has loaded. */
 export function transcriptEnd(queryClient: QueryClient, sessionId: string): number | null {
   const pages = queryClient.getQueryData<TranscriptPages>(transcriptKey(sessionId));

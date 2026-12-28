@@ -233,8 +233,12 @@ export function useArchiveSession() {
 // The chat and what its page shows besides the transcript, which comes a page at a time (ADR-077). When the chat holds
 // more messages than the loaded transcript (another tab, a schedule, a switch's notice), the transcript catches up.
 export function useSession(id: string) {
-  const queryClient = useQueryClient();
-  return useQuery({
+  return useQuery(sessionQuery(useQueryClient(), id));
+}
+
+/** The query `useSession` runs, so a chat about to open can start loading it first (`useStartChat`). */
+export function sessionQuery(queryClient: QueryClient, id: string) {
+  return {
     queryKey: queryKeys.session(id),
     queryFn: async () => {
       const { data, error } = await api.GET("/sessions/{session_id}", {
@@ -245,7 +249,7 @@ export function useSession(id: string) {
       catchUpTranscript(queryClient, id, data.length ?? 0);
       return data;
     },
-  });
+  };
 }
 
 // The chat's background tasks (ADR-055); polled while one runs. When one ends, the session is refetched so the
