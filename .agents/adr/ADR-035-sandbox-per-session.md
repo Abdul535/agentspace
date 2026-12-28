@@ -1,6 +1,6 @@
 # ADR-035 — A Daytona sandbox per session (`SandboxWorkspace`)
 
-- **Status:** Accepted (built 2026-11-28)
+- **Status:** Accepted (built 2026-11-28); sandbox size and image superseded by ADR-104
 - **Date:** 2026-11-27
 - **Deciders:** project owner
 

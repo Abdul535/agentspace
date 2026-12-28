@@ -7,11 +7,18 @@ import os
 import uuid
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 import pytest
-from daytona import AsyncDaytona, DaytonaConfig, DaytonaError
+from daytona import (
+    AsyncDaytona,
+    DaytonaBadRequestError,
+    DaytonaConfig,
+    DaytonaError,
+    DaytonaNotFoundError,
+    SandboxState,
+)
 
 from agentspace.agent.tool import ToolError
 from agentspace.workspace import daytona as daytona_adapter
@@ -128,6 +135,85 @@ async def test_a_download_the_browser_leaves_ends_the_sdk_stream_at_once() -> No
     assert fs.closed
 
 
+SPEC = SandboxSpec(memory_gib=3, auto_stop_minutes=15, auto_archive_minutes=60, network="vendor_default")
+
+
+class FakeAccount:
+    """The SDK client of an account holding at most one sandbox; `refuse` fails its next create."""
+
+    def __init__(self, state: SandboxState | None = None, refuse: Exception | None = None) -> None:
+        """`state` is the sandbox it starts with, None for none."""
+        self.sandbox = None if state is None else self.make(state)
+        self.refuse = refuse
+        self.asked: Any = None
+        self.deleted = 0
+
+    def make(self, state: SandboxState) -> SimpleNamespace:
+        """A sandbox in `state` that runs once waited for."""
+        sandbox = SimpleNamespace(id=f"box-{state}", state=state, error_reason=None)
+
+        async def wait_for_sandbox_start(timeout: float) -> None:
+            """Its image is built and it runs."""
+            sandbox.state = SandboxState.STARTED
+
+        sandbox.wait_for_sandbox_start = wait_for_sandbox_start
+        return sandbox
+
+    async def get(self, name: str) -> SimpleNamespace:
+        """The sandbox, or Daytona's not-found."""
+        if self.sandbox is None:
+            raise DaytonaNotFoundError(f"Sandbox {name} not found")
+        return self.sandbox
+
+    async def create(self, params: Any, timeout: float) -> SimpleNamespace:
+        """A running sandbox, unless told to refuse."""
+        self.asked = params
+        if self.refuse is not None:
+            raise self.refuse
+        self.sandbox = self.make(SandboxState.STARTED)
+        return self.sandbox
+
+    async def delete(self, sandbox: SimpleNamespace, timeout: float, wait: bool) -> None:
+        """Gone once this returns, which only `wait` promises."""
+        assert wait
+        self.sandbox = None
+        self.deleted += 1
+
+
+def open_chat(account: FakeAccount) -> Any:
+    """What a chat's first tool call does: find, create or wake its sandbox."""
+    return ensure(DaytonaSandboxes(cast(AsyncDaytona, account), SPEC), "chat", {}, nothing)
+
+
+async def test_a_new_sandbox_asks_for_the_memory_in_the_spec() -> None:
+    account = FakeAccount()
+    await open_chat(account)
+    assert account.asked.resources.memory == SPEC.memory_gib
+
+
+@pytest.mark.parametrize("resource", ["memory", "disk"])
+async def test_a_full_account_says_what_ran_out_and_where_to_raise_it(resource: str) -> None:
+    # Daytona's own words for memory, from a real Tier 1 account (2026-12-28); disk's are assumed to match.
+    refusal = f"Failed to create sandbox: Total {resource} limit exceeded. Maximum allowed: 10GiB."
+    with pytest.raises(ToolError, match=rf"at its {resource} limit.*dashboard/limits"):
+        await open_chat(FakeAccount(refuse=DaytonaBadRequestError(refusal)))
+
+
+async def test_a_sandbox_whose_image_never_built_is_replaced() -> None:
+    account = FakeAccount(SandboxState.BUILD_FAILED)
+    box = await open_chat(account)
+    assert account.deleted == 1 and box.id == f"box-{SandboxState.STARTED}"
+
+
+@pytest.mark.parametrize(
+    "state", [SandboxState.PENDING_BUILD, SandboxState.BUILDING_SNAPSHOT, SandboxState.PULLING_SNAPSHOT]
+)
+async def test_a_second_prompt_waits_for_a_sandbox_still_being_built(state: SandboxState) -> None:
+    account = FakeAccount(state)
+    box = await open_chat(account)
+    assert box.id == f"box-{state}" and account.deleted == 0
+
+
 DAYTONA_KEY = os.environ.get("DAYTONA_API_KEY")
 
 
@@ -135,7 +221,7 @@ DAYTONA_KEY = os.environ.get("DAYTONA_API_KEY")
 async def test_real_daytona_sandbox_lifecycle_and_network_policy() -> None:
     """One sandbox end to end: create, find again, refuse a second, wake after a stop, and only the allowed site."""
     # The vendor's default: on Daytona's lower tiers, the only network policy an account may use.
-    spec = SandboxSpec(auto_stop_minutes=15, auto_archive_minutes=60, network="vendor_default")
+    spec = SPEC
     name = f"agentspace-test-{uuid.uuid4().hex[:12]}"
     async with AsyncDaytona(DaytonaConfig(api_key=DAYTONA_KEY)) as client:
         sandboxes = DaytonaSandboxes(client, spec)
@@ -145,6 +231,11 @@ async def test_real_daytona_sandbox_lifecycle_and_network_policy() -> None:
             assert found is not None and found.running and found.box.id == box.id
             with pytest.raises(SandboxNameTakenError):
                 await sandboxes.create(name, {"agentspace-test": "1"})
+
+            # The kernel's limit, not Daytona's word for it: 1 GiB killed a Next.js dev server (ADR-104).
+            assert await output(box, "cat /sys/fs/cgroup/memory.max") == str(SPEC.memory_gib * 1024**3)
+            tools = "git node python3 rg chromium"  # what the image must bring
+            assert len((await output(box, f"which {tools}")).splitlines()) == len(tools.split())
 
             assert await curl(box, "https://pypi.org/simple/") == "200"  # package installs work
             print("example.com from the sandbox:", await curl(box, "https://example.com"))  # tier-dependent
@@ -165,11 +256,11 @@ async def nothing() -> None:
 
 async def curl(box: Box, url: str) -> str:
     """The HTTP status the sandbox gets for `url` (`000` when it can't connect)."""
+    return await output(box, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' {url} || true")
+
+
+async def output(box: Box, command: str) -> str:
+    """What `command` prints in the sandbox, trimmed."""
     out: list[str] = []
-    await box.run(
-        f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' {url} || true",
-        cwd="/",
-        on_stdout=out.append,
-        on_stderr=lambda _c: None,
-    )
+    await box.run(command, cwd="/", on_stdout=out.append, on_stderr=lambda _c: None)
     return "".join(out).strip()

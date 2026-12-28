@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     """Starts every sandbox's name (`<prefix>-<session id>`), so dev and production sandboxes are told apart."""
     sandbox_exec_timeout_seconds: float = Field(default=600, gt=0)
     """The longest a sandboxed command may run when the model gives no timeout."""
+    sandbox_memory_gib: int = Field(default=3, ge=1, le=8)
+    """RAM of each new sandbox (ADR-104); one made earlier keeps its size. 3 fits a Next.js dev server with a browser,
+    and three running sandboxes (`max_runs_per_user`) in the 10 GiB of Daytona's Tier 1. Daytona's most is 8."""
     sandbox_auto_stop_minutes: int = Field(default=15, ge=1)
     """Daytona stops a sandbox after this long without API calls; its files are kept."""
     sandbox_auto_archive_minutes: int = Field(default=1440, ge=1)
