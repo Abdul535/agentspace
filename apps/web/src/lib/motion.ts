@@ -10,7 +10,8 @@ export const DOCK_ENTER = "animate-in fade-in slide-in-from-bottom-1 duration-20
 /** DESIGN.md's move timing (200ms on the strong ease-in-out) for the Web Animations API, which can't read CSS variables. */
 export const MOVE_TIMING: KeyframeAnimationOptions = { duration: 200, easing: "cubic-bezier(0.77, 0, 0.175, 1)" };
 
-/** Sent (bubbling) from inside a chat that follows new output (useStickToBottom), to make it stop before a scroll up. */
+/** Sent (bubbling) from inside a chat that follows new output (useStickToBottom), to make it stop: before a scroll up, or as a
+ * tool group opens (ADR-105). */
 export const RELEASE_EVENT = "stick-to-bottom:release";
 
 // How long the page must sit still before revealCard counts a scroll as settled.

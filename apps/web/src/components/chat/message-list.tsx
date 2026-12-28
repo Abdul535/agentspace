@@ -13,7 +13,7 @@ import {
   RotateCw,
   Undo2,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { type AnimateOptions, Streamdown } from "streamdown";
 
 import { PlaybookStepHeader } from "@/components/playbooks/playbook-progress";
@@ -21,6 +21,7 @@ import { ImageThumbnails } from "@/components/chat/image-thumbnails";
 import { MemoryRecallDivider } from "@/components/chat/memory-cues";
 import { PromptChangeDivider } from "@/components/chat/prompt-change-cue";
 import { ToolCallView } from "@/components/chat/tool-call";
+import { ToolSteps } from "@/components/chat/tool-steps";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -33,11 +34,14 @@ import type {
   FileUndoMessage,
   Message,
   TaskResultMessage,
+  ToolCall,
   ToolResultMessage,
 } from "@/lib/api/client";
 import { type MentionContent, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
 import type { ShownMessage } from "@/lib/api/transcript";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
+import { chatItems, type PlacedBlock } from "@/lib/steps";
+import { cn } from "@/lib/utils";
 
 // Shiki highlighting for fenced code; defined once so Streamdown's memo isn't broken by a new object each render.
 const plugins = { code };
@@ -61,9 +65,9 @@ export type Approvals = {
 };
 
 /**
- * The transcript, or the part of it loaded: user prompts, assistant replies with their thinking and tool calls inline,
- * and notices as dividers. Tool results render inside their call. Each message is keyed and marked (`data-seq`) by its
- * place in the transcript, so older ones loading above leave every message's state, and the reader's place, alone.
+ * The transcript, or the part of it loaded: user prompts, assistant replies with their thinking, tool calls in a row
+ * folded into one line (ADR-105), and notices as dividers. Tool results render inside their call. Each item is keyed and
+ * marked (`data-seq`) by its place in the transcript, so older ones loading above leave the reader's place alone.
  */
 export function MessageList({
   entries,
@@ -93,7 +97,7 @@ export function MessageList({
   /** Extra controls placed after a message, by its place: each turn's undo (ADR-050), branch markers (ADR-054). */
   afterMessage?: Map<number, ReactNode>;
   /** Actions under a saved prompt or reply, by its place: "Branch from here" and "Edit and resend" (ADR-054). */
-  actionsFor?: (seq: number, role: "user" | "assistant") => ReactNode;
+  actionsFor?: (seq: number, role: "user" | "assistant", compact?: boolean) => ReactNode;
   /** What shows in place of a message, by its place: a prompt being edited. */
   replaced?: Map<number, ReactNode>;
 }) {
@@ -103,7 +107,7 @@ export function MessageList({
     if (message.role === "tool_result") results.set(message.tool_call_id, message);
   }
 
-  // One transcript message as the chat shows it; null for roles shown elsewhere (tool results render in their call).
+  // One transcript message drawn whole; null for a role this version of the app does not know.
   const renderMessage = (message: Message, index: number): ReactNode => {
     if (message.role === "user") {
       const text = textOf(message.content);
@@ -125,16 +129,7 @@ export function MessageList({
       }
       const previous = messages[index - 1];
       return (
-        <AssistantReply
-          message={message}
-          afterRetries={previous?.role === "assistant" && previous.retried === true}
-          results={results}
-          pendingTools={pendingTools}
-          toolOutput={toolOutput}
-          toolDetails={toolDetails}
-          approvals={approvals}
-          running={running}
-        />
+        <UnfinishedReply message={message} afterRetries={previous?.role === "assistant" && previous.retried === true} />
       );
     }
     if (message.role === "notice") {
@@ -161,33 +156,120 @@ export function MessageList({
     return null;
   };
 
+  const renderCall = (call: ToolCall, options?: { defaultOpen?: boolean; className?: string }) => (
+    <ToolCallView
+      call={call}
+      result={results.get(call.id)}
+      pending={pendingTools.has(call.id)}
+      liveOutput={toolOutput.get(call.id)}
+      liveDetails={toolDetails.get(call.id)}
+      unfinished={!running && !results.has(call.id) && !pendingTools.has(call.id)}
+      approval={approvals.open?.tool_call_id === call.id ? approvals.open : undefined}
+      outcome={approvals.outcomes.get(call.id)}
+      onAnswer={(decision, note) => approvals.answer(call.id, decision, note)}
+      {...options}
+    />
+  );
+
+  // A piece of a reply on its own: text, a thought no tool call follows, or a call the user must see (ADR-105).
+  const renderBlock = ({ block }: PlacedBlock): ReactNode => {
+    if (block.type === "thinking") return <Thinking text={block.thinking} />;
+    if (block.type === "tool_call") return renderCall(block);
+    return (
+      <Streamdown plugins={plugins} mode="static">
+        {block.text}
+      </Streamdown>
+    );
+  };
+
+  // A line of an opened group: a call or the thought before it, with "Branch from here" beside its reply's last one.
+  const renderStep = ({ key, entry, block, last }: PlacedBlock, only: boolean): ReactNode => (
+    <div
+      key={block.type === "tool_call" ? block.id : key}
+      // Its own mark, unlike the closed group's: opening a group must not read as its first message having moved.
+      data-seq={`step-${entry.seq}`}
+      className="group/message flex flex-wrap items-start"
+    >
+      <div className="min-w-0 flex-1 basis-0">
+        {block.type === "tool_call" && renderCall(block, { defaultOpen: only, className: "border-0" })}
+        {block.type === "thinking" && (
+          <div className="px-3 py-2">
+            <Thinking text={block.thinking} />
+          </div>
+        )}
+      </div>
+      {last && entry.saved && actionsFor?.(entry.seq, "assistant", true)}
+    </div>
+  );
+
+  // The calls whose group the user opened. By call, not by group: a group grows as the agent works, and older steps
+  // loading above can join it.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
+  const toggle = (calls: ToolCall[], open: boolean) =>
+    setOpened((before) => {
+      const next = new Set(before);
+      if (open) next.add(calls[0].id);
+      else for (const call of calls) next.delete(call.id);
+      return next;
+    });
+  const items = chatItems(entries, results, approvals.open, (seq) => Boolean(afterMessage?.get(seq)));
+  // Between two steps the group's own spinner says the agent is on it, so no "Working…" line comes and goes below it.
+  const groupWorking = working && items.at(-1)?.kind === "steps";
+
   return (
     <div className="flex flex-col gap-6">
-      {entries.map(({ seq, message, saved }, index) => {
-        const swap = replaced?.get(seq);
-        // Saved prompts and kept replies can be branched from; discarded tries and failed requests can't.
-        const actionable =
-          saved &&
-          (message.role === "user" ||
-            (message.role === "assistant" && !message.retried && !["error", "aborted"].includes(message.stop_reason)));
-        const actions = !swap && actionable ? actionsFor?.(seq, message.role === "user" ? "user" : "assistant") : null;
-        const body =
-          swap ??
-          (actions ? (
-            <div className="group/message flex flex-col gap-1">
-              {renderMessage(message, index)}
-              {actions}
+      {items.map((item, position) => {
+        if (item.kind === "after") {
+          return (
+            // Hidden while its controls draw nothing (a turn that changed no files), so no gap is left.
+            <div key={item.key} className="flex flex-col gap-6 empty:hidden">
+              {afterMessage?.get(item.seq)}
             </div>
-          ) : (
-            renderMessage(message, index)
-          ));
-        const after = afterMessage?.get(seq);
-        // A tool result shows inside its call: nothing of its own, unless a control goes after it.
-        if (!body && !after) return null;
+          );
+        }
+        if (item.kind === "steps") {
+          const openCall = item.calls.find((call) => opened.has(call.id));
+          const [first, ...others] = item.marks;
+          const active =
+            item.calls.some((call) => pendingTools.has(call.id)) || (groupWorking && position === items.length - 1);
+          return (
+            // Keyed by the call it was opened at, so older steps joining it don't remount what the user is reading.
+            <div
+              key={openCall ? `steps-${openCall.id}` : item.key}
+              data-seq={openCall ? undefined : first}
+              className={cn("relative", item.joined && "-mt-4")}
+            >
+              {/* The reader's place holds when older steps join the group: closed, it marks every message in it; open, its
+                  rows mark their own. */}
+              {!openCall &&
+                others.map((seq) => <span key={seq} data-seq={seq} className="absolute top-0" aria-hidden />)}
+              <ToolSteps
+                calls={item.calls}
+                results={results}
+                active={active}
+                open={openCall !== undefined}
+                onOpenChange={(open) => toggle(item.calls, open)}
+              >
+                {item.steps.map((step) => renderStep(step, item.steps.length === 1))}
+              </ToolSteps>
+            </div>
+          );
+        }
+        const { seq, message, saved } = item.entry;
+        const swap = item.kind === "message" ? replaced?.get(seq) : undefined;
+        // Saved prompts and kept replies can be branched from; discarded tries and failed requests can't.
+        const actionable = saved && (item.kind === "block" ? item.last : message.role === "user");
+        const actions = !swap && actionable ? actionsFor?.(seq, message.role === "user" ? "user" : "assistant") : null;
+        const body = swap ?? (item.kind === "block" ? renderBlock(item) : renderMessage(message, item.index));
+        if (!body) return null;
         return (
-          <div key={seq} data-seq={seq} className="flex flex-col gap-6">
+          <div
+            key={item.key}
+            data-seq={item.marks[0]}
+            className={cn("group/message flex flex-col gap-1", item.kind === "block" && item.joined && "-mt-4")}
+          >
             {body}
-            {after}
+            {actions}
           </div>
         );
       })}
@@ -198,7 +280,7 @@ export function MessageList({
           {draft}
         </Streamdown>
       )}
-      {working && <Working />}
+      {working && !groupWorking && <Working />}
     </div>
   );
 }
@@ -466,26 +548,14 @@ function DiscardedTry({ message, try: number, stopped }: { message: AssistantMes
   );
 }
 
-// One saved reply: its thinking, text and tool calls in order; a stopped or failed request is one note instead.
-function AssistantReply({
+// A reply that was stopped or whose request failed: one note in its place.
+function UnfinishedReply({
   message,
   afterRetries,
-  results,
-  pendingTools,
-  toolOutput,
-  toolDetails,
-  approvals,
-  running,
 }: {
   message: AssistantMessage;
   /** The tries just before this one failed and were retried, so a failure here means retrying ran out. */
   afterRetries: boolean;
-  results: Map<string, ToolResultMessage>;
-  pendingTools: Set<string>;
-  toolOutput: Map<string, string>;
-  toolDetails: Map<string, ToolDetails>;
-  approvals: Approvals;
-  running: boolean;
 }) {
   // Stop is something the user did, not a failure: a muted note, never the red alert (DESIGN.md: red is for danger).
   if (message.stop_reason === "aborted") {
@@ -498,54 +568,22 @@ function AssistantReply({
       </p>
     );
   }
-  if (message.stop_reason === "error") {
-    return (
-      <Alert variant="destructive">
-        <AlertCircle />
-        <AlertTitle>The model request failed</AlertTitle>
-        {/* One description: the Alert's grid places only its title and one description beside the icon. */}
-        {(message.error_message || afterRetries) && (
-          <AlertDescription>
-            {message.error_message && <p>{message.error_message}</p>}
-            {afterRetries && (
-              <p>
-                The provider kept failing for a passing reason (busy, rate limited or a dropped connection). Wait a
-                minute, then press Continue below to try again, or switch to another model.
-              </p>
-            )}
-          </AlertDescription>
-        )}
-      </Alert>
-    );
-  }
-
   return (
-    <div className="flex flex-col gap-2">
-      {message.content.map((block, index) => {
-        // Encrypted-only reasoning has no text to show; it is kept only to send back to the model.
-        if (block.type === "thinking") return block.thinking.trim() ? <Thinking key={index} text={block.thinking} /> : null;
-        if (block.type === "text") {
-          return (
-            <Streamdown key={index} plugins={plugins} mode="static">
-              {block.text}
-            </Streamdown>
-          );
-        }
-        return (
-          <ToolCallView
-            key={block.id}
-            call={block}
-            result={results.get(block.id)}
-            pending={pendingTools.has(block.id)}
-            liveOutput={toolOutput.get(block.id)}
-            liveDetails={toolDetails.get(block.id)}
-            unfinished={!running && !results.has(block.id) && !pendingTools.has(block.id)}
-            approval={approvals.open?.tool_call_id === block.id ? approvals.open : undefined}
-            outcome={approvals.outcomes.get(block.id)}
-            onAnswer={(decision, note) => approvals.answer(block.id, decision, note)}
-          />
-        );
-      })}
-    </div>
+    <Alert variant="destructive">
+      <AlertCircle />
+      <AlertTitle>The model request failed</AlertTitle>
+      {/* One description: the Alert's grid places only its title and one description beside the icon. */}
+      {(message.error_message || afterRetries) && (
+        <AlertDescription>
+          {message.error_message && <p>{message.error_message}</p>}
+          {afterRetries && (
+            <p>
+              The provider kept failing for a passing reason (busy, rate limited or a dropped connection). Wait a
+              minute, then press Continue below to try again, or switch to another model.
+            </p>
+          )}
+        </AlertDescription>
+      )}
+    </Alert>
   );
 }

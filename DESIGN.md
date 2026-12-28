@@ -122,7 +122,7 @@ Patterns already built; reuse them rather than starting over:
 
 **Chat message:** a bordered box with a header strip (`--muted`) holding the mono role label on the left and timing on the right. The body is padded 8px.
 
-**Tool call:** a dashed mono box inside the message: the command on the left, status on the right (`✓` in `--link`, `✕` in `--destructive`, a spinner while running).
+**Tool calls:** calls in a row are one closed, dashed line (ADR-105, `tool-steps.tsx`): the tools and how often each ran on the left (`bash ×4 · write ×2`); a spinner while working and `2 failed` in `--destructive` on the right. Opened, one row per call with its command or path, each folding open to its output. A call the user must see or answer (approval, subagent, shown file, saved memory) keeps its own card.
 
 **Dialog / popover:** `--popover` fill, 1px border, the overlay shadow, square corners. Title in the page-title style.
 

@@ -17,7 +17,7 @@ const SCROLL_UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
  *
  * Whatever grows or shrinks above the first message shown (older messages loading, the row that loads them), that
  * message stays where it was on screen, so the reader doesn't lose their place (ADR-077). Messages mark their place
- * with `data-seq`. The scroller needs `overflow-anchor: none`: the browser's own anchoring would add its shift to ours,
+ * with `data-seq`; the rows of an opened tool group have marks of their own (ADR-105). The scroller needs `overflow-anchor: none`: the browser's own anchoring would add its shift to ours,
  * and skips a scroller at the very top, where loading older messages starts.
  */
 export function useStickToBottom() {
@@ -47,16 +47,26 @@ export function useStickToBottom() {
   useEffect(() => {
     if (!scroller || !content) return;
     const el = scroller;
+    // Content that all fits has nothing below to jump to, even while it isn't followed.
+    const fits = () => el.scrollHeight <= el.clientHeight;
     // Only a change re-renders, not every scroll event.
     const setPinned = (next: boolean) => {
       if (pinned.current === next) return;
       pinned.current = next;
-      setAtBottom(next);
+      setAtBottom(next || fits());
     };
     // Where the scroll position last stood, so a scroll event can tell a move up from text that grew underneath.
     let lastTop = el.scrollTop;
+    // How tall the content last was, to tell it shrinking from it growing.
+    let lastHeight = el.scrollHeight;
     // Runs after layout and before paint, so following never shows a frame of the old position.
     const follow = new ResizeObserver(() => {
+      // Content that shrank can put the reader back at the bottom with no scroll event to say so. Growth can't: a tool
+      // group opening in a short chat would be followed again from its first frame.
+      const height = el.scrollHeight;
+      if (height < lastHeight && height - el.scrollTop - el.clientHeight < AT_BOTTOM_PX) setPinned(true);
+      lastHeight = height;
+      setAtBottom(pinned.current || fits());
       if (pinned.current) el.scrollTop = el.scrollHeight;
       lastTop = el.scrollTop;
     });
@@ -73,7 +83,8 @@ export function useStickToBottom() {
     // Scrolling up unpins at once, before new output could pull the reader back down mid-gesture.
     const onWheel = (event: WheelEvent) => event.deltaY < 0 && setPinned(false);
     const onKey = (event: KeyboardEvent) => SCROLL_UP_KEYS.has(event.key) && setPinned(false);
-    // A smooth scroll up from code (revealCard) would be cut short by the next follow, so it releases first.
+    // A smooth scroll up from code (revealCard) would be cut short by the next follow, so it releases first; so does a
+    // tool group opening, to keep its line in view.
     const onRelease = () => setPinned(false);
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("wheel", onWheel, { passive: true });

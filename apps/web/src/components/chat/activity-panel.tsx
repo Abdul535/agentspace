@@ -3,7 +3,7 @@
 import { AlertCircle, Bot, Check, ChevronRight, CircleSlash, LoaderCircle, User, X } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { ToolIcon } from "@/components/chat/tool-call";
+import { ToolIcon, toolSummary } from "@/components/chat/tool-call";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { Message, ToolCall, ToolResultMessage } from "@/lib/api/client";
 import { imagesOf, textOf } from "@/lib/api/content";
@@ -165,15 +165,6 @@ function buildEntries(messages: Message[], draft: string | null, pendingTools: S
   }
   if (draft) entries.push({ kind: "assistant", text: draft });
   return entries;
-}
-
-// The one argument that best says what a call did: the shell command, the search pattern, or the path.
-function toolSummary(call: ToolCall): string | null {
-  for (const key of ["command", "pattern", "path"]) {
-    const value = call.arguments[key];
-    if (typeof value === "string") return value;
-  }
-  return null;
 }
 
 // Strings as-is so commands and file contents keep their line breaks; anything else as indented JSON.
