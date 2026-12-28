@@ -93,6 +93,12 @@ def manager(client: TestClient) -> TaskManager:
     return client.app.state.tasks  # ty: ignore[missing-attribute]
 
 
+def says_it_lives(client: TestClient) -> bool:
+    """Whether the app's word in Redis that it lives stands, which keeps other servers from ending its work."""
+    runs = manager(client).runs
+    return runs.owner in portal(client).call(runs.log.still_alive, [runs.owner])
+
+
 def test_a_result_that_lands_after_the_run_ended_starts_a_run_that_reads_it(tmp_path: Path) -> None:
     provider = HoldingProvider([bash("sleep 0.3; echo built"), text_reply("Started it."), text_reply("It built.")])
     with server(tmp_path, provider) as client:
@@ -292,22 +298,21 @@ def test_a_task_whose_server_still_says_it_lives_is_kept_however_late_its_check_
     provider = HoldingProvider([bash("sleep 30"), text_reply("Started."), text_reply("It was cut off.")])
     # A drives the run and its task, its word in Redis lasting 3 s; B only answers requests, and gives up on a silent
     # server after 0.3 s.
-    with (
-        server(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=3) as a,
-        server(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05, run_stale_seconds=0.3) as b,
-    ):
+    with server(tmp_path, provider, run_heartbeat_seconds=0.05, run_stale_seconds=3) as a:
         session_id = new_session(a)
         prompt(a, session_id)  # the run ends at once; its task goes on, so A still says in Redis that it lives
+        # B joins only then: on a slow machine it could end A's run before A had said so for the first time.
+        wait_for(lambda: says_it_lives(a))
+        with server(tmp_path, provider, embedded_worker=False, run_heartbeat_seconds=0.05, run_stale_seconds=0.3) as b:
+            # A's check-ins for the task stop, as if its heartbeat couldn't reach the database.
+            (heartbeat,) = manager(a).background
+            portal(a).call(lambda: heartbeat.cancel())
+            time.sleep(1)  # over three of B's stale windows
+            assert tasks(b, session_id)[0]["status"] == "running"
 
-        # A's check-ins for the task stop, as if its heartbeat couldn't reach the database.
-        (heartbeat,) = manager(a).background
-        portal(a).call(lambda: heartbeat.cancel())
-        time.sleep(1)  # over three of B's stale windows
-        assert tasks(b, session_id)[0]["status"] == "running"
-
-        stop_saying_alive(a)
-        wait_for(lambda: tasks(b, session_id)[0]["status"] == "interrupted")
-        wait_for(lambda: roles(b, session_id)[-2:] == ["task_result", "assistant"])
+            stop_saying_alive(a)
+            wait_for(lambda: tasks(b, session_id)[0]["status"] == "interrupted")
+            wait_for(lambda: roles(b, session_id)[-2:] == ["task_result", "assistant"])
 
 
 def test_a_task_its_server_no_longer_drives_is_not_kept_alive_by_that_servers_heartbeat(tmp_path: Path) -> None:
