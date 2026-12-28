@@ -16,6 +16,16 @@ step() { echo; echo "==> $*"; }
 
 cd "$(git rev-parse --show-toplevel)"
 
+# Every ssh and scp below shares one connection: the server's firewall (`ufw limit 22`) refuses an address that opens
+# more than 6 in 30 s, and a deploy that reuses its image runs its eight steps faster than that.
+# The socket goes in a fresh private folder (mktemp -d makes it 0700): a fixed name in /tmp could be taken first by
+# another user on the laptop, who would then sit in the middle of the session.
+MUX_DIR="$(mktemp -d /tmp/agentspace-deploy.XXXXXX)"
+MUX=(-o ControlMaster=auto -o "ControlPath=$MUX_DIR/%C" -o ControlPersist=120)
+ssh() { command ssh "${MUX[@]}" "$@"; }
+scp() { command scp "${MUX[@]}" "$@"; }
+trap 'command ssh "${MUX[@]}" -O exit "$HOST" 2>/dev/null || true; rm -rf "$MUX_DIR"' EXIT
+
 step "1/6 Check the commit"
 # An image must match a commit exactly, or no one can tell later what is running.
 [[ -z "$(git status --porcelain)" ]] || die "uncommitted changes would be deployed untraceably; commit or remove them first"

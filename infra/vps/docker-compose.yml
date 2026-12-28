@@ -1,4 +1,4 @@
-# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image.
+# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image, and Redis (ADR-102).
 # Lives at /opt/agentspace on the server; `infra/vps/deploy.sh` copies it there and sets TAG in /opt/agentspace/.env.
 # Secrets come from /opt/agentspace/app.env, written by `infra/vps/setup.sh`, and never leave the server.
 
@@ -18,6 +18,9 @@ x-app: &app
 
 x-app-environment: &app-environment
   AGENTSPACE_SUPABASE_URL: https://ytgxjazvpjosmcuqtkat.supabase.co
+  # The `redis` service below, on Compose's private network (ADR-102): no password, since nothing outside can reach it.
+  # It overrides any AGENTSPACE_REDIS_URL left in app.env.
+  AGENTSPACE_REDIS_URL: redis://redis:6379/0
   # Migrations run as their own step in deploy.sh, before the new code starts.
   AGENTSPACE_AUTO_MIGRATE: "false"
   AGENTSPACE_SHUTDOWN_GRACE_SECONDS: "100"
@@ -48,6 +51,8 @@ services:
       <<: *app-environment
       AGENTSPACE_EMBEDDED_WORKER: "false"
     volumes: [data:/app/data]
+    depends_on:
+      redis: { condition: service_healthy }
     # The image has Python but no curl.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
@@ -65,6 +70,25 @@ services:
       AGENTSPACE_WORKER_CONCURRENCY: "8"
     # Shared with the API: without Daytona, sessions' files live here.
     volumes: [data:/app/data]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  # Queues, live streams and rate limits for the API and the worker (ADR-102). No published port: only they reach it.
+  redis:
+    image: redis:8.2-alpine
+    restart: unless-stopped
+    # Append-only file, so queued runs survive a restart. Never evict: a dropped queue or stream key loses a run
+    # silently, where a full Redis fails loudly (Upstash's default too). 256 MB is far above what staging uses.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
 
   # HTTPS in front of the API. It gets and renews its own certificate from Let's Encrypt.
   caddy:
@@ -84,6 +108,8 @@ services:
 
 volumes:
   data:
+  # Redis's append-only file: the queue and streams across restarts.
+  redis_data:
   # Holds the certificate: losing it means asking Let's Encrypt again, which has weekly limits.
   caddy_data:
   caddy_config:
