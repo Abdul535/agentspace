@@ -63,8 +63,11 @@ def delegate(task: str = "Name three primes.", call_id: str = "call-1", **extra:
 
 
 def server(tmp_path: Path, provider: FakeProvider, **settings: object) -> TestClient:
-    """An API server with a worker inside, on this test's database and Redis."""
-    return make_client(tmp_path, provider, **settings)  # ty: ignore[invalid-argument-type]
+    """An API server with a worker inside, on this test's database and Redis.
+
+    No rate limits: on a slow machine, `wait_for` asks more often than a person's budget allows.
+    """
+    return make_client(tmp_path, provider, enable_rate_limits=False, **settings)  # ty: ignore[invalid-argument-type]
 
 
 def results(events: list[dict]) -> dict[str, dict]:
@@ -304,8 +307,9 @@ def test_a_child_that_needs_approval_asks_in_its_own_session_and_flags_the_paren
         wait_for(lambda: bool(children(session_id)))
         (child_id,) = children(session_id)
         wait_for(lambda: client.get(f"/sessions/{child_id}").json()["awaiting_approval"])
-        # The sidebar shows the parent waiting for the user, since the child itself isn't listed.
-        assert client.get("/sessions/status").json()["awaiting_approval"] == [session_id]
+        # The sidebar shows the parent waiting for the user, since the child itself isn't listed. Its row is written
+        # just after the child's, so it may lag a moment.
+        wait_for(lambda: client.get("/sessions/status").json()["awaiting_approval"] == [session_id])
 
         assert client.post(f"/sessions/{child_id}/approvals/b1", json={"decision": "once"}).status_code == 202
         post["thread"].join(10)
