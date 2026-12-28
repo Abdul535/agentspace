@@ -6,6 +6,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.events import ContextFileNote
 from agentspace.agent.frozen_prompt import FrozenPrompt
+from agentspace.agent.messages import PromptState
 from agentspace.session.models import SessionPromptRow, utcnow
 
 
@@ -23,14 +24,18 @@ class SessionPrompts:
         if row is None:
             return None
         files = [ContextFileNote.model_validate(f) for f in row.context_files]
-        return FrozenPrompt(key=row.key, text=row.text, context_files=files)
+        state = PromptState.model_validate(row.state)
+        return FrozenPrompt(id=row.prompt_id, key=row.key, text=row.text, context_files=files, state=state, at=row.at)
 
     async def save(self, prompt: FrozenPrompt) -> None:
         """Keep `prompt` for the chat; one statement, so two runs saving at once leave one whole prompt, the last."""
         values = {
+            "prompt_id": prompt.id,
             "key": prompt.key,
             "text": prompt.text,
             "context_files": [f.model_dump() for f in prompt.context_files],
+            "state": prompt.state.model_dump(),
+            "at": prompt.at,
             "updated_at": utcnow(),
         }
         async with self.db_factory() as db:

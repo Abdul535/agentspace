@@ -12,7 +12,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from agentspace.ai.messages import AssistantMessage, Message, ToolResultMessage, UserMessage, as_model_text, now_ms
+from agentspace.ai.messages import (
+    AssistantMessage,
+    Message,
+    TextContent,
+    ToolResultMessage,
+    UserContent,
+    UserMessage,
+    as_model_text,
+    now_ms,
+)
 
 
 class NoticeMessage(BaseModel):
@@ -113,6 +122,41 @@ class MemoryRecallMessage(BaseModel):
     timestamp: int = Field(default_factory=now_ms)
 
 
+class PromptState(BaseModel):
+    """Fingerprints of what a chat's agent was told about its memories, skills, project files and instructions
+    (ADR-100): its frozen system prompt's, or a later prompt-change note's. Keys are memory ids, skill names and
+    file paths; a value changes when what the agent reads of it changes."""
+
+    instructions: str = ""
+    memories: dict[str, str] = {}
+    skills: dict[str, str] = {}
+    context_files: dict[str, str] = {}
+
+
+class PromptChange(BaseModel):
+    """One thing that changed after the agent's system prompt was frozen, as the chat lists it."""
+
+    kind: Literal["memory", "skill", "context_file", "instructions"]
+    action: Literal["added", "changed", "removed"]
+    label: str
+    """What the person reads: the memory's text, the skill's name, the file's path, or "Instructions"."""
+
+
+class PromptChangeMessage(BaseModel):
+    """What changed since an open chat's system prompt was frozen (ADR-100), sent with the next message instead of
+    rebuilding the prompt, so the prompt cache holds (ADR-099). The model reads `text` with the user's message."""
+
+    role: Literal["prompt_change"] = "prompt_change"
+    prompt_id: str
+    """The frozen prompt this note updates; a rebuilt prompt has another id and makes older notes moot."""
+    changes: list[PromptChange]
+    state: PromptState
+    """What the agent knows after reading this note."""
+    text: str
+    """Exactly what the model reads, saved so every later request sends the same bytes."""
+    timestamp: int = Field(default_factory=now_ms)
+
+
 def step_note(message: PlaybookStepMessage) -> str:
     """What the model reads for a step: where it is in the playbook, then the user's saved prompt."""
     return (
@@ -132,7 +176,8 @@ type AgentMessage = Annotated[
     | FileUndoMessage
     | TaskResultMessage
     | PlaybookStepMessage
-    | MemoryRecallMessage,
+    | MemoryRecallMessage
+    | PromptChangeMessage,
     Field(discriminator="role"),
 ]
 
@@ -245,7 +290,27 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
             case PlaybookStepMessage():
                 # The user's own saved words, so it goes in as theirs (ADR-057 §2).
                 out.append(UserMessage(content=step_note(m), timestamp=m.timestamp))
+            case PromptChangeMessage():
+                # Part of the user's message it follows, so the model reads it as context, not a turn of its own.
+                previous = out[-1] if out else None
+                if isinstance(previous, UserMessage):
+                    out[-1] = previous.model_copy(update={"content": with_note(previous.content, m.text)})
+                else:
+                    out.append(UserMessage(content=m.text, timestamp=m.timestamp))
             case NoticeMessage() | MemoryRecallMessage():
                 # The memories themselves reach the model in the system prompt, not as a message.
                 pass
     return out
+
+
+def with_note(content: str | list[UserContent], note: str) -> str | list[UserContent]:
+    """A user message's content with an app note after it, in the same form: text joined, or one more text part."""
+    if isinstance(content, str):
+        return f"{content}\n\n{note}"
+    return [*content, TextContent(text=note)]
+
+
+def prompt_change_summary(message: PromptChangeMessage) -> str:
+    """One line for a reader (an export): how many changes the agent was told about."""
+    count = len(message.changes)
+    return "Told the agent about 1 change" if count == 1 else f"Told the agent about {count} changes"

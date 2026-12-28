@@ -59,6 +59,23 @@ class _TaskToml(_Strict):
     steps: list[_Step] = []
 
 
+@dataclass(frozen=True)
+class SetupSkill:
+    """A skill the trial user has before the chat starts, as the API's `POST /skills` takes it."""
+
+    name: str
+    description: str
+    body: str
+
+
+@dataclass(frozen=True)
+class SetupMemory:
+    """A line of a step's `setup/memories.txt`: `text` adds a user memory; `old => new` edits the one reading `old`."""
+
+    content: str
+    replaces: str | None = None
+
+
 # TS: a frozen dataclass is a readonly record: `{ readonly name: string; ... }` with a constructor.
 @dataclass(frozen=True)
 class Step:
@@ -72,18 +89,15 @@ class Step:
     """The approval answer; None for a message step. A `yes` step has both; the others exactly one of them."""
     new_chat: bool
     """The step starts a new chat for the same user."""
+    skills: tuple[SetupSkill, ...]
+    """`setup/skills/<name>/SKILL.md` in the step's folder: saved just before the step, so the chat is already open
+    when they appear, as when the user saves a skill mid-chat (ADR-100)."""
     grader: Path
     oracle: Path | None
     """`solution/oracle.json`: the scripted model's replies for the `oracle` agent; None when the task has none."""
-
-
-@dataclass(frozen=True)
-class SetupSkill:
-    """A skill the trial user has before the chat starts, as the API's `POST /skills` takes it."""
-
-    name: str
-    description: str
-    body: str
+    memories: tuple[SetupMemory, ...] = ()
+    """`setup/memories.txt` in the step's folder: saved as the user's own just before the step, as when the user adds
+    or edits one on the Memory page while the chat is open (ADR-100)."""
 
 
 @dataclass(frozen=True)
@@ -112,7 +126,11 @@ def load_task(folder: Path) -> Task:
     entries = config.steps or [_Step(name=SINGLE_STEP)]
     if len({step.name for step in entries}) != len(entries):
         raise TaskError(f"{folder / 'task.toml'}: two steps have the same name.")
-    steps = tuple(_load_step(folder if not config.steps else folder / "steps" / entry.name, entry) for entry in entries)
+    # A one-step task's step is the task folder itself, whose `setup/` is the task's: it has no skills of its own.
+    steps = tuple(
+        _load_step(folder / "steps" / entry.name, entry, own_setup=True) if config.steps else _load_step(folder, entry)
+        for entry in entries
+    )
     return Task(
         name=folder.name,
         folder=folder,
@@ -165,6 +183,22 @@ def _load_setup_skills(folder: Path) -> tuple[SetupSkill, ...]:
     return tuple(SetupSkill(skill.name, skill.description, read_skill_body(skill)) for skill in skills)
 
 
+def _load_setup_memories(path: Path) -> tuple[SetupMemory, ...]:
+    """The non-empty lines of `path` as memories to add or edit; none when it is missing."""
+    if not path.is_file():
+        return ()
+    memories = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        # TS: str.partition is like a split on the first " => " that always gives three parts.
+        old, arrow, new = line.partition(" => ")
+        if not line.strip():
+            continue
+        if arrow and not (old.strip() and new.strip()):
+            raise TaskError(f"{path}: '{line}' needs text on both sides of ' => '.")
+        memories.append(SetupMemory(new.strip(), old.strip()) if arrow else SetupMemory(line.strip()))
+    return tuple(memories)
+
+
 def _load_setup_workspace(folder: Path) -> tuple[tuple[str, bytes], ...]:
     """Every file under `folder` as (its path relative to `folder`, its bytes), sorted; none when it is missing."""
     if not folder.is_dir():
@@ -175,7 +209,7 @@ def _load_setup_workspace(folder: Path) -> tuple[tuple[str, bytes], ...]:
     )
 
 
-def _load_step(folder: Path, entry: _Step) -> Step:
+def _load_step(folder: Path, entry: _Step, *, own_setup: bool = False) -> Step:
     """One step's files, checked: a message or an action (never both), and a grader."""
     instruction = folder / "instruction.md"
     message = instruction.read_text(encoding="utf-8").strip() if instruction.is_file() else None
@@ -193,6 +227,8 @@ def _load_step(folder: Path, entry: _Step) -> Step:
         message=message,
         action=entry.action,
         new_chat=entry.new_chat,
+        skills=_load_setup_skills(folder / "setup" / "skills") if own_setup else (),
+        memories=_load_setup_memories(folder / "setup" / "memories.txt") if own_setup else (),
         grader=grader,
         oracle=oracle if oracle.is_file() else None,
     )

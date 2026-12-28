@@ -4866,6 +4866,9 @@
           },
           {
             "$ref": "#/components/schemas/MemoryRecallMessage"
+          },
+          {
+            "$ref": "#/components/schemas/PromptChangeMessage"
           }
         ],
         "discriminator": {
@@ -4877,6 +4880,7 @@
             "memory_recall": "#/components/schemas/MemoryRecallMessage",
             "notice": "#/components/schemas/NoticeMessage",
             "playbook_step": "#/components/schemas/PlaybookStepMessage",
+            "prompt_change": "#/components/schemas/PromptChangeMessage",
             "task_result": "#/components/schemas/TaskResultMessage",
             "tool_result": "#/components/schemas/ToolResultMessage",
             "user": "#/components/schemas/UserMessage"
@@ -7789,6 +7793,82 @@
         "title": "PreviewsAsleep",
         "description": "The session's sandbox is asleep, so nothing listens; wake it, then start the app again."
       },
+      "PromptChange": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "skill",
+              "context_file",
+              "instructions"
+            ],
+            "title": "Kind"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ],
+            "title": "Action"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "action",
+          "label"
+        ],
+        "title": "PromptChange",
+        "description": "One thing that changed after the agent's system prompt was frozen, as the chat lists it."
+      },
+      "PromptChangeMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "prompt_change",
+            "title": "Role",
+            "default": "prompt_change"
+          },
+          "prompt_id": {
+            "type": "string",
+            "title": "Prompt Id"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/PromptChange"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PromptState"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt_id",
+          "changes",
+          "state",
+          "text"
+        ],
+        "title": "PromptChangeMessage",
+        "description": "What changed since an open chat's system prompt was frozen (ADR-100), sent with the next message instead of\nrebuilding the prompt, so the prompt cache holds (ADR-099). The model reads `text` with the user's message."
+      },
       "PromptCreate": {
         "properties": {
           "content": {
@@ -7803,6 +7883,42 @@
         ],
         "title": "PromptCreate",
         "description": "A text message for a run: steering or a follow-up."
+      },
+      "PromptState": {
+        "properties": {
+          "instructions": {
+            "type": "string",
+            "title": "Instructions",
+            "default": ""
+          },
+          "memories": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Memories",
+            "default": {}
+          },
+          "skills": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Skills",
+            "default": {}
+          },
+          "context_files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Context Files",
+            "default": {}
+          }
+        },
+        "type": "object",
+        "title": "PromptState",
+        "description": "Fingerprints of what a chat's agent was told about its memories, skills, project files and instructions\n(ADR-100): its frozen system prompt's, or a later prompt-change note's. Keys are memory ids, skill names and\nfile paths; a value changes when what the agent reads of it changes."
       },
       "PromptStep": {
         "properties": {

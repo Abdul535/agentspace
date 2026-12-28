@@ -1,0 +1,15 @@
+# The user edits a memory on the Memory page while a chat that uses it is open; on the chat's next message the agent
+# hears of it (a prompt-change note, ADR-100) and follows the new text, without saving it again: the user already did,
+# and a second save rewrites what they wrote. Seen live: the edit overlapped another memory and the agent "tidied" it.
+
+[metadata]
+capability = "memory"
+
+[agent]
+timeout_sec = 300
+
+[[steps]]
+name = "before"
+
+[[steps]]
+name = "after"

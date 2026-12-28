@@ -23,6 +23,7 @@ from agentspace.agent.messages import (
     MemoryRecallMessage,
     NoticeMessage,
     PlaybookStepMessage,
+    PromptChangeMessage,
     TaskResultMessage,
     convert_to_llm,
     step_note,
@@ -141,6 +142,8 @@ def estimate_tokens(message: AgentMessage) -> int:
             chars = len(task_note(message))
         case PlaybookStepMessage():
             chars = len(step_note(message))
+        case PromptChangeMessage():
+            chars = len(message.text)
         case NoticeMessage() | MemoryRecallMessage():
             chars = 0
     return chars // 4

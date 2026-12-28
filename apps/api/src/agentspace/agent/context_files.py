@@ -101,8 +101,13 @@ async def load_context_files(workspace: Workspace, *, max_bytes: int = MAX_CONTE
 def format_context_files_for_prompt(files: Sequence[ContextFile]) -> str | None:
     """The body of the prompt's `<project_instructions>` section, or None when no file has text for it."""
     # TS: a list comprehension with a filter, like `files.filter(...).map(...)`.
-    blocks = [f'<file path="{f.path}">\n{_defused(f.text)}\n</file>' for f in files if f.status != "skipped"]
+    blocks = [file_block(f) for f in files if f.status != "skipped"]
     return "\n\n".join([FRAMING, *blocks]) if blocks else None
+
+
+def file_block(file: ContextFile) -> str:
+    """One file's `<file>` element, as the prompt has it and as a prompt-change note repeats it (ADR-100)."""
+    return f'<file path="{file.path}">\n{_defused(file.text)}\n</file>'
 
 
 def _text(data: bytes) -> str | None:

@@ -105,10 +105,12 @@ def recalled(row: MemoryRow) -> RecalledMemory:
 
 @dataclass(frozen=True)
 class Recall:
-    """What one run remembers: the prompt section's body, and a new recall message to save, if it picked anew."""
+    """What one run remembers: the prompt section's body, the memories in it, and a new recall message to save, if it
+    picked anew."""
 
     section: str
     message: MemoryRecallMessage | None
+    memories: tuple[RecalledMemory, ...] = ()
 
 
 class RunMemory:
@@ -145,13 +147,23 @@ class RunMemory:
                 # The saved pick, as the memories read now: an edit shows, a forgotten one is left out.
                 rows = await self._rows(db, [m.id for m in pick.memories if m.scope != "chat"])
                 shown = within_budget([*chat, *map(recalled, rows)], self.budget_tokens)
-                return Recall(format_memories_for_prompt(shown), None)
+                return Recall(format_memories_for_prompt(shown), None, tuple(shown))
             rows = await self._search(db, search_words(messages))
             shown = within_budget([*chat, *map(recalled, rows)], self.budget_tokens)
             if not shown:
                 return Recall("", None)
             await MemoryStore(db, self.user_id).mark_used([m.id for m in shown], utcnow())
-        return Recall(format_memories_for_prompt(shown), MemoryRecallMessage(memories=shown))
+        return Recall(format_memories_for_prompt(shown), MemoryRecallMessage(memories=shown), tuple(shown))
+
+    async def current(self, ids: Sequence[str]) -> list[RecalledMemory]:
+        """The chat's memories and these picked ones, as they read now, for telling an open chat what changed (ADR-100).
+
+        A picked memory forgotten since is left out; the chat's own layer is read whole, so one added shows.
+        """
+        async with self.db_factory() as db:
+            chat = [recalled(row) for row in await self._chat_rows(db)]
+            picked = [recalled(row) for row in await self._rows(db, [i for i in ids if i not in {m.id for m in chat}])]
+        return [*chat, *picked]
 
     async def save(self, scope: MemoryScope, content: str, replaces: str | None = None) -> tuple[MemoryRow, bool]:
         """Save a fact in a layer of this run, or rewrite the memory `replaces`; whether anything changed.

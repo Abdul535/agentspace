@@ -89,8 +89,7 @@ def build_system_prompt(
     }
     if environment := _environment(started, model):  # TS: `:=` assigns and tests in one go
         sections["environment"] = environment
-    # The model loads a skill by reading its file, so list them only if it has a tool that can.
-    reader = next((name for name in ("read", "bash") if name in names), None)
+    reader = skill_reader(tools)
     if skills and reader:
         sections["workspace"] += " " + SKILL_FOLDERS
         sections["skills"] = format_skills_for_prompt(list(skills), reader)
@@ -102,6 +101,13 @@ def build_system_prompt(
         sections["project_instructions"] = project
     tagged = (f"<{name}>\n{body}\n</{name}>" for name, body in sections.items())
     return "\n\n".join([preamble.strip(), *tagged])
+
+
+def skill_reader(tools: Sequence[Tool]) -> str | None:
+    """The tool the model loads skills with; None when it has neither `read` nor `bash`, and then the prompt lists no
+    skills, since the model couldn't load them."""
+    names = {tool.name for tool in tools}
+    return next((name for name in ("read", "bash") if name in names), None)
 
 
 def _work_rules(names: set[str]) -> list[str]:
