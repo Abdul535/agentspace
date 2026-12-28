@@ -6,7 +6,7 @@ Staging runs on one DigitalOcean VPS (`178.128.104.130`) with Docker Compose (AD
 ```
 browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (grey cloud) → VPS
             VPS: Caddy :443 → api :8000 ─┐
-                                 worker ─┼→ redis (on the VPS, ADR-097)
+                                 worker ─┼→ redis (on the VPS, ADR-102)
                                          └→ Supabase (staging) + Daytona (each user's key)
 ```
 

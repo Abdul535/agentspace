@@ -1,4 +1,4 @@
-# ADR-097 — Staging's Redis runs on the VPS, not on Upstash
+# ADR-102 — Staging's Redis runs on the VPS, not on Upstash
 
 - **Status:** Accepted
 - **Date:** 2026-12-27

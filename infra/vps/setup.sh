@@ -73,7 +73,7 @@ ask() {
 
 # The staging Supabase project → Connect → Session pooler, with `postgresql://` changed to `postgresql+asyncpg://`.
 ask AGENTSPACE_DATABASE_URL "postgresql+asyncpg://"
-# No Redis URL: Redis runs beside the app on this server, and docker-compose.yml points the app at it (ADR-097).
+# No Redis URL: Redis runs beside the app on this server, and docker-compose.yml points the app at it (ADR-102).
 # Optional: a Daytona sandbox per session (ADR-035), on each user's own account with the key they save in the app
 # (ADR-072), so there is no Daytona key here. Without it, files stay on this server and `bash` is off.
 if has AGENTSPACE_WORKSPACE_BACKEND; then

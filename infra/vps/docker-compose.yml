@@ -1,4 +1,4 @@
-# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image, and Redis (ADR-097).
+# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image, and Redis (ADR-102).
 # Lives at /opt/agentspace on the server; `infra/vps/deploy.sh` copies it there and sets TAG in /opt/agentspace/.env.
 # Secrets come from /opt/agentspace/app.env, written by `infra/vps/setup.sh`, and never leave the server.
 
@@ -18,7 +18,7 @@ x-app: &app
 
 x-app-environment: &app-environment
   AGENTSPACE_SUPABASE_URL: https://ytgxjazvpjosmcuqtkat.supabase.co
-  # The `redis` service below, on Compose's private network (ADR-097): no password, since nothing outside can reach it.
+  # The `redis` service below, on Compose's private network (ADR-102): no password, since nothing outside can reach it.
   # It overrides any AGENTSPACE_REDIS_URL left in app.env.
   AGENTSPACE_REDIS_URL: redis://redis:6379/0
   # Migrations run as their own step in deploy.sh, before the new code starts.
@@ -73,7 +73,7 @@ services:
     depends_on:
       redis: { condition: service_healthy }
 
-  # Queues, live streams and rate limits for the API and the worker (ADR-097). No published port: only they reach it.
+  # Queues, live streams and rate limits for the API and the worker (ADR-102). No published port: only they reach it.
   redis:
     image: redis:8.2-alpine
     restart: unless-stopped
