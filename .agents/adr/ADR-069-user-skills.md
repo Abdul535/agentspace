@@ -1,6 +1,6 @@
 # ADR-069 — Your own skills: saved per user, added with a form
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by ADR-099 (a saved skill reaches an open chat at its prompt's next rebuild)
 - **Date:** 2026-12-17
 - **Deciders:** project owner
 

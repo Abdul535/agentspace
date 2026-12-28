@@ -187,6 +187,21 @@ class MessageRow(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
+class SessionPromptRow(SQLModel, table=True):
+    """A chat's frozen system prompt (ADR-099): the exact text its runs send, kept until compaction, a model switch or
+    a change of tools. A table of its own, so reading sessions never reads a prompt of tens of kilobytes."""
+
+    __tablename__ = "session_prompts"
+
+    session_id: str = Field(foreign_key="sessions.id", primary_key=True, ondelete="CASCADE")
+    key: str
+    """What the prompt was built for (`frozen_prompt.prompt_key`); a run whose key differs builds a new one."""
+    text: str
+    context_files: list[dict[str, Any]] = Field(sa_column=Column(JSONB, nullable=False))
+    """The `ContextFileNote`s of the files in `text`, so a run that reuses it shows what the agent follows."""
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class ImageRow(SQLModel, table=True):
     """An image pasted into a prompt or returned by a tool (ADR-077), immutable once saved; its bytes are an object in
     the file store, or in the row itself (ADR-086).

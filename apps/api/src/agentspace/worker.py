@@ -44,6 +44,7 @@ from agentspace.services import Services, open_services
 from agentspace.session.db import release
 from agentspace.session.keys import read_key
 from agentspace.session.models import RunPriority, SessionRow
+from agentspace.session.prompts import SessionPrompts
 from agentspace.session.store import SessionStore
 from agentspace.skills.shelf import load_shelf
 from agentspace.subagents import BuildLoop, KnownModels, Subagents
@@ -214,6 +215,8 @@ def recipe_builder(services: Services) -> BuildLoop:
                 agent_policy=agent,
                 memory=memory,
                 skill_loader=skill_loader,
+                # Built on the chat's first run and reused after, so its prompt cache holds (ADR-099).
+                prompt_store=SessionPrompts(services.db_factory, session.id),
             )(emit)
 
         return loop

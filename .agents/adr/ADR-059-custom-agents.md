@@ -1,6 +1,6 @@
 # ADR-059 — Custom agents: saved instructions and least-privilege allow-lists, picked per chat
 
-- **Status:** Accepted
+- **Status:** Accepted; §2 superseded in part by ADR-099 (an edit to the instructions alone reaches an open chat at its prompt's next rebuild)
 - **Date:** 2026-12-15
 - **Deciders:** project owner (prediction step dropped by the owner)
 

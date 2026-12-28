@@ -30,6 +30,7 @@ from agentspace.agent.events import (
     MessageStartEvent,
     WorkspaceStatusEvent,
 )
+from agentspace.agent.frozen_prompt import PromptStore, frozen_prompt, prompt_key
 from agentspace.agent.hooks import BeforeToolCallContext, BeforeToolCallResult, LoopConfig
 from agentspace.agent.loop import Emit, run_loop
 from agentspace.agent.messages import AgentMessage, convert_to_llm
@@ -199,6 +200,7 @@ def run_recipe(
     agent_policy: AgentPolicy | None = None,
     memory: RunMemory | None = None,
     skill_loader: SkillLoader | None = None,
+    prompt_store: PromptStore | None = None,
 ) -> LoopFn:
     """The loop function for this kind of run, for the run manager to drive with its own `emit`.
 
@@ -222,6 +224,8 @@ def run_recipe(
     With `memory`, the run puts the user's relevant memories in its system prompt and gets the `memory` tool
     (ADR-065); never in a child's run, and the caller leaves it out for an agent that isn't granted it.
     `skill_loader` gives the session owner's skills, built-in and their own (ADR-069); none: the built-in folder only.
+    With `prompt_store`, the chat's system prompt is built once and its later runs send the same bytes, so the
+    prompt cache holds (ADR-099); none: every run builds its own.
     """
     session = run.session
     active = run.active
@@ -300,22 +304,37 @@ def run_recipe(
         skills: list[Skill],
         workspace: Workspace,
         approvals: ApprovalGate,
-        context_files: list[ContextFile],
-        remembered: str,
     ) -> None:
         """One pass of the agent loop over the transcript so far."""
         info = await find_model()
-        # Built per pass, after MCP joined, so the prompt lists exactly the tools the model gets upfront;
-        # tools loaded on demand are left out, so loading one never changes the prompt (ADR-048).
-        system_prompt = build_system_prompt(
-            session.system_prompt,
-            offer.prompt_tools,
-            skills,
-            started=session.created_at,
-            model=session.model,
-            context_files=context_files,
-            memory=remembered,
-        )
+
+        async def build() -> tuple[str, list[ContextFileNote]]:
+            """A new system prompt, from the memories, skills and project files as they are now."""
+            # Read only here: a run that reuses the frozen prompt never wakes the sandbox or searches memory.
+            context_files = await context_files_for(workspace)
+            remembered = await recall(emit)
+            text = build_system_prompt(
+                session.system_prompt,
+                offer.prompt_tools,
+                skills,
+                started=session.created_at,
+                model=session.model,
+                context_files=context_files,
+                memory=remembered,
+            )
+            notes = [ContextFileNote(path=f.path, status=f.status, reason=f.reason or None) for f in context_files]
+            return text, notes
+
+        # Checked per pass, after MCP joined, so the prompt lists exactly the tools the model gets upfront;
+        # tools loaded on demand are left out, so loading one never changes the prompt (ADR-048). The chat's
+        # frozen prompt is reused while the key holds, so a memory or skill changed meanwhile never breaks the
+        # prompt cache (ADR-099); the compaction a retry follows changes the key, so that pass builds anew.
+        key = prompt_key(session.model, [tool.name for tool in offer.prompt_tools], active.messages)
+        frozen = await frozen_prompt(prompt_store, key, build)
+        if frozen.context_files:
+            # The UI says what was followed, cut or skipped: the files in the prompt, as they were read.
+            await emit(ContextFilesEvent(files=frozen.context_files))
+        system_prompt = frozen.text
         active.trace.set_system_prompt(system_prompt)
         # Only when the catalog says so: an unknown model gets the images, and a refusal is a normal error.
         blind = info is not None and not info.image_input
@@ -486,13 +505,6 @@ def run_recipe(
                 run_id=active.run_id,
                 start_index=active.start + active.history_size,
             )
-        # Read once per run, so an edit shows on the next run; the UI says what was followed, cut or skipped.
-        context_files = await context_files_for(workspace)
-        if context_files:
-            notes = [ContextFileNote(path=f.path, status=f.status, reason=f.reason or None) for f in context_files]
-            await emit(ContextFilesEvent(files=notes))
-        # Once per run, so the prompt is the same for every pass, the retry after compaction included.
-        remembered = await recall(emit)
         # Inside the run, so the stream is already open while slow servers are waited for.
         # Never for a read-only session: an MCP tool can do anything its server does, writes included.
         # Servers start through the run's workspace: in a sandbox, they run there, next to `bash` (ADR-036).
@@ -509,7 +521,7 @@ def run_recipe(
         offer = ToolOffer(tools, history=history, threshold_tokens=settings.tool_search_threshold_tokens)
         # Every tool, deferred ones included, so a loaded MCP tool still asks first (ADR-039).
         approvals = approvals_for(emit, offer.tools)
-        await agent(emit, offer, skills, workspace, approvals, context_files, remembered)
+        await agent(emit, offer, skills, workspace, approvals)
         if follower is not None and follower.ran_out:
             notice = follower.out_of_turns_notice()
             await emit(MessageStartEvent(message=notice))
@@ -520,7 +532,7 @@ def run_recipe(
         if isinstance(last, AssistantMessage) and is_context_overflow(last):
             # Once only: if the retry overflows too, compacting again won't make room, so the error stands.
             if await compact_now(emit, "overflow"):
-                await agent(emit, offer, skills, workspace, approvals, context_files, remembered)
+                await agent(emit, offer, skills, workspace, approvals)
             return
         if await over_threshold():
             await compact_now(emit, "threshold")

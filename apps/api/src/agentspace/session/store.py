@@ -24,7 +24,15 @@ from agentspace.ai.messages import AssistantMessage, ThinkingLevel, UserMessage
 from agentspace.ai.provider import prepare_transcript
 from agentspace.blobs import forget_chat
 from agentspace.session.images import save_images
-from agentspace.session.models import ACTIVE_STATUSES, MessageRow, RunRow, SessionRow, new_message_id, utcnow
+from agentspace.session.models import (
+    ACTIVE_STATUSES,
+    MessageRow,
+    RunRow,
+    SessionPromptRow,
+    SessionRow,
+    new_message_id,
+    utcnow,
+)
 from agentspace.tools.todo import TodoTool
 
 # Turns a stored JSON message back into the right message class by its `role` (app messages included, ADR-008).
@@ -747,6 +755,15 @@ class SessionStore:
             )
             self.db.add(copy)
             parent = copy.id
+        # The source's frozen prompt too (ADR-099): built for the same history, it keeps the branch's prompt cache
+        # warm. One built after a compaction past `keep` has another key, so the branch's first run builds anew.
+        prompt = await self.db.get(SessionPromptRow, source.id)
+        if prompt is not None:
+            self.db.add(
+                SessionPromptRow(
+                    session_id=branch.id, key=prompt.key, text=prompt.text, context_files=prompt.context_files
+                )
+            )
         await self.db.commit()
         return branch
 
