@@ -114,8 +114,11 @@ These need a person at a dashboard. Do them once, before the first-time setup of
   - The same split for `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: production's project
     for Production, the staging project's (Project Settings → API) for Preview.
   - The terminal (ADR-062) is a WebSocket, which Vercel's rewrite can't carry, so the browser connects to the
-    API directly: `NEXT_PUBLIC_API_WS_URL=wss://api.hackerlab.network/terminal/connect` for Production and the
-    `api-staging` host for Preview. Set the API's `AGENTSPACE_PUBLIC_WEB_URL` to the web app's URL so it refuses
+    API directly: `NEXT_PUBLIC_API_WS_URL=wss://api.hackerlab.network` for Production and
+    `wss://api-staging.hackerlab.network` for Preview. Only the host: the web app adds `/terminal/connect` itself.
+    Chat streams don't need this: they pass through the rewrite whole
+    (`.agents/learnings/vercel-120s-limit-does-not-cut-streams.md`).
+    Set the API's `AGENTSPACE_PUBLIC_WEB_URL` to the web app's URL so it refuses
     sockets opened from other sites; it must match exactly, so on staging open the branch's stable preview URL
     (`<project>-git-dev-<team>.vercel.app`), not a per-deploy one. Caddy and the ALB pass WebSockets as they are.
 - [ ] **Create the `main` branch from `dev`** once this change is merged: `git push origin origin/dev:refs/heads/main`.
