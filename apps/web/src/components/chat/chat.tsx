@@ -19,7 +19,7 @@ import {
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { ActivityPanel } from "@/components/chat/activity-panel";
 import { AgentDeletedFooter, AgentLabel, AgentPicker } from "@/components/chat/agent-picker";
@@ -41,6 +41,7 @@ import { modelNameFor } from "@/components/chat/model-list";
 import { ExportSession } from "@/components/chat/export-session";
 import { MessageList } from "@/components/chat/message-list";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { ControlsSkeleton } from "@/components/chat/opening-chat";
 import { useSessionSettings } from "@/components/chat/settings-editor";
 import { RateLimitCue } from "@/components/chat/rate-limit-cue";
 import { RetryCue } from "@/components/chat/retry-cue";
@@ -58,6 +59,7 @@ import { RunPlaybookDialog } from "@/components/playbooks/run-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { chatOpened } from "@/lib/api/start-chat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { BranchPublic, ImageInput } from "@/lib/api/client";
 import type { PreviewApp } from "@/lib/api/previews";
@@ -81,8 +83,11 @@ const TerminalPanel = dynamic(() => import("@/components/terminal/terminal-panel
 // One chat's page: its header and panel toggles, the transcript, the notes above the message box, and the box itself.
 export function Chat({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
-  // The transcript, its newest page first and older ones as the reader scrolls up (ADR-077).
+  // The transcript, its newest page first and older ones as the reader scrolls up (ADR-077). A chat just started from
+  // the home page has its first prompt in it already (ADR-103).
   const transcript = useTranscript(sessionId);
+  // Drawn: the page's placeholder no longer needs the prompt of the chat being opened.
+  useEffect(chatOpened, []);
   const [input, setInput] = useState("");
   // The `@` picks and images going with the next prompt (ADR-064, ADR-015); here, so a refused send can put them back
   // with the text.
@@ -504,7 +509,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   onRetry={() => void transcript.refetch()}
                   retrying={transcript.isFetching}
                 />
-              ) : session.isPending || transcript.isPending ? (
+              ) : transcript.isPending ? (
+                // Not the chat's details too: a new chat's first prompt shows while they load (ADR-103).
                 <div className="flex flex-col gap-4">
                   <Skeleton className="h-10 w-1/2 self-end" />
                   <Skeleton className="h-20 w-full" />
@@ -697,7 +703,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               onQueue={run.queue}
               onStop={run.stop}
               controls={
-                session.data && (
+                session.data ? (
                   <>
                     <ModelPicker
                       editor={modelSettings}
@@ -712,6 +718,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
                       running={run.running}
                     />
                   </>
+                ) : (
+                  <ControlsSkeleton />
                 )
               }
             />

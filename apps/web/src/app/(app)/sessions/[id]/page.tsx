@@ -1,10 +1,12 @@
 import { Suspense } from "react";
 
 import { Chat } from "@/components/chat/chat";
+import { ChatPageFallback } from "@/components/chat/opening-chat";
 
 export default function SessionPage({ params }: PageProps<"/sessions/[id]">) {
   return (
-    <Suspense>
+    // The chat's frame while its id comes from the server, never a blank page (ADR-103).
+    <Suspense fallback={<ChatPageFallback />}>
       <SessionChat params={params} />
     </Suspense>
   );

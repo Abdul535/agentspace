@@ -13,7 +13,6 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 
 import { LoadError } from "@/components/load-error";
@@ -154,14 +153,12 @@ export function Playbooks() {
 }
 
 // Starts a playbook in a new chat and opens it once the server has queued the run; a refusal throws for the dialog.
-// `onStarted` runs just before the chat opens.
+// `onStarted` runs as the chat opens.
 function useStartInNewChat(onStarted: () => void) {
-  const router = useRouter();
   const startChat = useStartChat();
   return async (playbookId: string, inputs: Record<string, string>) => {
-    const session = await startChat({}, (id, signal) => streamPlaybook(id, playbookId, inputs, signal));
+    await startChat({}, (id, signal) => streamPlaybook(id, playbookId, inputs, signal));
     onStarted();
-    router.push(`/sessions/${session.id}`);
   };
 }
 

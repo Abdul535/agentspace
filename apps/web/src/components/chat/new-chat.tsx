@@ -2,19 +2,20 @@
 
 import { useMutation } from "@tanstack/react-query";
 import { AlertCircle } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useState } from "react";
 
 import { AgentPicker } from "@/components/chat/agent-picker";
 import { ApprovalModePicker } from "@/components/chat/approval-mode-picker";
 import { Composer } from "@/components/chat/composer";
 import type { MentionRules } from "@/components/chat/mention-menu";
 import { ModelPicker } from "@/components/chat/model-picker";
+import { ChatPlaceholder, ControlsSkeleton } from "@/components/chat/opening-chat";
 import type { SettingsEditor } from "@/components/chat/settings-editor";
 import { SetupChecklist } from "@/components/setup-checklist";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Skeleton } from "@/components/ui/skeleton";
-import type { ApprovalMode, SessionCreate, ThinkingLevel } from "@/lib/api/client";
+import type { ApprovalMode, SessionCreate, ThinkingLevel, UserMessage } from "@/lib/api/client";
+import { typedPrompt } from "@/lib/api/content";
 import { type SessionChange, useAgents, useDefaultAgent, useModels, useProviderKeys } from "@/lib/api/queries";
 import { useStartChat } from "@/lib/api/start-chat";
 import { streamPrompt } from "@/lib/api/stream";
@@ -30,8 +31,14 @@ type Draft = {
   approvalMode: ApprovalMode;
 };
 
-/** The first message as the composer sent it, kept so a refusal can put it all back. */
-type FirstMessage = { content: string; images: string[]; mentions: MentionPick[]; settings: SessionCreate };
+/** The first message as the composer sent it, kept so a refusal can put it all back; `prompt` is how it shows. */
+type FirstMessage = {
+  content: string;
+  images: string[];
+  mentions: MentionPick[];
+  settings: SessionCreate;
+  prompt: UserMessage;
+};
 
 const NO_QUEUE = () => {};
 
@@ -71,7 +78,6 @@ export function NewChatFromUrl() {
  * message is sent, and the chat opens once the server has taken it.
  */
 export function NewChat({ initialAgentId }: { initialAgentId: string | null }) {
-  const router = useRouter();
   const startChat = useStartChat();
   const agents = useAgents();
   const defaultAgent = useDefaultAgent();
@@ -88,11 +94,14 @@ export function NewChat({ initialAgentId }: { initialAgentId: string | null }) {
   const [mentions, setMentions] = useState<MentionPick[]>([]);
 
   const start = useMutation({
+    // Opens the chat once the server has queued the message.
     mutationFn: (first: FirstMessage) =>
-      startChat(first.settings, (sessionId, signal) =>
-        streamPrompt(sessionId, first.content, first.images, signal, first.mentions.map(toMention)),
+      startChat(
+        first.settings,
+        (sessionId, signal) =>
+          streamPrompt(sessionId, first.content, first.images, signal, first.mentions.map(toMention)),
+        first.prompt,
       ),
-    onSuccess: (session) => router.push(`/sessions/${session.id}`),
     // Nothing was sent: what was typed comes back, ahead of anything typed since.
     onError: (_error, first) => {
       setInput((current) => [first.content, current].filter(Boolean).join("\n\n"));
@@ -100,9 +109,12 @@ export function NewChat({ initialAgentId }: { initialAgentId: string | null }) {
       setMentions((current) => (current.length > 0 ? current : first.mentions));
     },
   });
-  // Held from the send until the chat's page replaces this one, so the box never blanks in between.
-  const sending = start.isPending || start.isSuccess;
-  const sent = sending ? start.variables : undefined;
+  // Held from the send until the chat's page replaces this one, so the message never leaves the screen in between.
+  const sent = start.isPending || start.isSuccess ? start.variables : undefined;
+  // Next keeps this page mounted but hidden once the chat opens (Cache Components), which runs effect cleanups: "New
+  // chat" must come back to an empty box, not the message just sent.
+  const { reset } = start;
+  useEffect(() => reset, [reset]);
 
   // An agent from the URL that isn't the user's (deleted, mistyped) falls back to the default once the list says so.
   const agent = agents.data?.find((a) => a.id === draft.agentId) ?? null;
@@ -136,6 +148,23 @@ export function NewChat({ initialAgentId }: { initialAgentId: string | null }) {
     },
   };
 
+  // The model and approval pickers under the message box; read-only once the message is on its way.
+  const controls = (
+    <>
+      {model ? (
+        <ModelPicker editor={editor} model={model} thinking={draft.thinking} running={sent !== undefined} />
+      ) : modelLoading ? (
+        // The agent's model comes from the server; a cue holds its place until it does.
+        <ControlsSkeleton />
+      ) : null}
+      <ApprovalModePicker editor={editor} mode={draft.approvalMode} allowed={[]} running={sent !== undefined} />
+    </>
+  );
+
+  // Sent: the page turns into the chat at once, the message at the top, while the chat is made and the message queued
+  // (ADR-103). A refusal brings the box back with the message in it.
+  if (sent) return <ChatPlaceholder prompt={sent.prompt} controls={controls} />;
+
   return (
     <div className="flex h-full flex-col items-center justify-center gap-6 overflow-y-auto p-6">
       <div className="flex w-full max-w-2xl flex-col gap-2 text-center">
@@ -145,41 +174,31 @@ export function NewChat({ initialAgentId }: { initialAgentId: string | null }) {
         </p>
       </div>
       <div className="w-full max-w-2xl">
-        <AgentPicker
-          editor={editor}
-          agentId={agentId}
-          agentName={agent?.name ?? null}
-          running={sending}
-        />
+        <AgentPicker editor={editor} agentId={agentId} agentName={agent?.name ?? null} running={false} />
         <Composer
-          value={sent?.content ?? input}
+          value={input}
           onChange={setInput}
           running={false}
-          sending={sending}
           canAttach={canAttach}
           queued={[]}
           blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}
           onSend={(content, sentImages, picks) =>
-            start.mutate({ content, images: sentImages, mentions: picks, settings: settingsOf({ ...draft, agentId }) })
+            start.mutate({
+              content,
+              images: sentImages,
+              mentions: picks,
+              settings: settingsOf({ ...draft, agentId }),
+              prompt: typedPrompt(content, sentImages),
+            })
           }
           onQueue={NO_QUEUE}
           onStop={NO_QUEUE}
-          images={sent?.images ?? images}
+          images={images}
           onImagesChange={setImages}
-          mentions={sent?.mentions ?? mentions}
+          mentions={mentions}
           onMentionsChange={setMentions}
           mentionRules={mentionRules}
-          controls={
-            <>
-              {model ? (
-                <ModelPicker editor={editor} model={model} thinking={draft.thinking} running={sending} />
-              ) : modelLoading ? (
-                // The agent's model comes from the server; a cue holds its place until it does.
-                <Skeleton className="ml-2 h-7 w-40" />
-              ) : null}
-              <ApprovalModePicker editor={editor} mode={draft.approvalMode} allowed={[]} running={sending} />
-            </>
-          }
+          controls={controls}
         />
         {start.isError && (
           <Alert variant="destructive" className="mt-3">
