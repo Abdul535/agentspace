@@ -10,6 +10,7 @@ from asyncer import asyncify
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, model_validator
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from agentspace.agent.approval import Answer, ApprovalMode
 from agentspace.agent.compaction import build_context, can_compact
@@ -40,14 +41,18 @@ from agentspace.api.deps import (
     TasksDep,
     UserIdDep,
     queue_run,
+    refusal,
     spends,
 )
 from agentspace.config import Settings
+from agentspace.groups.models import GroupMemberRow
+from agentspace.groups.store import GroupError, check_ready, members_of
+from agentspace.groups.store import can_continue as group_can_continue
 from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
-from agentspace.runs import QueuedRun, QueueKind, RunManager, RunSnapshot
+from agentspace.runs import MEMBER_REFUSAL, QueuedRun, QueueKind, RunManager, RunSnapshot
 from agentspace.session.db import release
 from agentspace.session.images import image_info
-from agentspace.session.models import SessionRow
+from agentspace.session.models import SessionKind, SessionRow
 from agentspace.session.store import BadCursorError, SessionStore
 from agentspace.skills.shelf import load_shelf
 from agentspace.stream_hub import FeedCut
@@ -99,7 +104,10 @@ class SessionPublic(BaseModel):
     awaiting_approval: bool = False
     """Whether that run waits for the user to allow or deny a tool call (ADR-039)."""
     parent_session_id: str | None = None
-    """The chat whose `subagent` call started this one (ADR-052); None for a chat the user started."""
+    """The chat whose `subagent` call started this one (ADR-052), or the group a member's chat is for (ADR-110); None
+    for a chat the user started."""
+    kind: SessionKind = "chat"
+    """`chat`, `group` (several agents talk in it, ADR-110), or `member` (one agent's own chat inside a group)."""
     branched_from_session_id: str | None = None
     """The chat this one was branched from (ADR-054); None if it isn't a branch, or that chat was deleted."""
     branched_at: int | None = None
@@ -121,6 +129,8 @@ class SessionListItem(BaseModel):
     """Its latest activity; the list is ordered by it, the most recent first."""
     branched_at: int | None = None
     """Not None for a branch (ADR-054), which the list marks."""
+    kind: SessionKind
+    """`chat` or `group` (ADR-110), which the list marks too."""
     cursor: str
     """Opaque: send it as `cursor` to get the chats that come after this one."""
 
@@ -174,6 +184,26 @@ class SessionUsage(BaseModel):
     """Replies a branch copied from its source, paid for there (ADR-054): counted here, in none of the sums."""
 
 
+class MemberPublic(BaseModel):
+    """An agent in a group (ADR-110)."""
+
+    id: str
+    agent_id: str | None
+    """None once the agent was deleted: it then gets no more turns."""
+    name: str
+    handle: str
+    """What `@` calls it by; it stays the same when the agent is renamed."""
+    session_id: str
+    """Its own chat, with its tool calls: read it at `GET /sessions/{id}`."""
+    can_speak: bool
+
+    # TS: a static factory method, called as `MemberPublic.of(row)`.
+    @classmethod
+    def of(cls, row: GroupMemberRow) -> Self:
+        """The API's view of a membership."""
+        return cls.model_validate(row, from_attributes=True)
+
+
 # TS: interface SessionDetail extends SessionPublic
 class SessionDetail(SessionPublic):
     """A session and what its page needs besides the transcript, which comes a page at a time (ADR-077)."""
@@ -192,6 +222,8 @@ class SessionDetail(SessionPublic):
     """The chats branched from this one and not archived, oldest first (ADR-054)."""
     branch_has_files: bool = False
     """Whether this branch got files to copy from its source; its first run copies them before anything else."""
+    members: list[MemberPublic] = []
+    """A group's agents in the order they speak, those since deleted included (ADR-110); empty for a chat."""
 
 
 class SessionUpdate(BaseModel):
@@ -363,16 +395,20 @@ async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) ->
     branches = [BranchPublic(id=b.id, title=b.title, at=b.branched_at or 0) for b in await store.branches(session.id)]
     anchors = [TranscriptEntry(seq=seq, message=message) for seq, message in await store.anchors(session.id)]
     usage = await store.usage(session.id, copied=session.branched_at or 0)
+    group = session.kind == "group"
+    members = [MemberPublic.of(row) for row in await members_of(store.db, session.id)] if group else []
+    goes_on = await (group_can_continue(store.db, session.id) if group else store.can_continue(session.id))
     # TS: `**dict` spreads keyword arguments: new SessionDetail({ ...public, length, ... }).
     return SessionDetail(
         **out.model_dump(),
         length=usage.through,
         anchors=anchors,
         usage=SessionUsage.model_validate(usage, from_attributes=True),
-        can_continue=await store.can_continue(session.id),
+        can_continue=goes_on,
         branched_from_title=source.title if source else None,
         branches=branches,
         branch_has_files=session.branch_files_tree is not None,
+        members=members,
     )
 
 
@@ -408,6 +444,8 @@ async def update_session(
 
     A real switch also leaves a notice in the transcript for the reader; the model never sees it (ADR-008).
     """
+    if reason := cant_change(session, body):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, reason)
     # A run reads these once when it starts, so a switch mid-run would look applied but wasn't.
     # It also keeps the notice from landing between a tool call and its result.
     if await is_running(runs, store, session.id):
@@ -432,6 +470,18 @@ async def update_session(
             session, NoticeMessage(text=f"Switched approvals from {names[previous]} to {names[body.approval_mode]}")
         )
     return public(session, running=False)
+
+
+def cant_change(session: SessionRow, body: SessionUpdate) -> str | None:
+    """Why this change makes no sense on a group or a member's chat (ADR-110), or None if it does."""
+    sent = body.model_fields_set
+    if session.kind == "group" and sent - {"approval_mode"}:
+        return "A group has no model, thinking level or tools of its own: change them on its agents."
+    if session.kind == "member" and sent & {"model", "agent_id"}:
+        return "This chat belongs to an agent in a group, so it uses the agent's own model. Change it on the agent."
+    if session.kind == "member" and "approval_mode" in sent:
+        return "Approvals are set for the whole group. Change them there."
+    return None
 
 
 async def switch_agent(session: SessionRow, agent_id: str | None, store: SessionStore, settings: Settings) -> None:
@@ -490,12 +540,50 @@ async def queue_prompt(
     Its `@` mentions are resolved first (ADR-064), so a missing file or a skill the agent can't use is a 4xx and no
     run is queued.
     """
+    if session.kind == "group":
+        return await queue_group(body, session, store, runs, settings)
     prompt = await prompt_message(body, store)
     if body.mentions:
         prompt = await with_mentions(prompt, body.mentions, session, store, settings, sandboxes)
     queued = await queue_run(runs, session, store, "continue", prompt=prompt)
     if session.title is None:
         await store.set_title(session, prompt.text()[:80] or "Image")
+    return queued
+
+
+async def queue_group(
+    body: MessageCreate | None, session: SessionRow, store: SessionStore, runs: RunManager, settings: Settings
+) -> QueuedRun:
+    """Queue a group's run (ADR-110) on a new message, or on what is left to say when `body` is None.
+
+    403 while groups are off, 409 `group_too_small` with fewer than two agents left, 422 for a message that isn't
+    plain text or when there is nothing to continue.
+    """
+    if not settings.groups_enabled:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            refusal("groups_off", "Group chats are turned off on this server. You can still read this one."),
+        )
+    if body is not None and (body.images or body.mentions):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "A group only takes text for now, no images, files or skills. Write @ and a name to ask one agent.",
+        )
+    prompt = await prompt_message(body, store) if body is not None else None
+
+    async def claim(db: AsyncSession, run_id: str) -> str | None:
+        """Look at the members and the messages while the group is held, so neither changes before the run is queued."""
+        await check_ready(db, session.id)
+        if prompt is None and not await group_can_continue(db, session.id):
+            return "Nothing to continue: the agents have finished answering."
+        return None
+
+    try:
+        queued = await queue_run(runs, session, store, "group", prompt=prompt, claim=claim)
+    except GroupError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, refusal(exc.code, str(exc))) from exc
+    if prompt is not None and session.title is None:
+        await store.set_title(session, prompt.text()[:80])
     return queued
 
 
@@ -564,8 +652,12 @@ def nothing_to_continue(messages: list[AgentMessage]) -> str | None:
     return "Nothing to continue: the transcript is empty or already ends with the agent's reply."
 
 
-async def queue_continue(session: RunnableSessionDep, store: StoreDep, runs: RunsDep) -> QueuedRun:
+async def queue_continue(
+    session: RunnableSessionDep, store: StoreDep, runs: RunsDep, settings: SettingsDep
+) -> QueuedRun:
     """Queue a run on the transcript as it is; 422 if there is nothing to continue."""
+    if session.kind == "group":
+        return await queue_group(None, session, store, runs, settings)
     return await queue_run(runs, session, store, "continue", refuse=nothing_to_continue)
 
 
@@ -710,10 +802,17 @@ async def watch_session(
     yield ServerSentEvent(data=RunSnapshot(running=False, start=tail.start, messages=tail.messages))
 
 
+def refuse_member(session: SessionRow) -> None:
+    """422 for a group member's own chat: its turns are the group's to give, redirect and stop (ADR-110)."""
+    if session.kind == "member":
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, MEMBER_REFUSAL)
+
+
 async def queue_message(
     session: SessionRow, store: SessionStore, runs: RunManager, kind: QueueKind, content: str
 ) -> None:
     """Queue a user message on the session's run, wherever it runs, or 409 if nothing is running."""
+    refuse_member(session)
     if not await runs.send(session, store, kind, content):
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This session has no run that can take it; send it as a new prompt."
@@ -750,6 +849,7 @@ async def abort_run(
     409 if nothing is running. 204 once it has stopped; 202 if the server driving it hasn't confirmed within a
     few seconds (ADR-029).
     """
+    refuse_member(session)
     # Both stops wait for what they stop to end, seconds on another server: nothing may hold a connection meanwhile,
     # and each takes its own only for its short checks (ADR-074).
     await release(store.db)

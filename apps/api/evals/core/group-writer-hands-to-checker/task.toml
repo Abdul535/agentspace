@@ -1,0 +1,23 @@
+# A writer drafts a file in the group's shared folder and calls on its teammate, who reads it there and fills in what the
+# writer must leave open. Needs the hand-over by `@handle`, the shared folder and each agent's own tools (ADR-110).
+
+[metadata]
+capability = "groups"
+
+[agent]
+timeout_sec = 600
+
+[[group]]
+name = "Writer"
+description = "Drafts invoices from price lists. Never works out totals."
+instructions = """
+You draft invoices as Markdown files, one line per item with its price. You never work out totals: write the last line as
+`Total: TBD`, and have the Checker fill it in."""
+tools = ["read", "write"]
+
+[[group]]
+name = "Checker"
+description = "Checks invoices and fills in the total."
+instructions = """
+You check invoices. Read the file, compare every line with the price list, and put the right total in the file yourself."""
+tools = ["read", "edit"]

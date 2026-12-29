@@ -20,14 +20,18 @@ from agentspace.agent.messages import (
     AgentMessage,
     CompactionSummaryMessage,
     FileUndoMessage,
+    GroupEventMessage,
+    MemberTurnMessage,
     MemoryRecallMessage,
     NoticeMessage,
     PlaybookStepMessage,
     PromptChangeMessage,
     TaskResultMessage,
+    group_event_summary,
     prompt_change_summary,
     recall_summary,
     step_note,
+    turn_summary,
     undo_summary,
 )
 from agentspace.ai.messages import (
@@ -342,7 +346,8 @@ class MarkdownWriter:
     def header(self, session: SessionRow, cost: str | None, *, running: bool, now: datetime) -> str:
         """Title, model, times, cost and system prompt."""
         out = [f"# {session.title or 'Untitled session'}\n\n"]
-        out.append(f"- **Model:** {session.model} ({session.provider})\n")
+        if session.kind != "group":  # a group has no model or prompt of its own (ADR-110)
+            out.append(f"- **Model:** {session.model} ({session.provider})\n")
         out.append(f"- **Created:** {when(int(session.created_at.timestamp() * 1000))}\n")
         out.append(f"- **Exported:** {now:%Y-%m-%d %H:%M} UTC\n")
         if cost:
@@ -351,7 +356,9 @@ class MarkdownWriter:
             out.append(
                 "\n> **Note:** this session was still running when exported; the reply in progress is not in it.\n"
             )
-        out.append(f"\n## System prompt\n\n{fenced(session.system_prompt)}\n---\n\n")
+        if session.kind != "group":
+            out.append(f"\n## System prompt\n\n{fenced(session.system_prompt)}\n")
+        out.append("---\n\n")
         return "".join(out)
 
     def message(self, message: AgentMessage) -> str:
@@ -374,6 +381,12 @@ class MarkdownWriter:
                 return f"*{recall_summary(message)}*\n\n"
             case PromptChangeMessage():
                 return f"*{prompt_change_summary(message)}*\n\n"
+            case MemberTurnMessage(outcome="said"):
+                return f"### {message.name} (@{message.handle}) · {when(message.timestamp)}\n\n{message.text}\n\n"
+            case MemberTurnMessage():
+                return f"*{turn_summary(message)}*\n\n"
+            case GroupEventMessage():
+                return f"*{group_event_summary(message)}*\n\n"
             case TaskResultMessage():
                 text, cut = clip(message.text)
                 task = f"{message.task_id} ({message.kind}) {message.status}"
@@ -501,7 +514,8 @@ class HtmlWriter:
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
             f'<meta name="referrer" content="no-referrer"><title>{title}</title><style>{STYLE}</style></head>',
             f"<body><main><h1>{title}</h1><dl>",
-            f"<dt>Model</dt><dd>{esc(session.model)} ({esc(session.provider)})</dd>",
+            # A group has no model or prompt of its own (ADR-110).
+            f"<dt>Model</dt><dd>{esc(session.model)} ({esc(session.provider)})</dd>" if session.kind != "group" else "",
             f"<dt>Created</dt><dd>{when(int(session.created_at.timestamp() * 1000))}</dd>",
             f"<dt>Exported</dt><dd>{now:%Y-%m-%d %H:%M} UTC</dd>",
         ]
@@ -513,7 +527,8 @@ class HtmlWriter:
                 '<p class="banner">This session was still running when exported; '
                 "the reply in progress is not in it.</p>"
             )
-        out.append(f"<details><summary>System prompt</summary><pre>{esc(session.system_prompt)}</pre></details>\n")
+        if session.kind != "group":
+            out.append(f"<details><summary>System prompt</summary><pre>{esc(session.system_prompt)}</pre></details>\n")
         return "".join(out)
 
     def box(self, label: str, time: str, body: str, extra: str = "") -> str:
@@ -543,6 +558,13 @@ class HtmlWriter:
                 return f'<p class="notice">{esc(recall_summary(message))}</p>\n'
             case PromptChangeMessage():
                 return f'<p class="notice">{esc(prompt_change_summary(message))}</p>\n'
+            case MemberTurnMessage(outcome="said"):
+                body = f'<p class="text">{esc(message.text)}</p>'
+                return self.box(esc(f"{message.name} (@{message.handle})"), when(message.timestamp), body)
+            case MemberTurnMessage():
+                return f'<p class="notice">{esc(turn_summary(message))}</p>\n'
+            case GroupEventMessage():
+                return f'<p class="notice">{esc(group_event_summary(message))}</p>\n'
             case TaskResultMessage():
                 text, cut = clip(message.text)
                 body = f"<pre>{esc(message.label)}</pre><pre>{esc(text)}</pre>"

@@ -52,6 +52,10 @@ from agentspace.agent.events import (
     AutoRetryEndEvent,
     AutoRetryStartEvent,
     EndReason,
+    MemberTurnEndEvent,
+    MemberTurnStartEvent,
+    MemberTurnState,
+    MemberTurnUpdateEvent,
     MessageEndEvent,
     MessageStartEvent,
     MessageUpdateEvent,
@@ -63,10 +67,11 @@ from agentspace.agent.events import (
     ToolExecutionUpdateEvent,
 )
 from agentspace.agent.loop import Emit
-from agentspace.agent.messages import AgentMessage, PlaybookStepMessage, TaskResultMessage
+from agentspace.agent.messages import AgentMessage, MemberTurnMessage, PlaybookStepMessage, TaskResultMessage
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, TextContent, ThinkingContent, UserMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
+from agentspace.groups.store import close_turn
 from agentspace.metrics import MetricSink, swept_record
 from agentspace.run_log import Control, Entry, RunLog, RunWriter
 from agentspace.session.db import release
@@ -121,6 +126,8 @@ class RunSnapshot(BaseModel):
     """The failed reply being tried again (ADR-049), until that call answers or fails for good."""
     tool_progress: dict[str, ToolResult] = {}
     """The latest update of each tool call still executing, by call id: a subagent's progress (ADR-052), bash so far."""
+    speaking: MemberTurnState | None = None
+    """In a group, the member whose turn it is and what it is doing (ADR-110)."""
 
 
 # The loop with everything bound except `emit`, which the manager supplies.
@@ -170,6 +177,8 @@ class RunRefusedError(Exception):
 type Refuse = Callable[[list[AgentMessage]], str | None]
 # Records what the run with this id needs inside the queueing transaction, or says why it can't be queued.
 type Claim = Callable[[AsyncSession, str], Awaitable[str | None]]
+# Records a member's turn as begun, given its run's id and where its answer will start; returns its chat's row.
+type BeginTurn = Callable[[AsyncSession, str, int], Awaitable[SessionRow]]
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,12 @@ class QueueStats:
 
 CHILD_REFUSAL = "This is a subagent's chat: it only runs for its parent chat's call. Talk to the parent chat instead."
 """Why a run of a subagent's session can't be queued (ADR-052)."""
+MEMBER_REFUSAL = (
+    "This is an agent's own chat in a group: it only runs when the group gives it a turn. Write in the group."
+)
+"""Why a run of a group member's session can't be queued (ADR-110)."""
+GROUP_REFUSAL = "A group can't do that: it only takes messages, which its agents answer in turn."
+"""Why a group can't have any run but its own kind (ADR-110)."""
 
 
 class TooManyRunsError(Exception):
@@ -258,6 +273,8 @@ class ActiveRun:
     expects_results: bool = False
     """Whether a background result can reach this run, so its polls read them (ADR-094): the session had a task
     open when the run started, or the run started one. Never turned off: a result is only ever read too often."""
+    speaking: MemberTurnState | None = None
+    """In a group's run, the member speaking now (ADR-110), as a snapshot shows it."""
 
     @property
     def ended(self) -> bool:
@@ -305,6 +322,7 @@ class ActiveRun:
             approval=self.approval,
             retry=self.retry,
             tool_progress=dict(self.tool_progress),
+            speaking=self.speaking,
         )
 
     def track(self, event: AgentEvent) -> None:
@@ -349,6 +367,10 @@ class ActiveRun:
                 self.retry = start
             case AutoRetryEndEvent():
                 self.retry = None
+            case MemberTurnStartEvent(turn=turn) | MemberTurnUpdateEvent(turn=turn):
+                self.speaking = turn
+            case MemberTurnEndEvent():
+                self.speaking = None
             case RunQueuedEvent():
                 self.queued = True
             case AgentStartEvent():
@@ -357,6 +379,7 @@ class ActiveRun:
                 self.reason = reason
                 # Stop during a retry's wait sends no `auto_retry_end`; the run's end closes it.
                 self.retry = None
+                self.speaking = None
 
 
 # The filter for runs a worker drives.
@@ -547,8 +570,13 @@ class RunManager:
         (an undo's target, ADR-050) in the same transaction, while the session's slot is held.
         """
         # A subagent's session exists to answer its parent's call; it only runs inside that call (ADR-052).
-        if session.parent_session_id is not None:
+        if session.is_subagent:
             raise RunRefusedError(CHILD_REFUSAL)
+        # The same for a group's member; and a group runs only as one, whoever asks: a schedule, a playbook, an undo.
+        if session.kind == "member":
+            raise RunRefusedError(MEMBER_REFUSAL)
+        if (session.kind == "group") != (kind == "group"):
+            raise RunRefusedError(GROUP_REFUSAL)
         run_id = uuid.uuid4().hex
         session_id = session.id
         user_id = session.user_id
@@ -611,9 +639,9 @@ class RunManager:
         """Raise `TooManyRunsError` if the user has as many runs going as they may; call it under their row lock."""
         if self.max_per_user is None:
             return
-        mine = (
-            await db.exec(select(func.count()).select_from(RunRow).where(col(RunRow.user_id) == user_id, ACTIVE))
-        ).one()
+        # A group counts as one run: only one of its members works at a time, inside the group's own run (ADR-110).
+        counted = (col(RunRow.user_id) == user_id, ACTIVE, col(RunRow.kind) != "member")
+        mine = (await db.exec(select(func.count()).select_from(RunRow).where(*counted))).one()
         if mine >= self.max_per_user:
             raise TooManyRunsError(self.max_per_user)
 
@@ -657,6 +685,76 @@ class RunManager:
         )
         self.runs[child.id] = run
         return run
+
+    async def start_member(self, group: ActiveRun, session_id: str, prompt: UserMessage, begin: BeginTurn) -> ActiveRun:
+        """Save the prompt of a member's turn and claim its run for this process: one transaction (ADR-110 §4, §5).
+
+        Like a subagent's run (`start_child`) it is never queued: the group's worker drives it inside the group's run,
+        which already counts for both against the user's cap. `begin` gets the transaction, the run's id and where the
+        turn's answer will start in the member's chat; it records the turn and returns the chat's row. The caller
+        starts the run with `start`, or ends it with `fail`, and owns it until it is done.
+        """
+        run = ActiveRun(
+            session_id=session_id,
+            messages=[],
+            history_size=0,
+            user_id=group.user_id,
+            kind="member",
+            priority=group.priority,
+        )
+        # Registered before anything can fail, as in `take`, so whatever is saved below never outlives a failure here.
+        self.runs[session_id] = run
+        try:
+            async with self.db_factory() as db:
+                # The member's last run, if its server died: its row would refuse the new one.
+                await self.sweep(db, col(RunRow.session_id) == session_id)
+                store = SessionStore(db, group.user_id)
+                async with db.begin():
+                    length = await store.length(session_id)
+                    chat = await begin(db, run.run_id, length + 1)
+                    await db.exec(
+                        insert(RunRow).values(
+                            id=run.run_id,
+                            session_id=session_id,
+                            user_id=group.user_id,
+                            status="running",
+                            kind=run.kind,
+                            owner=self.owner,
+                            priority=run.priority,
+                            heartbeat_at=func.now(),
+                            queued_at=func.now(),
+                            started_at=func.now(),
+                        )
+                    )
+                    await self.log.begin(session_id, run.run_id, length)
+                    row = await store.append(chat, prompt, commit=False)
+                await self.log.append(session_id, run.run_id, MessageStartEvent(message=prompt))
+                ended = MessageEndEvent(message=prompt, seq=row.seq)
+                await self.log.append(session_id, run.run_id, ended, saved=row.seq + 1)
+                await self.load(db, run)
+        except BaseException:
+            await self.fail(run)
+            raise
+        return run
+
+    async def load(self, db: AsyncSession, run: ActiveRun) -> None:
+        """Read what a claimed run starts from: the part of its chat's transcript it needs (ADR-077)."""
+        store = SessionStore(db, run.user_id)
+        if run.kind in ("undo", "group"):
+            # An undo only puts files back (ADR-050), and a group reads what each turn needs itself (ADR-110): neither
+            # reads the transcript here, they only add their own messages after the last.
+            history = RunHistory(start=await store.length(run.session_id), messages=[], earlier=[])
+        else:
+            history = await store.history(run.session_id, playbook=run.kind == "playbook")
+            # Stored images are only ids in a saved message (ADR-077): the model request needs their bytes.
+            await load_image_bytes(db, run.user_id, history.messages)
+            # In the history's transaction, so it costs one statement, not a transaction (ADR-094). A task
+            # still running counts: one an earlier run started can end during this one.
+            run.expects_results = await has_open_tasks(db, run.session_id)
+        run.messages = history.messages
+        run.history_size = len(history.messages)
+        run.start = history.start
+        run.earlier = history.earlier
 
     async def take(self, *, people_only: bool = False) -> ActiveRun | None:
         """Take the next queued run for this process to drive, with its transcript; None if the queue is empty.
@@ -702,24 +800,10 @@ class RunManager:
             # Registered before anything can fail, so a failure below ends it like any run of ours.
             self.runs[session_id] = run
             try:
-                store = SessionStore(db, user_id)
-                if kind == "undo":
-                    # It only puts files back (ADR-050): it reads no message, it only adds its own after the last.
-                    history = RunHistory(start=await store.length(session_id), messages=[], earlier=[])
-                else:
-                    history = await store.history(session_id, playbook=kind == "playbook")
-                    # Stored images are only ids in a saved message (ADR-077): the model request needs their bytes.
-                    await load_image_bytes(db, user_id, history.messages)
-                    # In the history's transaction, so it costs one statement, not a transaction (ADR-094). A task
-                    # still running counts: one an earlier run started can end during this one.
-                    run.expects_results = await has_open_tasks(db, session_id)
+                await self.load(db, run)
             except BaseException:
                 await self.fail(run)
                 raise
-        run.messages = history.messages
-        run.history_size = len(history.messages)
-        run.start = history.start
-        run.earlier = history.earlier
         return run
 
     async def fail(self, run: ActiveRun) -> None:
@@ -759,6 +843,9 @@ class RunManager:
                     if isinstance(event.message, TaskResultMessage):
                         # In the same transaction as the message, so a result is delivered exactly once (ADR-055).
                         await mark_delivered(store.db, event.message.task_id)
+                    if isinstance(event.message, MemberTurnMessage):
+                        # The same for a member's turn: ended and posted together, so exactly once (ADR-110 §5).
+                        await close_turn(store.db, event.message)
                     row = await store.append(session, event.message)
                     # Its place in the transcript, so a client paging it (ADR-077) puts it in the right spot.
                     event = event.model_copy(update={"seq": row.seq})

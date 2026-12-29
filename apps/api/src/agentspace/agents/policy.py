@@ -63,11 +63,11 @@ class AgentPolicy:
     def session(self, session: SessionRow) -> SessionRow:
         """The session as this agent runs it: its instructions, and only the tools both the session and agent allow.
 
-        A copy, never saved. A top-level agent chat stores every tool, so it gets the agent's list (an edit that adds
-        one applies on the next run); a subagent's child stores its subset and keeps its stored prompt, which is the
-        agent's instructions plus the subagent note (ADR-052).
+        A copy, never saved. An agent chat, a group member's too, stores every tool, so it gets the agent's list (an
+        edit that adds one applies on the next run); a subagent's child stores its subset and keeps its stored prompt,
+        which is the agent's instructions plus the subagent note (ADR-052).
         """
-        child = session.parent_session_id is not None
+        child = session.is_subagent
         # TS: `{ ...session, ...changes }` as a new, detached row; `model_copy` would share the database row's state.
         return SessionRow.model_validate(
             session.model_dump()

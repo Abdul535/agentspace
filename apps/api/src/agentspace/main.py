@@ -13,6 +13,7 @@ from agentspace.api.composio_apps import router as composio_apps_router
 from agentspace.api.deps import rate_limited
 from agentspace.api.export import router as export_router
 from agentspace.api.files import router as files_router
+from agentspace.api.groups import router as groups_router
 from agentspace.api.images import router as images_router
 from agentspace.api.mcp_servers import callback_router as mcp_callback_router
 from agentspace.api.mcp_servers import router as mcp_router
@@ -185,6 +186,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(playbooks_router, dependencies=signed_in)
     app.include_router(playbook_runs_router, dependencies=signed_in)
     app.include_router(agents_router, dependencies=signed_in)
+    app.include_router(groups_router, dependencies=signed_in)
     app.include_router(memories_router, dependencies=signed_in)
     app.include_router(composio_apps_router, dependencies=signed_in)
     app.include_router(terminal_router, dependencies=signed_in)

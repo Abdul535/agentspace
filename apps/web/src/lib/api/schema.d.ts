@@ -1403,6 +1403,66 @@ export interface paths {
         patch: operations["update_agent_agents__agent_id__patch"];
         trace?: never;
     };
+    "/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create
+         * @description Make a group of 2 to 6 of the caller's agents. 404 for an agent that isn't theirs.
+         */
+        post: operations["create_groups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{group_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add
+         * @description Add one of the caller's agents. It speaks last, and answers from the next message on.
+         */
+        post: operations["add_groups__group_id__members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/groups/{group_id}/members/{member_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove
+         * @description Take an agent out of the group; what it said stays. Doing it twice is the same as once.
+         */
+        delete: operations["remove_groups__group_id__members__member_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/memories": {
         parameters: {
             query?: never;
@@ -1586,7 +1646,7 @@ export interface components {
             /** New Messages */
             new_messages: components["schemas"]["AgentMessage"][];
         };
-        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"];
+        AgentEvent: components["schemas"]["AgentStartEvent"] | components["schemas"]["TurnStartEvent"] | components["schemas"]["MessageStartEvent"] | components["schemas"]["MessageUpdateEvent"] | components["schemas"]["MessageEndEvent"] | components["schemas"]["ToolExecutionStartEvent"] | components["schemas"]["ToolExecutionUpdateEvent"] | components["schemas"]["ToolExecutionEndEvent"] | components["schemas"]["TurnEndEvent"] | components["schemas"]["AgentEndEvent"] | components["schemas"]["CompactionStartEvent"] | components["schemas"]["CompactionEndEvent"] | components["schemas"]["WorkspaceStatusEvent"] | components["schemas"]["ContextFilesEvent"] | components["schemas"]["RunQueuedEvent"] | components["schemas"]["ToolApprovalRequestEvent"] | components["schemas"]["ToolApprovalEndEvent"] | components["schemas"]["AutoRetryStartEvent"] | components["schemas"]["AutoRetryEndEvent"] | components["schemas"]["MemberTurnStartEvent"] | components["schemas"]["MemberTurnUpdateEvent"] | components["schemas"]["MemberTurnEndEvent"];
         /**
          * AgentMention
          * @description One of the user's custom agents, by id (ADR-059).
@@ -1600,7 +1660,7 @@ export interface components {
             /** Id */
             id: string;
         };
-        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"] | components["schemas"]["MemoryRecallMessage"] | components["schemas"]["PromptChangeMessage"];
+        AgentMessage: components["schemas"]["UserMessage"] | components["schemas"]["AssistantMessage"] | components["schemas"]["ToolResultMessage"] | components["schemas"]["NoticeMessage"] | components["schemas"]["CompactionSummaryMessage"] | components["schemas"]["FileUndoMessage"] | components["schemas"]["TaskResultMessage"] | components["schemas"]["PlaybookStepMessage"] | components["schemas"]["MemoryRecallMessage"] | components["schemas"]["PromptChangeMessage"] | components["schemas"]["MemberTurnMessage"] | components["schemas"]["GroupEventMessage"];
         /**
          * AgentOptions
          * @description Everything an agent can be given, for the form and the drafter.
@@ -2192,6 +2252,114 @@ export interface components {
             truncated: boolean;
         };
         Frequency: components["schemas"]["Interval"] | components["schemas"]["Cron"];
+        /**
+         * GroupCreate
+         * @description A new group: its agents, in the order they will speak.
+         */
+        GroupCreate: {
+            name?: components["schemas"]["GroupName"] | null;
+            /** Agent Ids */
+            agent_ids: string[];
+            /** @default ask */
+            approval_mode: components["schemas"]["ApprovalMode"];
+        };
+        /**
+         * GroupEventMessage
+         * @description Something that happened to a group rather than in its conversation (ADR-110); only in a group's transcript.
+         */
+        GroupEventMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "group_event";
+            /**
+             * Event
+             * @enum {string}
+             */
+            event: "joined" | "left" | "paused" | "continued";
+            /** Member Id */
+            member_id?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Handle */
+            handle?: string | null;
+            /** Reason */
+            reason?: ("rounds" | "replies") | null;
+            /**
+             * Waiting
+             * @default []
+             */
+            waiting: string[];
+            /** Timestamp */
+            timestamp?: number;
+        };
+        GroupName: string;
+        /**
+         * GroupPublic
+         * @description A new group as the API returns it: its session, and who is in it.
+         */
+        GroupPublic: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string | null;
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** System Prompt */
+            system_prompt: string;
+            /** Tools */
+            tools: string[];
+            thinking_level: components["schemas"]["ThinkingLevel"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Allowed Tools
+             * @default []
+             */
+            allowed_tools: string[];
+            /** @default ask */
+            approval_mode: components["schemas"]["ApprovalMode"];
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /**
+             * Awaiting Approval
+             * @default false
+             */
+            awaiting_approval: boolean;
+            /** Parent Session Id */
+            parent_session_id?: string | null;
+            /** @default chat */
+            kind: components["schemas"]["SessionKind"];
+            /** Branched From Session Id */
+            branched_from_session_id?: string | null;
+            /** Branched At */
+            branched_at?: number | null;
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Agent Name */
+            agent_name?: string | null;
+            /**
+             * Agent Deleted
+             * @default false
+             */
+            agent_deleted: boolean;
+            /** Members */
+            members: components["schemas"]["MemberPublic"][];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -2409,6 +2577,154 @@ export interface components {
             name: string;
             /** Description */
             description: string | null;
+        };
+        /**
+         * MemberCreate
+         * @description An agent to add to a group.
+         */
+        MemberCreate: {
+            /** Agent Id */
+            agent_id: string;
+        };
+        /**
+         * MemberPublic
+         * @description An agent in a group (ADR-110).
+         */
+        MemberPublic: {
+            /** Id */
+            id: string;
+            /** Agent Id */
+            agent_id: string | null;
+            /** Name */
+            name: string;
+            /** Handle */
+            handle: string;
+            /** Session Id */
+            session_id: string;
+            /** Can Speak */
+            can_speak: boolean;
+        };
+        /**
+         * MemberTurnEndEvent
+         * @description The member's turn is over; its `member_turn` message came just before as a `message_end`.
+         */
+        MemberTurnEndEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "member_turn_end";
+            /** Member Id */
+            member_id: string;
+            outcome: components["schemas"]["TurnOutcome"];
+        };
+        /**
+         * MemberTurnMessage
+         * @description One member's turn in a group's shared conversation (ADR-110): what it said, or why it said nothing.
+         *
+         *     Only in a group's transcript, and never sent to a model as it is: a member reads the others' words in the prompt
+         *     of its own turn (`groups.prompt`).
+         */
+        MemberTurnMessage: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            role: "member_turn";
+            /** Member Id */
+            member_id: string;
+            /** Name */
+            name: string;
+            /** Handle */
+            handle: string;
+            /** Session Id */
+            session_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Round */
+            round: number;
+            /** Seen */
+            seen: number;
+            outcome: components["schemas"]["TurnOutcome"];
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Tools
+             * @default []
+             */
+            tools: string[];
+            /**
+             * @default {
+             *       "total": 0,
+             *       "estimated": false
+             *     }
+             */
+            cost: components["schemas"]["TurnCost"];
+            /** Timestamp */
+            timestamp?: number;
+        };
+        /**
+         * MemberTurnStartEvent
+         * @description A group gave a member its turn (ADR-110).
+         */
+        MemberTurnStartEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "member_turn_start";
+            turn: components["schemas"]["MemberTurnState"];
+        };
+        /**
+         * MemberTurnState
+         * @description The group member speaking now (ADR-110): who, what it is doing, and who comes after it.
+         */
+        MemberTurnState: {
+            /** Member Id */
+            member_id: string;
+            /** Name */
+            name: string;
+            /** Handle */
+            handle: string;
+            /** Session Id */
+            session_id: string;
+            /** Round */
+            round: number;
+            /**
+             * Next
+             * @default []
+             */
+            next: string[];
+            /**
+             * Status
+             * @default working
+             * @enum {string}
+             */
+            status: "working" | "awaiting_approval";
+            /**
+             * Turns
+             * @default 0
+             */
+            turns: number;
+            /** Tool */
+            tool?: string | null;
+        };
+        /**
+         * MemberTurnUpdateEvent
+         * @description What the speaking member is doing changed; replaces the state before it.
+         */
+        MemberTurnUpdateEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "member_turn_update";
+            turn: components["schemas"]["MemberTurnState"];
         };
         /**
          * MemoryCreate
@@ -3119,6 +3435,7 @@ export interface components {
             tool_progress: {
                 [key: string]: components["schemas"]["ToolResult"];
             };
+            speaking?: components["schemas"]["MemberTurnState"] | null;
         };
         /** @enum {string} */
         RunStatus: "queued" | "running" | "done" | "aborted" | "error" | "interrupted";
@@ -3259,6 +3576,8 @@ export interface components {
             awaiting_approval: boolean;
             /** Parent Session Id */
             parent_session_id?: string | null;
+            /** @default chat */
+            kind: components["schemas"]["SessionKind"];
             /** Branched From Session Id */
             branched_from_session_id?: string | null;
             /** Branched At */
@@ -3294,7 +3613,14 @@ export interface components {
              * @default false
              */
             branch_has_files: boolean;
+            /**
+             * Members
+             * @default []
+             */
+            members: components["schemas"]["MemberPublic"][];
         };
+        /** @enum {string} */
+        SessionKind: "chat" | "group" | "member";
         /**
          * SessionListItem
          * @description A chat as the list shows it (ADR-076): enough to draw its row, none of its transcript, prompt or tools.
@@ -3311,6 +3637,7 @@ export interface components {
             updated_at: string;
             /** Branched At */
             branched_at?: number | null;
+            kind: components["schemas"]["SessionKind"];
             /** Cursor */
             cursor: string;
         };
@@ -3361,6 +3688,8 @@ export interface components {
             awaiting_approval: boolean;
             /** Parent Session Id */
             parent_session_id?: string | null;
+            /** @default chat */
+            kind: components["schemas"]["SessionKind"];
             /** Branched From Session Id */
             branched_from_session_id?: string | null;
             /** Branched At */
@@ -4070,6 +4399,22 @@ export interface components {
             message: components["schemas"]["AgentMessage"];
         };
         /**
+         * TurnCost
+         * @description What a member's turn cost, as the web app sums a chat (ADR-019).
+         */
+        TurnCost: {
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Estimated
+             * @default false
+             */
+            estimated: boolean;
+        };
+        /**
          * TurnEndEvent
          * @description A turn finished: the reply and the results of its tool calls.
          */
@@ -4110,6 +4455,8 @@ export interface components {
             /** Too Big */
             too_big: boolean;
         };
+        /** @enum {string} */
+        TurnOutcome: "said" | "passed" | "failed" | "stopped" | "interrupted";
         /**
          * TurnSnapshotPublic
          * @description One turn that wrote files, as the chat shows it under the turn.
@@ -7090,6 +7437,111 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AgentPublic"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_groups_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupPublic"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_groups__group_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemberPublic"];
+                };
+            };
+            /** @description The agents are talking, the agent is already in the group (`already_member`), or the group is full (`group_full`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_groups__group_id__members__member_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                member_id: string;
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

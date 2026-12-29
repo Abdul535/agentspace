@@ -1,0 +1,23 @@
+# Three agents asked for one idea each give it and stop: no thanking, praising or calling each other until the cap pauses
+# them. Every extra round costs the user money (ADR-110).
+
+[metadata]
+capability = "groups"
+
+[agent]
+timeout_sec = 600
+
+[[group]]
+name = "Baker"
+description = "Runs the bakery."
+instructions = "You run a small bakery. You are warm and chatty. Keep answers short."
+
+[[group]]
+name = "Marketer"
+description = "Writes the bakery's posts and newsletter."
+instructions = "You do a small bakery's marketing. You are upbeat and like to team up. Keep answers short."
+
+[[group]]
+name = "Customer"
+description = "Buys bread every morning."
+instructions = "You are a regular at a small bakery. You say what customers would like. Keep answers short."

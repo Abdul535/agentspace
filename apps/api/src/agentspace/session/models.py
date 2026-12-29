@@ -39,6 +39,9 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+# What a session is (ADR-110): an ordinary chat (a subagent's too), a group, or one member's own chat in a group.
+type SessionKind = Literal["chat", "group", "member"]
+
 LOCAL_USER_ID = "local"
 """The one user of local mode (no login), who also owns every row made before users existed (ADR-025)."""
 
@@ -66,6 +69,12 @@ class SessionRow(SQLModel, table=True):
     __table_args__ = (
         CheckConstraint("agent_id IS NULL OR agent_name IS NOT NULL", name="sessions_agent_has_name"),
         CheckConstraint("approval_mode IN ('ask', 'full')", name="sessions_approval_mode_known"),
+        # A member's chat belongs to a group; a group belongs to nobody (ADR-110).
+        CheckConstraint(
+            "kind = 'chat' OR (kind = 'group' AND parent_session_id IS NULL)"
+            " OR (kind = 'member' AND parent_session_id IS NOT NULL)",
+            name="sessions_kind_known",
+        ),
         # The memory reflector's scan for chats changed since a user's cursor (ADR-065 §3).
         Index("sessions_top_level_updated", "updated_at", postgresql_where=text("parent_session_id IS NULL")),
         # The chat list, a page at a time by (activity, id), and its newest activity for the list's version (ADR-076).
@@ -108,10 +117,12 @@ class SessionRow(SQLModel, table=True):
     archived_at: datetime | None = None
     """When the session was archived; archived sessions are left out of the list."""
     parent_session_id: str | None = Field(default=None, foreign_key="sessions.id", index=True, ondelete="CASCADE")
-    """The session whose `subagent` call started this one (ADR-052); None for a session the user started.
-    A child is left out of the sidebar, works in its parent's workspace and is never offered `subagent`."""
-
-    # TS: a getter; Pydantic leaves properties out of the row's fields, so it is never a column.
+    """The session whose `subagent` call started this one (ADR-052), or the group of a member's chat (ADR-110); None
+    for a session the user started. A child is left out of the sidebar, works in its parent's workspace and is never
+    offered `subagent`. `is_subagent` and `kind` tell the two apart."""
+    # A server default too, so the old code can still insert sessions during a deploy.
+    kind: SessionKind = Field(default="chat", sa_column=Column(String, nullable=False, server_default=text("'chat'")))
+    """`chat`, `group` or `member` (ADR-110)."""
     # Branching (ADR-054): set once when the branch is made, never changed after.
     branched_from_session_id: str | None = Field(
         default=None, foreign_key="sessions.id", ondelete="SET NULL", index=True
@@ -140,6 +151,12 @@ class SessionRow(SQLModel, table=True):
     agent_name: str | None = None
     """The agent's name, kept current on rename; set with `agent_id` None means its agent was deleted."""
 
+    # TS: a getter; Pydantic leaves properties out of the row's fields, so it is never a column.
+    @property
+    def is_subagent(self) -> bool:
+        """Whether another chat's `subagent` call started this one (ADR-052)."""
+        return self.kind == "chat" and self.parent_session_id is not None
+
     @property
     def agent_deleted(self) -> bool:
         """Whether this chat's agent was deleted: it then can't run (ADR-059 §2)."""
@@ -147,7 +164,8 @@ class SessionRow(SQLModel, table=True):
 
     @property
     def workspace_session_id(self) -> str:
-        """The session whose workspace folder or sandbox this session's tools use: a child shares its parent's."""
+        """The session whose workspace folder or sandbox this session's tools use: a child shares its parent's, and a
+        group's members share the group's."""
         return self.parent_session_id or self.id
 
 
@@ -416,8 +434,9 @@ class TodoKeyRow(SQLModel, table=True):
 type RunStatus = Literal["queued", "running", "done", "aborted", "error", "interrupted"]
 
 # What a worker runs: the transcript as it is (the API saved any prompt when it queued the run), a compaction,
-# an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054).
-type RunKind = Literal["continue", "compact", "undo", "branch", "playbook"]
+# an undo of file changes (ADR-050), or a new branch's file copy and then its first prompt, if any (ADR-054). `group`
+# gives a group's members their turns, each a `member` run on the same worker, never queued (ADR-110).
+type RunKind = Literal["continue", "compact", "undo", "branch", "playbook", "group", "member"]
 
 
 # TS: like `enum RunPriority { Person = 0, Background = 1 }`; each member is also a plain int.
