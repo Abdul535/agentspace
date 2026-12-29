@@ -53,6 +53,7 @@ export const queryKeys = {
   skills: ["skills"] as const,
   skill: (name: string) => ["skills", name] as const,
   mcpServers: ["mcp-servers"] as const,
+  todoKeys: ["todo-keys"] as const,
   composioApps: ["composio-apps"] as const,
   providerKeys: ["provider-keys"] as const,
   promptTemplates: ["prompt-templates"] as const,
@@ -475,6 +476,64 @@ export function useCreateMcpServer() {
       return data;
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers }),
+  });
+}
+
+// Adds our own to-do server, with a random key the API makes and keeps (ADR-107); pending until the list shows it.
+export function useAddTodoServer() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const { data, error } = await api.POST("/mcp-servers/todo");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.mcpServers }),
+  });
+}
+
+// The keys for the user's own programs, such as a coding agent, and the address they use (ADR-108). While the key
+// `watchId` waits for its first use, it looks again every 5 s.
+export function useTodoKeys({ watchId }: { watchId?: string }) {
+  return useQuery({
+    queryKey: queryKeys.todoKeys,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/todo-keys");
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    refetchInterval: (query) =>
+      query.state.data?.keys.some((key) => key.id === watchId && key.last_used_at === null)
+        ? pollAfter(query.state.error, 5000)
+        : false,
+  });
+}
+
+// Makes a key. Its answer is the only one that ever has the key in it, so the caller must show it; no retry, as a
+// second try after a lost answer would only find the name taken.
+export function useCreateTodoKey() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (name: string) => {
+      const { data, error } = await api.POST("/todo-keys", { body: { name } });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    // Not awaited: the key shows at once, and the list catches up. Also after a failure, which may have made it.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.todoKeys }),
+  });
+}
+
+// Ends a key at once; pending until the list no longer shows it.
+export function useDeleteTodoKey() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error } = await api.DELETE("/todo-keys/{key_id}", { params: { path: { key_id: id } } });
+      if (error) throw new Error(errorMessage(error));
+    },
+    // Also after a failure: another tab may have deleted it first.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: queryKeys.todoKeys }),
   });
 }
 

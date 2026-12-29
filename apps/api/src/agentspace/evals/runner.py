@@ -113,6 +113,8 @@ def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Setti
         "AGENTSPACE_ENABLE_WEB_TOOLS": "false",
         "AGENTSPACE_EMBEDDED_WORKER": "true",
         "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{port}",
+        # The to-do MCP server (ADR-107), which the eval API serves itself.
+        "AGENTSPACE_TODO_MCP_URL": f"http://127.0.0.1:{port}/todo-mcp/mcp",
         "AGENTSPACE_EVAL_PUBLIC_JWK": signin.public_jwk(),
         "AGENTSPACE_EVAL_ORACLE_DIR": str(oracle_dir),
     }
@@ -253,6 +255,8 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
             api.save_key("openrouter", trial.openrouter_key)
         for skill in task.skills:
             api.create_skill(skill.name, skill.description, skill.body)
+        if task.todo_server:
+            api.add_todo_server()
         session_id = new_chat(api, task, agent, sessions)
         seed_workspace(task, trial, session_id)
         for step in task.steps:

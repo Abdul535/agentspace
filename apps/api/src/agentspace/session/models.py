@@ -244,13 +244,20 @@ class ImageRow(SQLModel, table=True):
 
 class McpServerRow(SQLModel, table=True):
     """One MCP server from the settings page: a command that starts it, or a remote URL. Every enabled one joins
-    its user's runs."""
+    its user's runs. One of them may be our own to-do server (ADR-107), which the page adds with a key."""
 
     __tablename__ = "mcp_servers"
     __table_args__ = (
         UniqueConstraint("user_id", "name"),
         # Exactly one way to reach it: a stdio command or a remote URL (ADR-036 §3).
         CheckConstraint("(command IS NULL) <> (url IS NULL)", name="mcp_servers_command_or_url"),
+        # One to-do server per user, also when Add is clicked in two tabs at once.
+        Index(
+            "uq_mcp_servers_todo_per_user",
+            "user_id",
+            unique=True,
+            postgresql_where=text("todo_key_hash IS NOT NULL"),
+        ),
     )
 
     id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
@@ -266,6 +273,8 @@ class McpServerRow(SQLModel, table=True):
     """A remote server's streamable-HTTP address, encrypted for its user (it may hold a key). None for stdio."""
     headers: dict[str, str] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False, server_default="{}"))
     """Sent with every request to a remote server; names readable, values encrypted and never sent back."""
+    todo_key_hash: str | None = Field(default=None, index=True, unique=True)
+    """Set only on our own to-do server (ADR-107): the hash it knows this user's key by. The key is in `headers`."""
     enabled: bool = True
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
@@ -369,7 +378,7 @@ class PromptTemplateRow(SQLModel, table=True):
 
 
 class TodoRow(SQLModel, table=True):
-    """A todo from the test page (`/test`); each user sees only their own."""
+    """A to-do, from the test page (`/test`) or the to-do MCP server (ADR-107); each user sees only their own."""
 
     __tablename__ = "todos"
 
@@ -378,6 +387,28 @@ class TodoRow(SQLModel, table=True):
     title: str
     done: bool = False
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class TodoKeyRow(SQLModel, table=True):
+    """A key the user made for a program of their own, such as a coding agent, to reach their to-dos with (ADR-108).
+
+    The key itself is shown once and never saved. The key of agentspace's own agents is on their `mcp_servers` row.
+    """
+
+    __tablename__ = "todo_keys"
+    # One key per name, so a double click can't leave a second key nobody knows of.
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
+
+    id: str = Field(default_factory=lambda: uuid.uuid4().hex, primary_key=True)
+    user_id: str = Field(foreign_key="users.id", ondelete="CASCADE")
+    name: str
+    """Where the user uses it, in their words: "Claude Code"."""
+    key_hash: str = Field(index=True, unique=True)
+    hint: str
+    """The key's last characters, to tell two keys apart."""
+    created_at: datetime = Field(default_factory=utcnow)
+    last_used_at: datetime | None = None
+    """The last time it let someone in, to the minute; None until then."""
 
 
 # A run waits `queued` until a worker takes it (ADR-037), is `running` until it ends; `interrupted` means its

@@ -6,6 +6,8 @@ CompanyOS's `ssrf-guard.ts`. Every request resolves its host, refuses it if any 
 then connects to the address it checked (with the real name kept for `Host` and the TLS certificate check),
 so a name that changes its answer between the check and the connect (DNS rebinding) gains nothing. Redirects
 are new requests, so each hop is checked the same way.
+
+One address may be let through: that of our own to-do server (ADR-107), which whoever runs agentspace sets.
 """
 
 import asyncio
@@ -62,13 +64,26 @@ def parse_ip(text: str) -> IPAddress | None:
 class GuardedTransport(httpx.AsyncBaseTransport):
     """An httpx transport that checks where each request goes, then sends it to that checked address only."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport | None = None, resolve: Resolve = system_resolve) -> None:
-        """`inner` sends the request (the real network by default; a fake in tests), `resolve` looks up names."""
+    def __init__(
+        self,
+        inner: httpx.AsyncBaseTransport | None = None,
+        resolve: Resolve = system_resolve,
+        *,
+        our_own: str = "",
+    ) -> None:
+        """`inner` sends the request (the real network by default; a fake in tests), `resolve` looks up names.
+
+        `our_own` is the one URL reached unchecked. It comes from our settings, never from a user.
+        """
         self.inner = inner or httpx.AsyncHTTPTransport()
         self.resolve = resolve
+        self.our_own = httpx.URL(our_own) if our_own else None
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         """Resolve and check the host, then send the request to the first checked address."""
+        # The whole URL must match, not only its host: nothing else on that machine or port opens up.
+        if self.our_own is not None and request.url == self.our_own:
+            return await self.inner.handle_async_request(request)
         host = request.url.host
         target = await self._checked_address(host, request.url.port or (443 if request.url.scheme == "https" else 80))
         if str(target) != host:

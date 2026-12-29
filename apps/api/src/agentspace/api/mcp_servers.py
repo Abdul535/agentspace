@@ -10,6 +10,9 @@ the address guard, and the API never sends a header's value back: only which nam
 A remote server that wants OAuth is signed in to from here: `POST /{id}/sign-in` returns the provider's page,
 and the provider sends the browser back to `GET /mcp-oauth/callback` (`callback_router`, no login needed:
 the `state` is the proof). Tokens stay on this server (ADR-047).
+
+Our own to-do server (ADR-107) is added with `POST /todo`, which makes the user's random key and saves it in the
+server's headers like any other; from there on it is a remote server like the rest.
 """
 
 import asyncio
@@ -25,6 +28,7 @@ from fastapi.responses import RedirectResponse, Response
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ColumnElement
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -40,6 +44,7 @@ from agentspace.mcp.manager import HttpServer, McpManager, ServerConfig, StdioSe
 from agentspace.mcp.sign_in import PENDING_TTL, McpSignIn, SignInError
 from agentspace.session.db import release
 from agentspace.session.models import McpServerRow, SignInStatus, UserRow, utcnow
+from agentspace.todo_mcp import keys as todo_keys
 from agentspace.workspace import Workspace
 from agentspace.workspace.local import LocalWorkspace
 from agentspace.workspace.sandbox import SandboxWorkspace
@@ -140,7 +145,7 @@ def require_mcp_admin(settings: SettingsDep, token: Annotated[str | None, Securi
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Wrong or missing MCP admin token.")
 
 
-# Added to every route that saves, changes or starts a command.
+# Added to every route that saves a command; the ones on a saved server use `AdminOrTodoServer`.
 AdminOnly = [Depends(require_mcp_admin)]
 
 
@@ -228,6 +233,8 @@ class McpServerPublic(BaseModel):
     """Which headers a remote server has saved; their values never leave the API."""
     sign_in: McpSignInPublic | None = None
     """A remote server's OAuth sign-in; None while it never asked for one."""
+    is_todo: bool
+    """Our own to-do server (ADR-107): it can be switched off, tested and deleted, but has nothing to edit."""
     enabled: bool
     created_at: datetime
     updated_at: datetime
@@ -242,6 +249,8 @@ class McpServerList(BaseModel):
     """Servers start in the user's own sandbox (`daytona` backend): no admin token, and the env is readable there."""
     admin_token_set: bool
     """Whether `AGENTSPACE_MCP_ADMIN_TOKEN` is set; locally, nobody can add, change or test servers without it."""
+    todo_offered: bool
+    """Whether this agentspace runs the to-do server (ADR-107), so `POST /mcp-servers/todo` can add it."""
     servers: list[McpServerPublic]
 
 
@@ -295,15 +304,20 @@ def public(row: McpServerRow, box: SecretBox, sign_in: McpSignInPublic | None = 
         "url": plain_url(row, box),
         "header_names": sorted(row.headers),
         "sign_in": sign_in,
+        "is_todo": row.todo_key_hash is not None,
     }
-    return McpServerPublic.model_validate(row.model_dump(exclude={"headers"}) | shown)
+    return McpServerPublic.model_validate(row.model_dump(exclude={"headers", "todo_key_hash"}) | shown)
 
 
 def server_config(row: McpServerRow, box: SecretBox) -> ServerConfig:
     """The row as what the manager needs to reach it, secrets decrypted (they stay on this server)."""
     if (url := plain_url(row, box)) is not None:
         headers = decrypted(row, lambda: box.decrypt_dict(row.user_id, row.headers))
-        return HttpServer(id=row.id, name=row.name, url=url, headers=tuple(sorted(headers.items())))
+        # Reading their own to-dos needs no yes; every other tool of a saved server asks (ADR-039).
+        unasked = todo_keys.READ_TOOLS if row.todo_key_hash is not None else frozenset[str]()
+        return HttpServer(
+            id=row.id, name=row.name, url=url, headers=tuple(sorted(headers.items())), unasked_tools=unasked
+        )
     return StdioServer(
         id=row.id,
         name=row.name,
@@ -343,6 +357,18 @@ async def get_server_row(server_id: str, db: DBDep, user: UserDep) -> McpServerR
 ServerRowDep = Annotated[McpServerRow, Depends(get_server_row)]
 
 
+def require_admin_unless_todo(
+    row: ServerRowDep, settings: SettingsDep, token: Annotated[str | None, Security(admin_token_header)] = None
+) -> None:
+    """The admin token for a saved server, except our own to-do server: it runs no command on this machine."""
+    if row.todo_key_hash is None:
+        require_mcp_admin(settings, token)
+
+
+# Added to every route that changes, deletes or starts a saved server.
+AdminOrTodoServer = [Depends(require_admin_unless_todo)]
+
+
 async def check_name_free(db: DBDep, user: UserDep, name: str, except_id: str | None = None) -> None:
     """409 if another of the caller's servers has this name, counting `-` and `_` as the same (tool names clash)."""
     key = name.replace("-", "_")
@@ -366,6 +392,7 @@ async def list_servers(
         mcp_enabled=settings.mcp_on,
         runs_in_sandbox=settings.workspace_backend != "local",
         admin_token_set=bool(settings.mcp_admin_token),
+        todo_offered=bool(settings.todo_mcp_url),
         servers=servers,
     )
 
@@ -389,7 +416,38 @@ async def create_server(body: McpServerCreate, db: DBDep, user: UserDep, box: Se
     return public(row, box)
 
 
-@router.patch("/{server_id}", dependencies=AdminOnly)
+@router.post("/todo", status_code=status.HTTP_201_CREATED)
+async def add_todo_server(db: DBDep, user: UserDep, box: SecretBoxDep, settings: SettingsDep) -> McpServerPublic:
+    """Give the caller's agents our to-do server (ADR-107), with a new random key only they have.
+
+    Calling it again returns the one they have. 404 when this agentspace doesn't run the server; 409 when another of
+    the caller's servers has its name. No admin token: nothing the caller chose is saved or run.
+    """
+    if not settings.todo_mcp_url:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This agentspace doesn't run the to-do server.")
+    mine = select(McpServerRow).where(owned_by(user), col(McpServerRow.todo_key_hash).is_not(None))
+    if (row := (await db.exec(mine)).first()) is not None:
+        return public(row, box)
+    await check_name_free(db, user, todo_keys.SERVER_NAME)
+    key = todo_keys.new_key()
+    # shortcut: the address is saved with the server; if it ever moves, users delete the server and add it again.
+    row = McpServerRow(
+        user_id=user.id,
+        name=todo_keys.SERVER_NAME,
+        url=box.encrypt(user.id, settings.todo_mcp_url),
+        headers=box.encrypt_dict(user.id, {"Authorization": f"Bearer {key}"}),
+        todo_key_hash=todo_keys.hash_key(key),
+    )
+    # Two clicks at once both get here; the unique indexes let one in, and the other returns that one.
+    await db.exec(insert(McpServerRow).values(row.model_dump()).on_conflict_do_nothing())
+    await db.commit()
+    saved = (await db.exec(mine)).first()
+    if saved is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"An MCP server named '{todo_keys.SERVER_NAME}' already exists.")
+    return public(saved, box)
+
+
+@router.patch("/{server_id}", dependencies=AdminOrTodoServer)
 async def update_server(
     body: McpServerUpdate,
     row: ServerRowDep,
@@ -400,6 +458,11 @@ async def update_server(
     sign_in: SignInDep,
 ) -> McpServerPublic:
     """Change a server; its running connections stop now and start again with the new settings when next needed."""
+    if row.todo_key_hash is not None and body.model_fields_set - {"name", "enabled"}:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The to-do server's address and key are set by agentspace. For a new key, delete it and add it again.",
+        )
     if body.name is not None:
         await check_name_free(db, user, body.name, except_id=row.id)
     # exclude_unset: only the fields the client sent, so a missing field never resets one.
@@ -460,7 +523,7 @@ def merged_headers(row: McpServerRow, wanted: dict[str, str | None], box: Secret
     return headers
 
 
-@router.delete("/{server_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=AdminOnly)
+@router.delete("/{server_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=AdminOrTodoServer)
 async def delete_server(row: ServerRowDep, db: DBDep, mcp: McpDep) -> None:
     """Delete a server and stop its processes."""
     await db.delete(row)
@@ -527,7 +590,7 @@ async def test_remote(config: HttpServer, mcp: McpManager) -> McpServerTest:
     return test_result(client, tools)
 
 
-@router.post("/{server_id}/test", dependencies=AdminOnly)
+@router.post("/{server_id}/test", dependencies=AdminOrTodoServer)
 @spends("sandbox")
 async def test_server(
     row: ServerRowDep,

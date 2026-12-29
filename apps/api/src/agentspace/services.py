@@ -21,6 +21,7 @@ from agentspace.blobs import Bucket
 from agentspace.config import Settings
 from agentspace.encryption import SecretBox, load_server_secret
 from agentspace.mcp.composio import Composio
+from agentspace.mcp.egress import GuardedTransport
 from agentspace.mcp.manager import McpManager
 from agentspace.mcp.sign_in import McpSignIn
 from agentspace.metrics import cloudwatch
@@ -227,6 +228,8 @@ async def open_services(settings: Settings, *, drives_runs: bool = True) -> Asyn
         call_timeout=settings.mcp_call_timeout_seconds,
         idle_timeout=settings.mcp_idle_seconds,
         is_busy=runs.owns,
+        # Our own to-do server is on a private address (ADR-107); every other URL must be public.
+        make_http_transport=lambda: GuardedTransport(our_own=settings.todo_mcp_url),
     )
     mcp.start()
     # Sign-ins to remote MCP servers (ADR-047); through the manager's network, so a test's fake covers both.

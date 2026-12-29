@@ -32,6 +32,7 @@ from agentspace.api.snapshots import router as snapshots_router
 from agentspace.api.tasks import router as tasks_router
 from agentspace.api.terminal import router as terminal_router
 from agentspace.api.terminal import socket_router as terminal_socket_router
+from agentspace.api.todo_keys import router as todo_keys_router
 from agentspace.api.transfers import Transfers
 from agentspace.auth import TokenVerifier, require_user
 from agentspace.config import Settings, get_settings
@@ -177,6 +178,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(mcp_callback_router)
     app.include_router(provider_keys_router, dependencies=signed_in)
     app.include_router(quicktest_router, dependencies=signed_in)
+    app.include_router(todo_keys_router, dependencies=signed_in)
     app.include_router(templates_router, dependencies=signed_in)
     app.include_router(commands_router, dependencies=signed_in)
     app.include_router(schedules_router, dependencies=signed_in)

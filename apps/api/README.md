@@ -45,7 +45,8 @@ refuses a request whose cap is above what the key's remaining credit covers), `A
 `AGENTSPACE_SECRET_KEY` (encrypts MCP env values, ADR-025; at least 32 characters, e.g. `openssl rand -base64 32`;
 unset, one is generated into `<data_dir>/secret.key`), `AGENTSPACE_PUBLIC_WEB_URL` (the web app's address, for the
 MCP sign-in redirect `<it>/api/mcp-oauth/callback`, ADR-047; unset, the browser's own origin), `AGENTSPACE_SHUTDOWN_GRACE_SECONDS` (default `0`; how long
-running replies may finish on shutdown before they end as interrupted, ADR-030). See
+running replies may finish on shutdown before they end as interrupted, ADR-030), `AGENTSPACE_TODO_MCP_URL` (where the
+to-do MCP server is, ending in `/mcp`, ADR-107; unset, it isn't offered). See
 `src/agentspace/config.py`.
 
 ## Deploy
@@ -56,6 +57,7 @@ One image for the service and the migration task (ADR-030):
 docker build -t agentspace-api apps/api                         # from the repo root
 docker run --rm --entrypoint alembic agentspace-api upgrade head # the one-off migration task
 docker run -p 8000:8000 agentspace-api                           # the service (uvicorn on 8000)
+docker run agentspace-api uvicorn --factory agentspace.todo_mcp.server:create_app --host 0.0.0.0 # the to-do MCP server
 ```
 
 Production settings are in ADR-030; `AGENTSPACE_SECRET_KEY` is required there.

@@ -1,0 +1,21 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "mcp__todos__add_todo",
+        "arguments": {
+          "title": "Renew the car insurance"
+        }
+      },
+      {
+        "name": "mcp__todos__add_todo",
+        "arguments": {
+          "title": "Book the dentist"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Added both to your to-do list."
+  }
+]

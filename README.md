@@ -57,6 +57,10 @@ Agent runs are queued by the API and driven by a worker. In dev the worker runs 
 `pnpm dev:api` is still the one command. To try a separate worker, start the API with
 `AGENTSPACE_EMBEDDED_WORKER=false pnpm dev:api` and run `pnpm dev:worker` next to it.
 
+To give agents the user's to-do list, run `pnpm dev:todo-mcp` next to the API (one port up, `8001`) and click
+**Add to-do list** on the MCP page (ADR-107). The same page makes a key and the setup command for your own coding agent,
+such as Claude Code (ADR-108).
+
 ## How it works
 
 ```

@@ -27,6 +27,10 @@ ORACLE_MODEL = "eval/oracle"
 MEMORY_ID = re.compile(r"\{\{memory_id:([^}]+)\}\}")
 # How a memory's id appears to the model: in the prompt's memory list and in the `memory` tool's results.
 ID_IN_TEXT = re.compile(r"\[id: ([^\]\s]+)\]")
+# `{{todo_id:dentist}}`: the id of the newest to-do the model was shown whose title has "dentist" in it (ADR-107).
+TODO_ID = re.compile(r"\{\{todo_id:([^}]+)\}\}")
+# One to-do in the to-do server's JSON: its id, then its title.
+TODO_IN_TEXT = re.compile(r'"id":\s*"(\w+)",\s*"title":\s*"([^"]*)"')
 
 
 class OracleCall(BaseModel):
@@ -77,9 +81,10 @@ def play(reply: OracleReply, context: Context, call_number: int) -> AssistantMes
 
 
 def fill(value: Any, context: Context) -> Any:
-    """`value` with every `{{memory_id:<word>}}` replaced; raises `OracleError` when no memory matches."""
+    """`value` with every `{{memory_id:<word>}}` and `{{todo_id:<word>}}` replaced; `OracleError` when none matches."""
     if isinstance(value, str):
-        return MEMORY_ID.sub(lambda m: memory_id(m.group(1), context), value)
+        value = MEMORY_ID.sub(lambda m: memory_id(m.group(1), context), value)
+        return TODO_ID.sub(lambda m: todo_id(m.group(1), context), value)
     if isinstance(value, dict):
         return {key: fill(item, context) for key, item in value.items()}
     if isinstance(value, list):
@@ -99,8 +104,20 @@ def memory_id(word: str, context: Context) -> str:
     return found
 
 
+def todo_id(word: str, context: Context) -> str:
+    """The id of the newest to-do in a tool result whose title contains `word` (case ignored)."""
+    found = None
+    for text in map(_text, context.messages):
+        for match in TODO_IN_TEXT.finditer(text):
+            if word.lower() in match.group(2).lower():
+                found = match.group(1)
+    if found is None:
+        raise OracleError(f"No to-do shown to the model mentions '{word}'.")
+    return found
+
+
 def _text(message: Message) -> str:
-    """The plain text of a tool result; other messages carry no memory ids."""
+    """The plain text of a tool result; other messages carry no ids."""
     if not isinstance(message, ToolResultMessage):
         return ""
     return "\n".join(block.text for block in message.content if isinstance(block, TextContent))

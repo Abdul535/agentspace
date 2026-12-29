@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Deploy the API and the worker to the staging VPS, from your laptop: `infra/vps/deploy.sh` (ADR-060).
+# Deploy the API, the worker and the to-do MCP server to the staging VPS, from your laptop: `infra/vps/deploy.sh` (ADR-060).
 # Builds the image here (the server is too small to build), sends it over SSH (no image registry, no tokens), copies the
-# Compose files, migrates, and restarts the API and the worker. Run `setup.sh` on the server once before the first one.
+# Compose files, migrates, and restarts the three. Run `setup.sh` on the server once before the first one.
 # VPS_HOST picks the server (default root@178.128.104.130). STAGING_ANY_COMMIT=1 deploys a commit not yet on `dev`.
 set -euo pipefail
 
@@ -73,11 +73,14 @@ step "5/6 Migrate the staging database (alembic upgrade head)"
 # A failed migration stops here, before anything runs the new code (ADR-030 §4).
 ssh "$HOST" "cd $DIR && docker compose run --rm migrate" || die "migration failed; the running services were not changed"
 
-step "6/6 Restart the worker and the API on $SHORT"
+step "6/6 Restart the worker, the API and the to-do server on $SHORT"
 # The old worker gets SIGTERM and lets running replies finish for up to 100 s, so this can take two minutes.
 # --wait returns once the API's health check passes, and fails if it never does.
 ssh "$HOST" "cd $DIR && docker compose up -d --remove-orphans --wait --wait-timeout 300" ||
-  die "the new containers didn't get healthy. Logs: ssh $HOST 'cd $DIR && docker compose logs --tail 100 api worker'"
+  die "the new containers didn't get healthy. Logs: ssh $HOST 'cd $DIR && docker compose logs --tail 100 api worker todo-mcp'"
+# Compose doesn't restart Caddy when only its file changed. A reload checks the new file first and drops no connection.
+ssh "$HOST" "cd $DIR && docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile" ||
+  die "the new code runs, but Caddy kept its old settings. Logs: ssh $HOST 'cd $DIR && docker compose logs --tail 50 caddy'"
 # Keep the newest three images, so going back one or two deploys needs no rebuild, without filling the disk.
 ssh "$HOST" "docker images agentspace-api --format '{{.Repository}}:{{.Tag}}' | tail -n +4 | xargs -r docker rmi >/dev/null 2>&1 || true"
 

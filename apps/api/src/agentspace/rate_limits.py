@@ -28,8 +28,9 @@ from redis.exceptions import RedisError
 
 log = logging.getLogger(__name__)
 
-type BudgetName = Literal["cheap", "sandbox", "runs"]
-"""What a request spends: see the module's docstring and `spends` in `api/deps.py`."""
+type BudgetName = Literal["cheap", "sandbox", "runs", "todos", "todo_addresses"]
+"""What a request spends: see the module's docstring and `spends` in `api/deps.py`. The last two are spent on the to-do
+MCP server only, per user and per internet address (`todo_mcp/server.py`, ADR-108)."""
 
 CONNECTIONS = 4
 """The limiter's Redis connections on each server (`limiter_client`), apart from the command client's (ADR-075), so a

@@ -7,23 +7,20 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 from redis.asyncio import Redis
-from sqlmodel import col, select
 
+from agentspace import todos
 from agentspace.api.deps import DBDep, SettingsDep, UserDep, spends
 from agentspace.session.db import release
 from agentspace.session.models import TodoRow
 from agentspace.stream_hub import ENTRY_ID, FeedCut, StreamHub
+from agentspace.todos import Title
 
 router = APIRouter(prefix="/quicktest", tags=["quicktest"])
 
 
 # TS: a Pydantic model is like a zod schema and its inferred type in one: it validates the body and types it.
-# A title with surrounding spaces trimmed, then 1–200 characters long.
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-
-
 class Todo(BaseModel):
     """One todo, as the API sends it."""
 
@@ -45,16 +42,9 @@ class TodoUpdate(BaseModel):
     done: bool | None = None
 
 
-async def find(todo_id: str, db: DBDep, user: UserDep) -> TodoRow:
-    """The caller's todo with this id, or a 404; another user's todo is a 404 too, so ids don't leak."""
-    row = await db.get(TodoRow, todo_id)
-    if row is None or row.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No todo '{todo_id}'.")
-    return row
-
-
-# TS: Depends is dependency injection: FastAPI calls `find` (with the path's `todo_id`) and passes the row in.
-TodoDep = Annotated[TodoRow, Depends(find)]
+def missing(todo_id: str) -> HTTPException:
+    """The 404 for an id the caller has no todo with; another user's todo gives the same one, so ids don't leak."""
+    return HTTPException(status.HTTP_404_NOT_FOUND, f"No todo '{todo_id}'.")
 
 
 def public(row: TodoRow) -> Todo:
@@ -65,45 +55,42 @@ def public(row: TodoRow) -> Todo:
 @router.get("/todos")
 async def list_todos(db: DBDep, user: UserDep) -> list[Todo]:
     """The caller's todos, oldest first."""
-    rows = await db.exec(
-        select(TodoRow).where(TodoRow.user_id == user.id).order_by(col(TodoRow.created_at), col(TodoRow.id))
-    )
     # TS: a list comprehension is like `rows.map(public)`.
-    return [public(row) for row in rows.all()]
+    return [public(row) for row in await todos.all_todos(db, user.id)]
 
 
 @router.post("/todos", status_code=status.HTTP_201_CREATED)
 async def create_todo(body: TodoCreate, db: DBDep, user: UserDep) -> Todo:
-    """Add a todo for the caller, not done yet."""
-    row = TodoRow(user_id=user.id, title=body.title)
-    db.add(row)
-    await db.commit()
-    await db.refresh(row)
-    return public(row)
+    """Add a todo for the caller, not done yet; 409 when their list is full."""
+    try:
+        return public(await todos.add_todo(db, user.id, body.title))
+    except todos.TodoListFullError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
 
 
 @router.get("/todos/{todo_id}")
-async def get_todo(row: TodoDep) -> Todo:
+async def get_todo(todo_id: str, db: DBDep, user: UserDep) -> Todo:
     """One of the caller's todos."""
+    row = await todos.get_todo(db, user.id, todo_id)
+    if row is None:
+        raise missing(todo_id)
     return public(row)
 
 
 @router.patch("/todos/{todo_id}")
-async def update_todo(body: TodoUpdate, row: TodoDep, db: DBDep) -> Todo:
+async def update_todo(todo_id: str, body: TodoUpdate, db: DBDep, user: UserDep) -> Todo:
     """Rename a todo or tick it off."""
-    # exclude_unset: only the fields the client sent, so `{"done": true}` keeps the title.
-    row.sqlmodel_update(body.model_dump(exclude_unset=True, exclude_none=True))
-    db.add(row)
-    await db.commit()
-    await db.refresh(row)
+    row = await todos.update_todo(db, user.id, todo_id, title=body.title, done=body.done)
+    if row is None:
+        raise missing(todo_id)
     return public(row)
 
 
 @router.delete("/todos/{todo_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_todo(row: TodoDep, db: DBDep) -> None:
+async def delete_todo(todo_id: str, db: DBDep, user: UserDep) -> None:
     """Remove a todo."""
-    await db.delete(row)
-    await db.commit()
+    if not await todos.delete_todo(db, user.id, todo_id):
+        raise missing(todo_id)
 
 
 # Streamed numbers, through a Redis Stream: a background writer adds them and each SSE reader follows the Stream,

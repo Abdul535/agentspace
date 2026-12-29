@@ -2305,6 +2305,33 @@
         ]
       }
     },
+    "/mcp-servers/todo": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Add Todo Server",
+        "description": "Give the caller's agents our to-do server (ADR-107), with a new random key only they have.\n\nCalling it again returns the one they have. 404 when this agentspace doesn't run the server; 409 when another of\nthe caller's servers has its name. No admin token: nothing the caller chose is saved or run.",
+        "operationId": "add_todo_server_mcp_servers_todo_post",
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServerPublic"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/mcp-servers/{server_id}": {
       "patch": {
         "tags": [
@@ -2709,7 +2736,7 @@
           "quicktest"
         ],
         "summary": "Create Todo",
-        "description": "Add a todo for the caller, not done yet.",
+        "description": "Add a todo for the caller, not done yet; 409 when their list is full.",
         "operationId": "create_todo_quicktest_todos_post",
         "requestBody": {
           "content": {
@@ -3008,6 +3035,119 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/todo-keys": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "List Todo Keys",
+        "description": "The caller's keys, oldest first.",
+        "operationId": "list_todo_keys_todo_keys_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodoKeyList"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Create Todo Key",
+        "description": "Make a key and return it this once. 409 when the name is taken or the caller has too many; 404 when this\nagentspace doesn't open its to-do server to the outside.",
+        "operationId": "create_todo_key_todo_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TodoKeyCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TodoKeyCreated"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/todo-keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Delete Todo Key",
+        "description": "End a key at once; the to-dos stay.",
+        "operationId": "delete_todo_key_todo_keys__key_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -6379,6 +6519,10 @@
             "type": "boolean",
             "title": "Admin Token Set"
           },
+          "todo_offered": {
+            "type": "boolean",
+            "title": "Todo Offered"
+          },
           "servers": {
             "items": {
               "$ref": "#/components/schemas/McpServerPublic"
@@ -6392,6 +6536,7 @@
           "mcp_enabled",
           "runs_in_sandbox",
           "admin_token_set",
+          "todo_offered",
           "servers"
         ],
         "title": "McpServerList",
@@ -6468,6 +6613,10 @@
               }
             ]
           },
+          "is_todo": {
+            "type": "boolean",
+            "title": "Is Todo"
+          },
           "enabled": {
             "type": "boolean",
             "title": "Enabled"
@@ -6493,6 +6642,7 @@
           "env",
           "url",
           "header_names",
+          "is_todo",
           "enabled",
           "created_at",
           "updated_at"
@@ -10002,6 +10152,142 @@
         ],
         "title": "TodoCreate",
         "description": "A new todo's title."
+      },
+      "TodoKeyCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "TodoKeyCreate",
+        "description": "A new key, named after where it will be used."
+      },
+      "TodoKeyCreated": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "hint": {
+            "type": "string",
+            "title": "Hint"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "created_at",
+          "last_used_at",
+          "key"
+        ],
+        "title": "TodoKeyCreated",
+        "description": "A key just made, with the key itself: the only time it is ever sent."
+      },
+      "TodoKeyList": {
+        "properties": {
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/TodoKeyPublic"
+            },
+            "type": "array",
+            "title": "Keys"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "keys"
+        ],
+        "title": "TodoKeyList",
+        "description": "The caller's keys, and where to use them."
+      },
+      "TodoKeyPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "hint": {
+            "type": "string",
+            "title": "Hint"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "hint",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "TodoKeyPublic",
+        "description": "A key as the API shows it: never the key itself."
       },
       "TodoUpdate": {
         "properties": {

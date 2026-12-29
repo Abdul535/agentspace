@@ -1,7 +1,14 @@
 # HTTPS for the staging API (ADR-060). Caddy gets the certificate for this name by itself, which needs the DNS
 # record pointing here with Cloudflare's proxy off (grey cloud), and ports 80 and 443 open.
 {$API_DOMAIN} {
+	# The to-do MCP server, for users' own coding agents (ADR-108): this one path, so its health check stays inside.
+	# Caddy replaces any X-Forwarded-For a caller sends, so the address the server counts requests by is the real one.
+	handle /mcp {
+		reverse_proxy todo-mcp:8000
+	}
 	# Streams (SSE) are sent on as they come; Caddy doesn't buffer text/event-stream. WebSocket upgrades (the
 	# terminal, ADR-062) pass through as they are and stay open as long as the API keeps them.
-	reverse_proxy api:8000
+	handle {
+		reverse_proxy api:8000
+	}
 }

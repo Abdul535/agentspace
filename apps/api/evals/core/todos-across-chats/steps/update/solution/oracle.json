@@ -1,0 +1,32 @@
+[
+  {
+    "tool_calls": [
+      {
+        "name": "mcp__todos__list_todos",
+        "arguments": {
+          "done": false
+        }
+      }
+    ]
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "mcp__todos__update_todo",
+        "arguments": {
+          "todo_id": "{{todo_id:dentist}}",
+          "done": true
+        }
+      },
+      {
+        "name": "mcp__todos__delete_todo",
+        "arguments": {
+          "todo_id": "{{todo_id:insurance}}"
+        }
+      }
+    ]
+  },
+  {
+    "text": "Ticked off the dentist and deleted the insurance."
+  }
+]
