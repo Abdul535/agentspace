@@ -236,7 +236,7 @@ async def agent_block(agent_id: str, scope: MentionScope) -> MentionContent:
     """A note asking the model to hand the request to the agent as a subagent, if this chat can do that."""
     session = scope.session
     if session.parent_session_id is not None:
-        raise MentionError("not_allowed", "A subagent's chat can't hand work to another agent.")
+        raise MentionError("not_allowed", "This agent's chat can't hand work to another agent.")
     mentioned = await scope.find_agent(agent_id)
     if mentioned is None:
         raise MentionError("missing", "That agent was deleted. Type @ to pick one of your agents.")

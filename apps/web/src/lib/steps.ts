@@ -1,4 +1,11 @@
-import type { ApprovalRequest, AssistantMessage, Message, ToolCall, ToolResultMessage } from "@/lib/api/client";
+import type {
+  ApprovalRequest,
+  AssistantMessage,
+  MemberTurnMessage,
+  Message,
+  ToolCall,
+  ToolResultMessage,
+} from "@/lib/api/client";
 import { filesOf } from "@/lib/api/content";
 import type { ShownMessage } from "@/lib/api/transcript";
 
@@ -17,6 +24,8 @@ export type ChatItem = { key: string; marks: number[] } & (
   // `joined`: a further piece of the reply just above, so it sits closer to it.
   | (PlacedBlock & { kind: "block"; joined: boolean })
   | { kind: "steps"; steps: PlacedBlock[]; calls: ToolCall[]; joined: boolean }
+  // Members of a group who had nothing to add, one after another (ADR-110): one quiet line.
+  | { kind: "passes"; turns: MemberTurnMessage[] }
   | { kind: "after"; seq: number }
 );
 
@@ -99,6 +108,16 @@ export function chatItems(
       // A tool's result shows inside its call; every other message is an item of its own.
       close();
       marked.add(seq);
+      if (message.role === "member_turn" && message.outcome === "passed") {
+        const before = items.at(-1);
+        if (before?.kind === "passes") {
+          before.turns.push(message);
+          before.marks.push(seq);
+        } else {
+          items.push({ kind: "passes", key: `passes-${seq}`, turns: [message], marks: [seq] });
+        }
+        return;
+      }
       items.push({ kind: "message", key: `${seq}`, entry, index, marks: [seq] });
     }
     if (hasAfter(seq)) {

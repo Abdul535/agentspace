@@ -34,6 +34,13 @@ export function sessionCost(messages: Message[]): {
       if (cost.estimated !== false) estimated = true;
       continue;
     }
+    // A group's replies live in its members' chats; each turn carries what it cost, silent ones too (ADR-110).
+    if (message.role === "member_turn") {
+      total += message.cost.total;
+      if (message.outcome === "said") replies += 1;
+      if (message.cost.estimated) estimated = true;
+      continue;
+    }
     if (message.role !== "assistant") continue;
     const cost = message.usage.cost;
     total += cost.total;
@@ -63,7 +70,7 @@ export const NO_USAGE: SessionUsage = {
 };
 
 // Dollars with enough digits that a cheap session doesn't read as $0.00.
-function dollars(amount: number): string {
+export function dollars(amount: number): string {
   const digits = amount === 0 ? 2 : amount < 0.01 ? 4 : amount < 1 ? 3 : 2;
   return `$${amount.toFixed(digits)}`;
 }

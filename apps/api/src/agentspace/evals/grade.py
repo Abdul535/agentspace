@@ -64,6 +64,10 @@ class Grade:
             if block["type"] == "text"
         )
 
+    def turns(self) -> list[dict[str, Any]]:
+        """In a group (ADR-110), every turn its agents took, oldest first: `handle`, `outcome`, `text`, `tools`."""
+        return [m for m in self.session()["messages"] if m.get("role") == "member_turn"]
+
     def tool_calls(self, name: str | None = None) -> list[dict[str, Any]]:
         """Every tool call the agent made in the chat (optionally only `name`'s), oldest first."""
         calls = [
@@ -123,8 +127,10 @@ class Grade:
 
 
 def last_reply(messages: list[dict[str, Any]]) -> str:
-    """The text of the newest assistant message in a transcript ('' when there is none)."""
+    """The text of the newest reply in a transcript, an agent's in a group too ('' when there is none)."""
     for message in reversed(messages):
+        if message.get("role") == "member_turn" and message["outcome"] == "said":
+            return message["text"]
         if message.get("role") == "assistant":
             return "".join(block["text"] for block in message["content"] if block["type"] == "text")
     return ""

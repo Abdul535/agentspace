@@ -21,6 +21,7 @@ from agentspace.agents.models import AgentRow
 from agentspace.agents.policy import GRANTABLE_TOOLS
 from agentspace.api.deps import DBDep, ProviderLookupDep, SettingsDep, UserDep, provider_or_refusal, spends
 from agentspace.config import Settings
+from agentspace.groups.store import rename_agent
 from agentspace.memory.tool import MemoryTool
 from agentspace.session.models import McpServerRow, SessionRow, UserRow, utcnow
 from agentspace.skills.shelf import load_shelf
@@ -380,6 +381,7 @@ async def update_agent(
     if renamed:
         # Same transaction: the chat headers never show a name the agent no longer has.
         await db.exec(update(SessionRow).where(col(SessionRow.agent_id) == row.id).values(agent_name=name))
+        await rename_agent(db, row.id, name)
     await commit_or_conflict(db, name)
     await db.refresh(row)
     return public(row, (await chat_counts(db, user.id)).get(row.id, 0))

@@ -1,13 +1,14 @@
 "use client";
 
-import { BookOpen, Bot, CircleAlert, FileText, Loader2, Lock, Plus, RotateCw } from "lucide-react";
+import { BookOpen, Bot, CircleAlert, FileText, Loader2, Lock, Plus, RotateCw, Users } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import type { Agent, GroupMember } from "@/lib/api/client";
 import { useFileSearch } from "@/lib/api/files";
 import { useAgents, useSkills } from "@/lib/api/queries";
-import { type MentionPick, pickKey, rankByQuery } from "@/lib/mentions";
+import { type MemberPick, type MentionPick, pickKey, rankByQuery } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 
 export const MENTION_MENU_ID = "mention-menu";
@@ -28,10 +29,12 @@ export type MentionRules = {
   agent: { id: string; name: string; skills: string[] } | null;
   /** Why this chat can't hand work to another agent, or null when it can. */
   handOffBlocked: string | null;
+  /** A group's members (ADR-110): then `@` offers them and nothing else. */
+  members?: GroupMember[];
 };
 
 /** One row of the menu: what picking it adds, and why it can't be picked when it can't. */
-export type MentionOption = { pick: MentionPick; detail: string; disabled: string | null };
+export type MentionOption = { pick: MentionPick | MemberPick; detail: string; disabled: string | null };
 
 type GroupState = {
   status: "pending" | "error" | "success";
@@ -51,11 +54,30 @@ function useSettled(value: string, ms: number): string {
   return settled;
 }
 
+// Every member, as one pick.
+const ALL_MEMBERS: MemberPick = { kind: "member", handle: "all", name: "Everyone" };
+
+// The one group of rows a group chat's menu has: everyone, then each member.
+function memberOptions(members: GroupMember[], agents: Agent[], query: string): MentionOption[] {
+  const rows: MentionOption[] = [
+    { pick: ALL_MEMBERS, detail: "Every agent answers, in turn", disabled: null },
+    ...members.map((member): MentionOption => ({
+      pick: { kind: "member", handle: member.handle, name: member.name },
+      // What it is for, once the agents have loaded; its name until then.
+      detail: agents.find((agent) => agent.id === member.agent_id)?.description || member.name,
+      disabled: member.can_speak ? null : "Its agent was deleted, so it can't answer.",
+    })),
+  ];
+  return rankByQuery(rows, query, ({ pick }) => (pick.kind === "member" ? `${pick.handle} ${pick.name}` : ""));
+}
+
 /** The menu's options for `query`, files then skills then agents, and each group's loading or empty state. */
 export function useMentionOptions(query: string, open: boolean, rules: MentionRules) {
   const search = useSettled(query, 150);
-  const files = useFileSearch(rules.sessionId ?? "", search, open && rules.sessionId !== null);
-  const skills = useSkills(open);
+  const { members } = rules;
+  const general = open && !members;
+  const files = useFileSearch(rules.sessionId ?? "", search, general && rules.sessionId !== null);
+  const skills = useSkills(general);
   const agents = useAgents(open);
 
   const fileData = files.data;
@@ -146,12 +168,22 @@ export function useMentionOptions(query: string, open: boolean, rules: MentionRu
     },
   ];
   // A chat not made yet has no workspace, so no Files group to show as loading or empty.
-  const groups = rules.sessionId === null ? all.filter((group) => group.title !== "Files") : all;
+  const groups = members
+    ? [
+        {
+          title: "Agents in this group",
+          options: memberOptions(members, agents.data ?? [], query),
+          state: { status: "success", error: null, retry: () => {}, empty: <>No agent in this group matches.</> } as GroupState,
+        },
+      ]
+    : rules.sessionId === null
+      ? all.filter((group) => group.title !== "Files")
+      : all;
   const truncated = fileData?.status === "ready" && fileData.truncated;
   return { groups, options: groups.flatMap((g) => g.options), searching: files.isFetching, truncated };
 }
 
-const ICONS = { file: FileText, skill: BookOpen, agent: Bot } as const;
+const ICONS = { file: FileText, skill: BookOpen, agent: Bot, member: Bot } as const;
 
 /**
  * The composer's `@` menu (ADR-064): files of this chat's workspace, skills and custom agents, above the input.
@@ -195,7 +227,7 @@ export function MentionMenu({
         ref={list}
         id={MENTION_MENU_ID}
         role="listbox"
-        aria-label="Mention a file, skill or agent"
+        aria-label="What you can mention"
         className="min-h-0 flex-1 overflow-y-auto"
       >
         {groups.map((group) => (
@@ -226,8 +258,11 @@ export function MentionMenu({
               group.options.map((option) => {
                 index += 1;
                 const at = index;
-                const Icon = option.disabled ? Lock : ICONS[option.pick.kind];
-                const label = option.pick.kind === "file" ? option.pick.path.split("/").at(-1) : option.pick.name;
+                const { pick } = option;
+                const everyone = pick === ALL_MEMBERS;
+                const Icon = option.disabled ? Lock : everyone ? Users : ICONS[pick.kind];
+                const label =
+                  pick.kind === "file" ? pick.path.split("/").at(-1) : pick.kind === "member" ? `@${pick.handle}` : pick.name;
                 return (
                   <div
                     key={pickKey(option.pick)}

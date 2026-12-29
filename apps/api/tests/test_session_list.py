@@ -20,7 +20,7 @@ from agentspace.main import create_app
 from agentspace.session.models import LOCAL_USER_ID
 from agentspace.session.store import SessionStore
 
-ROW_FIELDS = {"id", "title", "updated_at", "branched_at", "cursor"}
+ROW_FIELDS = {"id", "title", "updated_at", "branched_at", "kind", "cursor"}
 """Everything a list row carries: no system prompt, tools or transcript."""
 LONG_AGO = datetime(2026, 1, 1, tzinfo=UTC)
 

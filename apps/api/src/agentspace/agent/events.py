@@ -14,6 +14,11 @@ Sequence for one prompt (modeled on pi's `packages/agent` event flow):
     agent_end
     compaction_start · message_start/end (compaction_summary) · compaction_end      when compacting (ADR-009)
 
+A group's run (ADR-110) has no turns of its own; for each member's turn it sends
+
+    member_turn_start · member_turn_update* · [tool_approval_request · tool_approval_end]*
+    message_start/end (member_turn) · member_turn_end
+
 Compaction runs inside the run, after `agent_end` (threshold), before a retry that
 adds a second `agent_start`…`agent_end` (overflow), or alone (manual).
 """
@@ -23,7 +28,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
-from agentspace.agent.messages import AgentMessage
+from agentspace.agent.messages import AgentMessage, TurnOutcome
 from agentspace.agent.tool import ToolResult
 from agentspace.ai.messages import AssistantMessage, ToolResultMessage
 from agentspace.ai.provider import TextDeltaEvent, ThinkingDeltaEvent, ToolCallEndEvent
@@ -221,6 +226,46 @@ class ToolApprovalEndEvent(BaseModel):
     """The user's note with a denial."""
 
 
+class MemberTurnState(BaseModel):
+    """The group member speaking now (ADR-110): who, what it is doing, and who comes after it."""
+
+    member_id: str
+    name: str
+    handle: str
+    session_id: str
+    """Its own chat; `GET /sessions/{id}/events` there streams its words as they are written."""
+    round: int
+    next: list[str] = []
+    """The names of the members already waiting for their turn, in order."""
+    status: Literal["working", "awaiting_approval"] = "working"
+    turns: int = 0
+    """Model calls it has made in this turn."""
+    tool: str | None = None
+    """The tool it is running now."""
+
+
+class MemberTurnStartEvent(BaseModel):
+    """A group gave a member its turn (ADR-110)."""
+
+    type: Literal["member_turn_start"] = "member_turn_start"
+    turn: MemberTurnState
+
+
+class MemberTurnUpdateEvent(BaseModel):
+    """What the speaking member is doing changed; replaces the state before it."""
+
+    type: Literal["member_turn_update"] = "member_turn_update"
+    turn: MemberTurnState
+
+
+class MemberTurnEndEvent(BaseModel):
+    """The member's turn is over; its `member_turn` message came just before as a `message_end`."""
+
+    type: Literal["member_turn_end"] = "member_turn_end"
+    member_id: str
+    outcome: TurnOutcome
+
+
 # Any agent event; `type` tells them apart. This is what the API streams to clients.
 # TS: type AgentEvent = AgentStartEvent | TurnStartEvent | ..., a discriminated union on `type`.
 type AgentEvent = Annotated[
@@ -242,6 +287,9 @@ type AgentEvent = Annotated[
     | ToolApprovalRequestEvent
     | ToolApprovalEndEvent
     | AutoRetryStartEvent
-    | AutoRetryEndEvent,
+    | AutoRetryEndEvent
+    | MemberTurnStartEvent
+    | MemberTurnUpdateEvent
+    | MemberTurnEndEvent,
     Field(discriminator="type"),
 ]

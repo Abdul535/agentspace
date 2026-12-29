@@ -18,6 +18,8 @@ import time
 from collections.abc import Awaitable
 from typing import Literal
 
+from sqlmodel.ext.asyncio.session import AsyncSession
+
 from agentspace.agent.compaction import build_context
 from agentspace.agent.events import AgentEndEvent, AgentStartEvent, MessageEndEvent, MessageStartEvent
 from agentspace.agent.loop import Emit, can_continue
@@ -32,6 +34,7 @@ from agentspace.api.mcp_servers import enabled_server_configs
 from agentspace.branching.copy import copy_branch_files
 from agentspace.config import get_settings
 from agentspace.encryption import SecretError
+from agentspace.groups.discussion import Discussions
 from agentspace.memory.recall import RunMemory
 from agentspace.memory.reflector import Reflector
 from agentspace.metrics import MetricSink, cloudwatch
@@ -92,6 +95,15 @@ def recipe_builder(services: Services) -> BuildLoop:
                 session = await db.get(SessionRow, run.session_id)
                 if session is None:
                     raise LookupError(f"Session {run.session_id} was deleted before its run started.")
+                if run.kind == "group":
+                    # It has no model or tools of its own: each member's turn is a run built by this same recipe.
+                    why = await no_provider(services, db, session)
+                    await release(db)
+                    if why is not None:
+                        await discussions.refuse(emit, why)
+                    else:
+                        await discussions.run(run, session, emit)
+                    return
                 # The owner's own Daytona account (ADR-072); without a key, only a tool call that needs it fails.
                 sandboxes = await services.sandboxes(db, session.user_id)
                 if run.kind == "undo":
@@ -173,7 +185,7 @@ def recipe_builder(services: Services) -> BuildLoop:
 
             # A subagent works in its parent's folder (ADR-052).
             workspace = settings.workspaces_dir / session.workspace_session_id
-            # Long-term memory (ADR-065): a top-level chat, of the default agent or one granted `memory`.
+            # Long-term memory (ADR-065): any chat but a subagent's, of the default agent or one granted `memory`.
             memory = (
                 RunMemory(
                     services.db_factory,
@@ -182,9 +194,7 @@ def recipe_builder(services: Services) -> BuildLoop:
                     session_id=session.id,
                     budget_tokens=settings.memory_prompt_tokens,
                 )
-                if settings.memory_enabled
-                and session.parent_session_id is None
-                and (agent is None or agent.allows_memory)
+                if settings.memory_enabled and not session.is_subagent and (agent is None or agent.allows_memory)
                 else None
             )
             owner = session.user_id
@@ -231,7 +241,17 @@ def recipe_builder(services: Services) -> BuildLoop:
     subagents = Subagents(
         services.runs, build, services.settings, known_models(services), services.tasks, find_agent=find_agent
     )
+    discussions = Discussions(services.runs, build, services.settings, services.db_factory)
     return build
+
+
+async def no_provider(services: Services, db: AsyncSession, session: SessionRow) -> str | None:
+    """Why no model can be called for this session's owner, such as a missing API key; None when one can."""
+    try:
+        (await services.providers(db, session.user_id))(session.provider)
+    except (UnknownProviderError, MissingApiKeyError, SecretError) as exc:
+        return refusal(session.provider, exc)
+    return None
 
 
 def agent_deleted(session: SessionRow) -> str:
@@ -412,8 +432,10 @@ class Worker:
     # TS: Literal["any", "people", "none"] is the union type "any" | "people" | "none".
     def room(self) -> Literal["any", "people", "none"]:
         """What a free slot of this worker can take now (ADR-084): any run, only a person's, or nothing."""
-        background = sum(1 for run in self.runs.runs.values() if run.priority == RunPriority.BACKGROUND)
-        people = len(self.runs.runs) - background
+        # A group's run and its speaker's hold one slot between them: the group's only waits meanwhile (ADR-110).
+        driven = [run for run in self.runs.runs.values() if run.kind != "member"]
+        background = sum(1 for run in driven if run.priority == RunPriority.BACKGROUND)
+        people = len(driven) - background
         # Subagents never wait for a slot (ADR-052), so background runs' ones can push them past their share; what is
         # past it doesn't count against people's slots, or a few scheduled runs with subagents would fill them all.
         if people + min(background, self.background_slots) >= self.concurrency:

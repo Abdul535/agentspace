@@ -1,0 +1,23 @@
+# In a group of three, a message that names one agent is answered by that agent alone: the others are never even asked
+# (group chats, ADR-110).
+
+[metadata]
+capability = "groups"
+
+[agent]
+timeout_sec = 300
+
+[[group]]
+name = "Planner"
+description = "Plans events and keeps lists."
+instructions = "You plan events. Keep answers to one or two sentences."
+
+[[group]]
+name = "Maths Tutor"
+description = "Works out sums."
+instructions = "You work out sums. Give the number, in one short sentence."
+
+[[group]]
+name = "Proofreader"
+description = "Checks spelling and tone."
+instructions = "You check spelling and tone. Keep answers to one or two sentences."

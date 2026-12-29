@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from agentspace.agent.skills import load_skills, read_skill_body
+from agentspace.groups.store import MAX_MEMBERS, MIN_MEMBERS
 
 SLUG = r"^[a-z0-9][a-z0-9-]*$"
 """What a task or step name may look like: it becomes a folder name in the run's output."""
@@ -47,6 +48,15 @@ class _Setup(_Strict):
     """The user has added the to-do MCP server (ADR-107) before the chat starts."""
 
 
+class _GroupAgent(_Strict):
+    """One `[[group]]` table: an agent the user has, in the order they speak (ADR-110)."""
+
+    name: str = Field(min_length=1, max_length=60)
+    description: str = ""
+    instructions: str = Field(min_length=1)
+    tools: list[str] = []
+
+
 class _Step(_Strict):
     name: str = Field(pattern=SLUG, max_length=60)
     action: Literal["allow", "deny", "yes"] | None = None
@@ -63,6 +73,18 @@ class _TaskToml(_Strict):
     session: _Session = Field(default_factory=_Session)
     setup: _Setup = Field(default_factory=_Setup)
     steps: list[_Step] = []
+    group: list[_GroupAgent] = []
+    """The chat is a group of these agents; none: a chat with the default agent."""
+
+
+@dataclass(frozen=True)
+class SetupAgent:
+    """An agent of the trial user's, as the API's `POST /agents` takes it, minus the model, which the run decides."""
+
+    name: str
+    description: str
+    instructions: str
+    tools: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -122,6 +144,8 @@ class Task:
     """The trial user has the to-do MCP server (ADR-107) from before the first step."""
     workspace: tuple[tuple[str, bytes], ...] = ()
     """`setup/workspace/**`: (path in the workspace, bytes) put in the first chat's workspace before the first step."""
+    group: tuple[SetupAgent, ...] = ()
+    """`[[group]]`: the chat is a group of these agents (ADR-110), all on the model being tested."""
 
 
 def load_task(folder: Path) -> Task:
@@ -134,6 +158,11 @@ def load_task(folder: Path) -> Task:
     entries = config.steps or [_Step(name=SINGLE_STEP)]
     if len({step.name for step in entries}) != len(entries):
         raise TaskError(f"{folder / 'task.toml'}: two steps have the same name.")
+    if config.group and not MIN_MEMBERS <= len(config.group) <= MAX_MEMBERS:
+        raise TaskError(f"{folder / 'task.toml'}: a group has {MIN_MEMBERS} to {MAX_MEMBERS} agents.")
+    if config.group and any(step.new_chat for step in entries):
+        # shortcut: one group per trial; make a second from the same agents when a task needs it.
+        raise TaskError(f"{folder / 'task.toml'}: a group task can't use `new_chat`.")
     # A one-step task's step is the task folder itself, whose `setup/` is the task's: it has no skills of its own.
     steps = tuple(
         _load_step(folder / "steps" / entry.name, entry, own_setup=True) if config.steps else _load_step(folder, entry)
@@ -149,6 +178,7 @@ def load_task(folder: Path) -> Task:
         skills=_load_setup_skills(folder / "setup" / "skills"),
         todo_server=config.setup.todo_server,
         workspace=_load_setup_workspace(folder / "setup" / "workspace"),
+        group=tuple(SetupAgent(a.name, a.description, a.instructions, tuple(a.tools)) for a in config.group),
     )
 
 

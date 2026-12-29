@@ -157,6 +157,66 @@ class PromptChangeMessage(BaseModel):
     timestamp: int = Field(default_factory=now_ms)
 
 
+# How a member's turn in a group ended (ADR-110). `stopped` (the user pressed Stop) and `interrupted` (its server
+# stopped) are unfinished: the member still owes its turn, and Continue gives it another.
+type TurnOutcome = Literal["said", "passed", "failed", "stopped", "interrupted"]
+
+
+class TurnCost(BaseModel):
+    """What a member's turn cost, as the web app sums a chat (ADR-019)."""
+
+    total: float = 0
+    """Dollars."""
+    estimated: bool = False
+
+
+class MemberTurnMessage(BaseModel):
+    """One member's turn in a group's shared conversation (ADR-110): what it said, or why it said nothing.
+
+    Only in a group's transcript, and never sent to a model as it is: a member reads the others' words in the prompt
+    of its own turn (`groups.prompt`).
+    """
+
+    role: Literal["member_turn"] = "member_turn"
+    member_id: str
+    name: str
+    """The agent's name when it spoke, so history stays readable after a rename or a delete."""
+    handle: str
+    session_id: str
+    """The member's own chat, with everything it did."""
+    run_id: str
+    """The run of that chat which was this turn."""
+    round: int
+    """1 answers the user; one more for each hand-over from a teammate."""
+    seen: int
+    """The position of the newest group message it had read: a turn answers the user's message only if that is it."""
+    outcome: TurnOutcome
+    text: str = ""
+    """Its reply, whole; empty unless it `said` something."""
+    reason: str | None = None
+    """Why the turn failed, for the person reading."""
+    tools: list[str] = []
+    """The tools it used, each once, in the order it first did."""
+    cost: TurnCost = TurnCost()
+    timestamp: int = Field(default_factory=now_ms)
+
+
+class GroupEventMessage(BaseModel):
+    """Something that happened to a group rather than in its conversation (ADR-110); only in a group's transcript."""
+
+    role: Literal["group_event"] = "group_event"
+    event: Literal["joined", "left", "paused", "continued"]
+    member_id: str | None = None
+    """Who joined or left."""
+    name: str | None = None
+    handle: str | None = None
+    reason: Literal["rounds", "replies"] | None = None
+    """Which limit a pause hit."""
+    waiting: list[str] = []
+    """The names of the members a pause left waiting for their turn."""
+    timestamp: int = Field(default_factory=now_ms)
+
+
 def step_note(message: PlaybookStepMessage) -> str:
     """What the model reads for a step: where it is in the playbook, then the user's saved prompt."""
     return (
@@ -177,7 +237,9 @@ type AgentMessage = Annotated[
     | TaskResultMessage
     | PlaybookStepMessage
     | MemoryRecallMessage
-    | PromptChangeMessage,
+    | PromptChangeMessage
+    | MemberTurnMessage
+    | GroupEventMessage,
     Field(discriminator="role"),
 ]
 
@@ -300,6 +362,9 @@ def convert_to_llm(messages: list[AgentMessage]) -> list[Message]:
             case NoticeMessage() | MemoryRecallMessage():
                 # The memories themselves reach the model in the system prompt, not as a message.
                 pass
+            case MemberTurnMessage() | GroupEventMessage():
+                # A group has no model of its own: its members read these through their turns' prompts (ADR-110).
+                pass
     return out
 
 
@@ -308,6 +373,33 @@ def with_note(content: str | list[UserContent], note: str) -> str | list[UserCon
     if isinstance(content, str):
         return f"{content}\n\n{note}"
     return [*content, TextContent(text=note)]
+
+
+def turn_summary(message: MemberTurnMessage) -> str:
+    """One line for a reader (an export) about a turn that said nothing."""
+    words = {
+        "said": "replied",
+        "passed": "had nothing to add",
+        "failed": f"couldn't reply: {message.reason or 'something went wrong'}",
+        "stopped": "was stopped",
+        "interrupted": "was cut off: its server stopped",
+    }
+    return f"{message.name} {words[message.outcome]}"
+
+
+def group_event_summary(message: GroupEventMessage) -> str:
+    """One line for a reader (an export) about a group event."""
+    match message.event:
+        case "joined":
+            return f"{message.name} joined the group"
+        case "left":
+            return f"{message.name} left the group"
+        case "paused":
+            waiting = f" ({', '.join(message.waiting)} still to speak)" if message.waiting else ""
+            limit = "enough rounds" if message.reason == "rounds" else "enough replies"
+            return f"Paused after {limit} without you{waiting}"
+        case "continued":
+            return "Continued"
 
 
 def prompt_change_summary(message: PromptChangeMessage) -> str:

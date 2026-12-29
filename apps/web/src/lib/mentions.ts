@@ -6,18 +6,23 @@ export type MentionPick =
   | { kind: "skill"; name: string }
   | { kind: "agent"; id: string; name: string };
 
-/** What a pick is called on its chip and in the text: the file's path, the skill's or agent's name. */
-export function pickLabel(pick: MentionPick): string {
+/** A member of the group picked in its `@` menu (ADR-110), or all of them. Only its `@handle` in the text counts: the
+ * server reads who is called from there, so it leaves no chip and isn't sent as a mention. */
+export type MemberPick = { kind: "member"; handle: string; name: string };
+
+/** What a pick is called on its chip and in the text: the file's path, the skill's or agent's name, a member's handle. */
+export function pickLabel(pick: MentionPick | MemberPick): string {
+  if (pick.kind === "member") return pick.handle;
   return pick.kind === "file" ? pick.path : pick.name;
 }
 
 /** The `@label` a pick leaves in the message text. */
-export function pickToken(pick: MentionPick): string {
+export function pickToken(pick: MentionPick | MemberPick): string {
   return `@${pickLabel(pick)}`;
 }
 
 /** A stable key for a pick: two picks of the same thing share it. */
-export function pickKey(pick: MentionPick): string {
+export function pickKey(pick: MentionPick | MemberPick): string {
   return pick.kind === "agent" ? `agent:${pick.id}` : `${pick.kind}:${pickLabel(pick)}`;
 }
 
@@ -40,7 +45,12 @@ export function mentionQueryAt(text: string, caret: number): { start: number; qu
 }
 
 /** `text` with the `@query` at `start..caret` replaced by the pick's token and a space; and where the caret goes. */
-export function insertPick(text: string, start: number, caret: number, pick: MentionPick): { text: string; caret: number } {
+export function insertPick(
+  text: string,
+  start: number,
+  caret: number,
+  pick: MentionPick | MemberPick,
+): { text: string; caret: number } {
   const token = `${pickToken(pick)} `;
   return { text: text.slice(0, start) + token + text.slice(caret), caret: start + token.length };
 }

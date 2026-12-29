@@ -28,6 +28,7 @@ from agentspace.session.models import (
     ACTIVE_STATUSES,
     MessageRow,
     RunRow,
+    SessionKind,
     SessionPromptRow,
     SessionRow,
     new_message_id,
@@ -55,19 +56,22 @@ TAIL_TRIES = (20, 200)
 AGENT_MENTION = {"content": [{"type": "mention", "kind": "agent"}]}
 """JSON containment pattern of a prompt that `@`-mentions an agent (ADR-064)."""
 # Sums the costs `sessionCost` in the web app shows (ADR-052, ADR-053) over the transcript's first `through` messages.
-# Messages saved before a figure existed load it as its default (0, or false), as the message models do.
+# Messages saved before a figure existed load it as its default (0, or false), as the message models do. In a group, a
+# member's turn holds what it cost in the member's own chat (ADR-110).
 USAGE = text(
     """
     SELECT
-      coalesce(sum(CASE WHEN role = 'assistant' THEN coalesce((data #>> '{usage,cost,total}')::float, 0)
+      coalesce(sum(CASE role WHEN 'assistant' THEN coalesce((data #>> '{usage,cost,total}')::float, 0)
+                   WHEN 'member_turn' THEN coalesce((data #>> '{cost,total}')::float, 0)
                    ELSE (data #>> '{details,cost,total}')::float END) FILTER (WHERE seq >= :copied), 0) AS total,
-      count(*) FILTER (WHERE role = 'assistant' AND seq >= :copied AND NOT coalesce((data ->> 'retried')::boolean,
-        false)) AS replies,
+      count(*) FILTER (WHERE seq >= :copied AND ((role = 'assistant' AND NOT coalesce((data ->> 'retried')::boolean,
+        false)) OR (role = 'member_turn' AND data ->> 'outcome' = 'said'))) AS replies,
       count(*) FILTER (WHERE role = 'assistant' AND seq >= :copied AND coalesce((data ->> 'retried')::boolean, false))
         AS retried,
       count(*) FILTER (WHERE role = 'tool_result' AND seq >= :copied) AS subagents,
-      coalesce(bool_or(CASE WHEN role = 'assistant'
+      coalesce(bool_or(CASE role WHEN 'assistant'
                        THEN NOT coalesce((data #>> '{usage,cost,from_provider}')::boolean, false)
+                       WHEN 'member_turn' THEN coalesce((data #>> '{cost,estimated}')::boolean, false)
                        ELSE coalesce((data #>> '{details,cost,estimated}')::boolean, true) END)
                 FILTER (WHERE seq >= :copied), false) AS estimated,
       coalesce(sum(coalesce((data #>> '{usage,cache_read}')::bigint, 0)) FILTER (WHERE role = 'assistant'
@@ -80,7 +84,7 @@ USAGE = text(
         false)) AS inherited
     FROM messages
     WHERE session_id = :session AND seq < :through AND (
-      role = 'assistant'
+      role IN ('assistant', 'member_turn')
       OR (role = 'tool_result' AND data ->> 'tool_name' = 'subagent'
           AND jsonb_typeof(data #> '{details,cost,total}') = 'number')
     )
@@ -204,11 +208,14 @@ class ReplyTotals:
 REPLY_TOTALS = text(
     """
     SELECT
-      count(*) AS replies,
-      coalesce(sum(coalesce((data #>> '{usage,cost,total}')::float, 0)), 0) AS total,
-      coalesce(bool_or(NOT coalesce((data #>> '{usage,cost,from_provider}')::boolean, false)), false) AS estimated
+      count(*) FILTER (WHERE role = 'assistant' OR data ->> 'outcome' = 'said') AS replies,
+      coalesce(sum(coalesce((data #>> CASE role WHEN 'assistant' THEN '{usage,cost,total}'::text[]
+        ELSE '{cost,total}'::text[] END)::float, 0)), 0) AS total,
+      coalesce(bool_or(CASE role WHEN 'assistant'
+        THEN NOT coalesce((data #>> '{usage,cost,from_provider}')::boolean, false)
+        ELSE coalesce((data #>> '{cost,estimated}')::boolean, false) END), false) AS estimated
     FROM messages
-    WHERE session_id = :session AND seq < :through AND role = 'assistant'
+    WHERE session_id = :session AND seq < :through AND role IN ('assistant', 'member_turn')
     """
 )
 
@@ -227,6 +234,8 @@ class ListedSession:
     updated_at: datetime
     branched_at: int | None
     """Not None for a branch (ADR-054)."""
+    kind: SessionKind
+    """`chat` or `group` (ADR-110); members' own chats aren't listed."""
 
     @property  # TS: a getter: `chat.cursor`, no call
     def cursor(self) -> str:
@@ -318,8 +327,8 @@ class SessionStore:
         return result.first()
 
     def _listed(self) -> tuple[ColumnElement[bool], ...]:
-        """The user's chats the list shows: not archived, and not a subagent's (ADR-052). The `sessions_listed` index
-        holds exactly these, by activity."""
+        """The user's chats the list shows: not archived, and not a subagent's (ADR-052) or a group member's (ADR-110).
+        The `sessions_listed` index holds exactly these, by activity."""
         return (
             col(SessionRow.user_id) == self.user_id,
             col(SessionRow.archived_at).is_(None),
@@ -335,9 +344,9 @@ class SessionStore:
         """
         # TS: a query builder, like Drizzle's db.select({ ... }).from(sessions).where(...).orderBy(desc(...)).limit(n).
         # Only the row's own columns: the old list loaded every chat's system prompt and tools too.
-        query = select(SessionRow.id, SessionRow.title, SessionRow.updated_at, SessionRow.branched_at).where(
-            *self._listed()
-        )
+        # `add_columns`: SQLModel types `select` for at most four columns.
+        columns = select(SessionRow.id, SessionRow.title, SessionRow.updated_at, SessionRow.branched_at)
+        query: Any = columns.add_columns(col(SessionRow.kind)).where(*self._listed())
         if cursor is not None:
             at, after_id = _position(cursor)
             # By (activity, id) pairs, as the index orders them: chats active at the same instant each come once.

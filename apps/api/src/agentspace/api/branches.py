@@ -57,6 +57,9 @@ async def create_branch(
     If there are files to copy, or a `prompt`, the new chat starts a run that copies the files and then answers
     the prompt: open it and watch `GET .../events`. 409 while this chat runs, 422 for a bad `keep`.
     """
+    if session.kind != "chat":
+        # Each member's own chat goes with the group's, and copying them all is not built (ADR-110 §8).
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "A group can't be branched. Start a new group.")
     if session.parent_session_id is not None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "A subagent's chat is part of its parent's; branch that one."

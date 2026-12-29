@@ -166,6 +166,9 @@ async def create_schedule(
     session = await store.get(body.session_id)
     if session is None or session.archived_at is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Session {body.session_id} not found.")
+    if session.kind != "chat":
+        # Its runs would all be refused (ADR-110 §8): say so now, not at every firing.
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "A group can't run on a schedule. Pick a chat.")
     try:
         row = await schedules.create(
             session,

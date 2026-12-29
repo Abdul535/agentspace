@@ -232,6 +232,12 @@ class Settings(BaseSettings):
 
     max_runs_per_user: int = Field(default=3, ge=1)
     """How many of one user's sessions may run at once (ADR-026)."""
+    group_max_rounds: int = Field(default=3, ge=1)
+    """How many rounds a group's members talk for on one message of the user's before the group pauses (ADR-110)."""
+    group_max_replies: int = Field(default=10, ge=1)
+    """How many replies its members may post on one message of the user's before the group pauses (ADR-110)."""
+    group_turn_timeout_seconds: float = Field(default=900, gt=0)
+    """The longest one member's turn may take, its waits for approvals included; past it the next member speaks."""
     max_schedules_per_user: int = Field(default=20, ge=1)
     """How many scheduled runs one user may keep (ADR-046)."""
     scheduler_tick_seconds: float = Field(default=15, gt=0)

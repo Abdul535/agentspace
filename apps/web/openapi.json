@@ -4344,6 +4344,164 @@
         }
       }
     },
+    "/groups": {
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Create",
+        "description": "Make a group of 2 to 6 of the caller's agents. 404 for an agent that isn't theirs.",
+        "operationId": "create_groups_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupPublic"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/groups/{group_id}/members": {
+      "post": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Add",
+        "description": "Add one of the caller's agents. It speaks last, and answers from the next message on.",
+        "operationId": "add_groups__group_id__members_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemberPublic"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The agents are talking, the agent is already in the group (`already_member`), or the group is full (`group_full`)."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/groups/{group_id}/members/{member_id}": {
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Remove",
+        "description": "Take an agent out of the group; what it said stays. Doing it twice is the same as once.",
+        "operationId": "remove_groups__group_id__members__member_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Member Id"
+            }
+          },
+          {
+            "name": "group_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Group Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/memories": {
       "get": {
         "tags": [
@@ -4929,6 +5087,15 @@
           },
           {
             "$ref": "#/components/schemas/AutoRetryEndEvent"
+          },
+          {
+            "$ref": "#/components/schemas/MemberTurnStartEvent"
+          },
+          {
+            "$ref": "#/components/schemas/MemberTurnUpdateEvent"
+          },
+          {
+            "$ref": "#/components/schemas/MemberTurnEndEvent"
           }
         ],
         "discriminator": {
@@ -4941,6 +5108,9 @@
             "compaction_end": "#/components/schemas/CompactionEndEvent",
             "compaction_start": "#/components/schemas/CompactionStartEvent",
             "context_files": "#/components/schemas/ContextFilesEvent",
+            "member_turn_end": "#/components/schemas/MemberTurnEndEvent",
+            "member_turn_start": "#/components/schemas/MemberTurnStartEvent",
+            "member_turn_update": "#/components/schemas/MemberTurnUpdateEvent",
             "message_end": "#/components/schemas/MessageEndEvent",
             "message_start": "#/components/schemas/MessageStartEvent",
             "message_update": "#/components/schemas/MessageUpdateEvent",
@@ -5009,6 +5179,12 @@
           },
           {
             "$ref": "#/components/schemas/PromptChangeMessage"
+          },
+          {
+            "$ref": "#/components/schemas/MemberTurnMessage"
+          },
+          {
+            "$ref": "#/components/schemas/GroupEventMessage"
           }
         ],
         "discriminator": {
@@ -5017,6 +5193,8 @@
             "assistant": "#/components/schemas/AssistantMessage",
             "compaction_summary": "#/components/schemas/CompactionSummaryMessage",
             "file_undo": "#/components/schemas/FileUndoMessage",
+            "group_event": "#/components/schemas/GroupEventMessage",
+            "member_turn": "#/components/schemas/MemberTurnMessage",
             "memory_recall": "#/components/schemas/MemoryRecallMessage",
             "notice": "#/components/schemas/NoticeMessage",
             "playbook_step": "#/components/schemas/PlaybookStepMessage",
@@ -6326,6 +6504,288 @@
           }
         }
       },
+      "GroupCreate": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 2,
+            "title": "Agent Ids"
+          },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode",
+            "default": "ask"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_ids"
+        ],
+        "title": "GroupCreate",
+        "description": "A new group: its agents, in the order they will speak."
+      },
+      "GroupEventMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "group_event",
+            "title": "Role",
+            "default": "group_event"
+          },
+          "event": {
+            "type": "string",
+            "enum": [
+              "joined",
+              "left",
+              "paused",
+              "continued"
+            ],
+            "title": "Event"
+          },
+          "member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handle"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "rounds",
+                  "replies"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "waiting": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Waiting",
+            "default": []
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event"
+        ],
+        "title": "GroupEventMessage",
+        "description": "Something that happened to a group rather than in its conversation (ADR-110); only in a group's transcript."
+      },
+      "GroupName": {
+        "type": "string",
+        "maxLength": 100
+      },
+      "GroupPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "provider": {
+            "type": "string",
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "system_prompt": {
+            "type": "string",
+            "title": "System Prompt"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools"
+          },
+          "thinking_level": {
+            "$ref": "#/components/schemas/ThinkingLevel"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "default": []
+          },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode",
+            "default": "ask"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running",
+            "default": false
+          },
+          "awaiting_approval": {
+            "type": "boolean",
+            "title": "Awaiting Approval",
+            "default": false
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "default": "chat"
+          },
+          "branched_from_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched From Session Id"
+          },
+          "branched_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branched At"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "agent_deleted": {
+            "type": "boolean",
+            "title": "Agent Deleted",
+            "default": false
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MemberPublic"
+            },
+            "type": "array",
+            "title": "Members"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "model",
+          "system_prompt",
+          "tools",
+          "thinking_level",
+          "created_at",
+          "updated_at",
+          "members"
+        ],
+        "title": "GroupPublic",
+        "description": "A new group as the API returns it: its session, and who is in it."
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -6878,6 +7338,292 @@
         ],
         "title": "McpToolSummary",
         "description": "One tool a server offers, as the test shows it."
+      },
+      "MemberCreate": {
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "title": "Agent Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "agent_id"
+        ],
+        "title": "MemberCreate",
+        "description": "An agent to add to a group."
+      },
+      "MemberPublic": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "can_speak": {
+            "type": "boolean",
+            "title": "Can Speak"
+          },
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "agent_id",
+          "name",
+          "handle",
+          "session_id",
+          "can_speak"
+        ],
+        "title": "MemberPublic",
+        "description": "An agent in a group (ADR-110)."
+      },
+      "MemberTurnEndEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "member_turn_end",
+            "title": "Type",
+            "default": "member_turn_end"
+          },
+          "member_id": {
+            "type": "string",
+            "title": "Member Id"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/TurnOutcome"
+          }
+        },
+        "type": "object",
+        "required": [
+          "member_id",
+          "outcome"
+        ],
+        "title": "MemberTurnEndEvent",
+        "description": "The member's turn is over; its `member_turn` message came just before as a `message_end`."
+      },
+      "MemberTurnMessage": {
+        "properties": {
+          "role": {
+            "type": "string",
+            "const": "member_turn",
+            "title": "Role",
+            "default": "member_turn"
+          },
+          "member_id": {
+            "type": "string",
+            "title": "Member Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "seen": {
+            "type": "integer",
+            "title": "Seen"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/TurnOutcome"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "default": ""
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tools",
+            "default": []
+          },
+          "cost": {
+            "$ref": "#/components/schemas/TurnCost",
+            "default": {
+              "total": 0.0,
+              "estimated": false
+            }
+          },
+          "timestamp": {
+            "type": "integer",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "member_id",
+          "name",
+          "handle",
+          "session_id",
+          "run_id",
+          "round",
+          "seen",
+          "outcome"
+        ],
+        "title": "MemberTurnMessage",
+        "description": "One member's turn in a group's shared conversation (ADR-110): what it said, or why it said nothing.\n\nOnly in a group's transcript, and never sent to a model as it is: a member reads the others' words in the prompt\nof its own turn (`groups.prompt`)."
+      },
+      "MemberTurnStartEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "member_turn_start",
+            "title": "Type",
+            "default": "member_turn_start"
+          },
+          "turn": {
+            "$ref": "#/components/schemas/MemberTurnState"
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn"
+        ],
+        "title": "MemberTurnStartEvent",
+        "description": "A group gave a member its turn (ADR-110)."
+      },
+      "MemberTurnState": {
+        "properties": {
+          "member_id": {
+            "type": "string",
+            "title": "Member Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "handle": {
+            "type": "string",
+            "title": "Handle"
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id"
+          },
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "next": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Next",
+            "default": []
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "working",
+              "awaiting_approval"
+            ],
+            "title": "Status",
+            "default": "working"
+          },
+          "turns": {
+            "type": "integer",
+            "title": "Turns",
+            "default": 0
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "type": "object",
+        "required": [
+          "member_id",
+          "name",
+          "handle",
+          "session_id",
+          "round"
+        ],
+        "title": "MemberTurnState",
+        "description": "The group member speaking now (ADR-110): who, what it is doing, and who comes after it."
+      },
+      "MemberTurnUpdateEvent": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "member_turn_update",
+            "title": "Type",
+            "default": "member_turn_update"
+          },
+          "turn": {
+            "$ref": "#/components/schemas/MemberTurnState"
+          }
+        },
+        "type": "object",
+        "required": [
+          "turn"
+        ],
+        "title": "MemberTurnUpdateEvent",
+        "description": "What the speaking member is doing changed; replaces the state before it."
       },
       "MemoryCreate": {
         "properties": {
@@ -8503,6 +9249,16 @@
             "type": "object",
             "title": "Tool Progress",
             "default": {}
+          },
+          "speaking": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberTurnState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -8890,6 +9646,10 @@
             ],
             "title": "Parent Session Id"
           },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "default": "chat"
+          },
           "branched_from_session_id": {
             "anyOf": [
               {
@@ -8981,6 +9741,14 @@
             "type": "boolean",
             "title": "Branch Has Files",
             "default": false
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/MemberPublic"
+            },
+            "type": "array",
+            "title": "Members",
+            "default": []
           }
         },
         "type": "object",
@@ -9000,6 +9768,14 @@
         ],
         "title": "SessionDetail",
         "description": "A session and what its page needs besides the transcript, which comes a page at a time (ADR-077)."
+      },
+      "SessionKind": {
+        "type": "string",
+        "enum": [
+          "chat",
+          "group",
+          "member"
+        ]
       },
       "SessionListItem": {
         "properties": {
@@ -9034,6 +9810,9 @@
             ],
             "title": "Branched At"
           },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind"
+          },
           "cursor": {
             "type": "string",
             "title": "Cursor"
@@ -9044,6 +9823,7 @@
           "id",
           "title",
           "updated_at",
+          "kind",
           "cursor"
         ],
         "title": "SessionListItem",
@@ -9130,6 +9910,10 @@
               }
             ],
             "title": "Parent Session Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionKind",
+            "default": "chat"
           },
           "branched_from_session_id": {
             "anyOf": [
@@ -10686,6 +11470,23 @@
         "title": "TranscriptEntry",
         "description": "One message of a chat's transcript, with its position (`seq`, from 0) for paging (ADR-077)."
       },
+      "TurnCost": {
+        "properties": {
+          "total": {
+            "type": "number",
+            "title": "Total",
+            "default": 0
+          },
+          "estimated": {
+            "type": "boolean",
+            "title": "Estimated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "TurnCost",
+        "description": "What a member's turn cost, as the web app sums a chat (ADR-019)."
+      },
       "TurnEndEvent": {
         "properties": {
           "type": {
@@ -10769,6 +11570,16 @@
         ],
         "title": "TurnFileDiff",
         "description": "How one turn changed one file."
+      },
+      "TurnOutcome": {
+        "type": "string",
+        "enum": [
+          "said",
+          "passed",
+          "failed",
+          "stopped",
+          "interrupted"
+        ]
       },
       "TurnSnapshotPublic": {
         "properties": {

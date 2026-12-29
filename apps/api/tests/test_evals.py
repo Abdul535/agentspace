@@ -19,6 +19,7 @@ from agentspace.ai.providers.fake import text_reply
 from agentspace.auth import TokenVerifier
 from agentspace.evals.api import EvalApi
 from agentspace.evals.cli import run_trials
+from agentspace.evals.grade import last_reply
 from agentspace.evals.oracle import (
     ORACLE_MODEL,
     OracleError,
@@ -36,7 +37,9 @@ from agentspace.evals.runner import (
     TrialError,
     TrialResult,
     checkout_database_url,
+    cost_of,
     eval_database,
+    failure_in,
     model_failure,
     read_reward,
     settle,
@@ -123,6 +126,31 @@ def test_a_task_can_start_with_the_todo_server(tmp_path: Path) -> None:
     with_it = write(tmp_path / "with-it", files | {"task.toml": metadata + "[setup]\ntodo_server = true\n"})
     without = write(tmp_path / "without", files | {"task.toml": metadata})
     assert (load_task(with_it).todo_server, load_task(without).todo_server) == (True, False)
+
+
+AGENT = '[[group]]\nname = "{}"\ninstructions = "Be brief."\n'
+
+
+def test_a_task_can_be_a_group_of_agents(tmp_path: Path) -> None:
+    toml = '[metadata]\ncapability = "groups"\n' + AGENT.format("Ada") + 'tools = ["read"]\n' + AGENT.format("Linus")
+    task = load_task(write(tmp_path / "group-task", ONE_STEP | {"task.toml": toml}))
+    assert [(a.name, a.instructions, a.tools) for a in task.group] == [
+        ("Ada", "Be brief.", ("read",)),
+        ("Linus", "Be brief.", ()),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("toml", "error"),
+    [
+        (AGENT.format("Ada"), "2 to 6 agents"),
+        (AGENT.format("Ada") + AGENT.format("Linus") + '[[steps]]\nname = "a"\nnew_chat = true\n', "new_chat"),
+    ],
+)
+def test_a_group_task_that_cannot_run_is_refused(tmp_path: Path, toml: str, error: str) -> None:
+    files = ONE_STEP | {"task.toml": '[metadata]\ncapability = "groups"\n' + toml}
+    with pytest.raises(TaskError, match=error):
+        load_task(write(tmp_path / "group-task", files))
 
 
 def test_setup_workspace_files_are_read_with_their_paths(tmp_path: Path) -> None:
@@ -517,3 +545,27 @@ def test_a_failed_model_call_is_reported_as_the_models_failure() -> None:
     # Only the newest reply counts: a failure the auto-retry got past is history.
     assert model_failure([user, out_of_credits, answered]) is None
     assert model_failure([user]) is None
+
+
+class GroupApi:
+    """A group whose first member's model call failed, as `EvalApi` reads it."""
+
+    def session(self, session_id: str) -> dict[str, Any]:
+        """The group: one turn that cost money and failed, then one that answered."""
+        failed = {"role": "member_turn", "outcome": "failed", "text": "", "cost": {"total": 0.25}}
+        said = {"role": "member_turn", "outcome": "said", "text": "Hello", "cost": {"total": 0.5}}
+        passed = {"role": "member_turn", "outcome": "passed", "text": "", "cost": {"total": 0.25}}
+        members = [{"session_id": "ada"}, {"session_id": "linus"}]
+        return {"messages": [{"role": "user", "content": "hi"}, failed, said, passed], "members": members}
+
+    def transcript(self, session_id: str) -> list[dict[str, Any]]:
+        """The members' own chats: Ada's call failed, Linus answered."""
+        error = {"role": "assistant", "stop_reason": "error", "error_message": "Out of credits", "content": []}
+        return [error if session_id == "ada" else {"role": "assistant", "stop_reason": "stop", "content": []}]
+
+
+def test_a_groups_failures_cost_and_last_reply_come_from_its_members() -> None:
+    api = cast(EvalApi, GroupApi())
+    assert failure_in(api, "group") == "Out of credits"
+    assert cost_of(api, "group") == 1.0
+    assert last_reply(api.session("group")["messages"]) == "Hello"

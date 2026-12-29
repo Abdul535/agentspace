@@ -1,6 +1,7 @@
 """A trial's view of the eval API, as one signed-in user: what the runner and the graders read and do through it."""
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
@@ -65,6 +66,21 @@ class EvalApi:
     def create_session(self, model: str, title: str) -> str:
         """A new chat with the default agent on `model`; its id."""
         return self.call("POST", "/sessions", {"model": model, "title": title}).json()["id"]
+
+    def create_agent(self, name: str, description: str, instructions: str, model: str, tools: Sequence[str]) -> str:
+        """Save an agent of the user's (ADR-059); its id."""
+        body = {
+            "name": name,
+            "description": description,
+            "instructions": instructions,
+            "model": model,
+            "tools": list(tools),
+        }
+        return self.call("POST", "/agents", body).json()["id"]
+
+    def create_group(self, agent_ids: Sequence[str], name: str) -> str:
+        """A new group of these agents (ADR-110), who speak in this order; its id, which works as a chat's does."""
+        return self.call("POST", "/groups", {"agent_ids": list(agent_ids), "name": name}).json()["id"]
 
     def set_approval_mode(self, session_id: str, mode: str) -> None:
         """Ask first (`ask`) or run every tool without asking (`full`), as the message box's control does."""

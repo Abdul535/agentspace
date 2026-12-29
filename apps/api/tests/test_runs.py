@@ -297,6 +297,7 @@ def test_watching_an_idle_session_returns_one_snapshot_of_the_transcript(client:
         "approval": None,
         "retry": None,
         "tool_progress": {},
+        "speaking": None,
     }
     assert events == [empty]
 

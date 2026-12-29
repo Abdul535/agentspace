@@ -26,6 +26,8 @@ export function useStickToBottom() {
   // A ref for the observers, which run outside React; state for drawing "Jump to latest".
   const pinned = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
+  // Where the scroll position last stood, so a scroll event can tell a move up from text that grew underneath.
+  const lastTop = useRef(0);
   // The first message on the page at the last render, and how far down the content it sat.
   const anchor = useRef<{ seq: string; top: number } | null>(null);
 
@@ -42,6 +44,12 @@ export function useStickToBottom() {
     if (shift !== 0) scroller.scrollBy({ top: shift, behavior: "instant" });
     const first = content.querySelector<HTMLElement>("[data-seq]");
     anchor.current = first ? { seq: first.dataset.seq ?? "", top: depth(first) } : null;
+    // Followed here too: a panel under the transcript that goes and comes back within a frame changes no size the
+    // observer sees, but the browser moved the scroll position up for it, which would read as the reader's move.
+    if (pinned.current) {
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+      lastTop.current = scroller.scrollTop;
+    }
   });
 
   useEffect(() => {
@@ -55,8 +63,7 @@ export function useStickToBottom() {
       pinned.current = next;
       setAtBottom(next || fits());
     };
-    // Where the scroll position last stood, so a scroll event can tell a move up from text that grew underneath.
-    let lastTop = el.scrollTop;
+    lastTop.current = el.scrollTop;
     // How tall the content last was, to tell it shrinking from it growing.
     let lastHeight = el.scrollHeight;
     // Runs after layout and before paint, so following never shows a frame of the old position.
@@ -68,7 +75,7 @@ export function useStickToBottom() {
       lastHeight = height;
       setAtBottom(pinned.current || fits());
       if (pinned.current) el.scrollTop = el.scrollHeight;
-      lastTop = el.scrollTop;
+      lastTop.current = el.scrollTop;
     });
     follow.observe(content);
     follow.observe(el);
@@ -77,8 +84,8 @@ export function useStickToBottom() {
     const onScroll = () => {
       const top = el.scrollTop;
       if (el.scrollHeight - top - el.clientHeight < AT_BOTTOM_PX) setPinned(true);
-      else if (top < lastTop) setPinned(false);
-      lastTop = top;
+      else if (top < lastTop.current) setPinned(false);
+      lastTop.current = top;
     };
     // Scrolling up unpins at once, before new output could pull the reader back down mid-gesture.
     const onWheel = (event: WheelEvent) => event.deltaY < 0 && setPinned(false);

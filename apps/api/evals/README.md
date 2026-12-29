@@ -45,6 +45,19 @@ from our server. It keeps bash, MCP and Composio as `.env` sets them; the `conne
 A task about the user's saved to-dos sets `todo_server = true` under `[setup]` in `task.toml`: the runner adds the to-do
 MCP server (ADR-107) for the user before the first step, and `g.api.todos()` reads what is saved. Needs MCP on.
 
+A task about group chats (ADR-110) lists the group's agents in `task.toml`, in the order they speak. The runner saves
+them as the user's agents, on the model being tested, and the chat is then a group of them. `g.turns()` reads who took
+a turn and what came of it, `g.session()["members"]` who is in it, and `oracle.json` holds everyone's replies in one
+list, as only one agent speaks at a time:
+
+```toml
+[[group]]
+name = "Writer"                 # its handle is made from the name: @writer
+description = "Drafts files."
+instructions = "You draft files and have the Checker check them."
+tools = ["read", "write"]       # default: none
+```
+
 A multi-step task puts each step's files in `steps/<step-name>/` and lists the steps in `task.toml`. Each step is the
 user's next message in the same chat, or an approval answer (`action = "allow"` or `"deny"`, no `instruction.md`):
 

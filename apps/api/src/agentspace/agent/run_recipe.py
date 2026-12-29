@@ -219,6 +219,8 @@ def run_recipe(
     With `background`, `bash` and `subagent` can start background tasks, and the run gets the `task` tool to check
     on and stop them (ADR-055); never in a child's run, which ends before anyone could read their results.
     With `output_store`, the run gets `show_file`, which saves files the user should see there (ADR-056).
+    A group member's run (ADR-110) works in the group's folder and gets neither subagents, background tasks nor
+    snapshots; the rest is as in the agent's own chats.
     With `agent_policy`, the run is limited to that custom agent's tools, skills and MCP servers (ADR-059 §3);
     `run.session` must already be `agent_policy.session(...)`, and `mcp_servers` the agent's. A call to any other
     tool gets the agent's refusal. None is the built-in default agent.
@@ -268,7 +270,10 @@ def run_recipe(
 
     # A subagent works in its parent's sandbox, on the same files (ADR-052).
     box_name = sandbox_name(settings.sandbox_prefix, session.workspace_session_id)
-    child = session.parent_session_id is not None
+    child = session.is_subagent
+    # A subagent or a group's member: its run ends inside another, so nothing it left going could come back to it
+    # (background tasks), it can't start agents of its own, and its writes aren't undone on their own (ADR-110 §8).
+    nested = session.parent_session_id is not None
     # Only a playbook run advances a playbook: a Continue or a task's delivery never sends its next step (ADR-057 §3).
     # With the first step from before the run's history, if it is that old: it holds the plan (ADR-077).
     follower = Follower.resume([*active.earlier, *active.messages], settings.max_turns) if kind == "playbook" else None
@@ -492,12 +497,12 @@ def run_recipe(
         run.workspace.mkdir(parents=True, exist_ok=True)
         # In a sandbox, bash can't reach our server or its secrets, so it's always allowed there (ADR-035).
         bash = settings.enable_bash or settings.workspace_backend != "local"
-        tasks = None if child else background
+        tasks = None if nested else background
         tools: list[Tool] = build_tools(
             session.tools, bash=bash, web=settings.enable_web_tools, search_key=search_key, background=tasks
         )
         # Never in a child's run: one level of subagents only (ADR-052).
-        if delegate is not None and SUBAGENT in session.tools and not child:
+        if delegate is not None and SUBAGENT in session.tools and not nested:
             tools.append(SubagentTool(delegate))
         # Offered with the tools that can start tasks; not stored on sessions, so existing ones get it too.
         if tasks is not None and any(tool.name in (BASH, SUBAGENT) for tool in tools):
@@ -521,7 +526,7 @@ def run_recipe(
             found_skills = agent_policy.skills_for(found_skills)
         # One workspace for the whole run, so a retry after compaction reuses the sandbox it opened.
         workspace, skills, snapshots = workspace_for(emit, found_skills)
-        if snapshot_store is not None and not child:
+        if snapshot_store is not None and not nested:
             nonlocal recorder
             recorder = TurnRecorder(
                 snapshots,

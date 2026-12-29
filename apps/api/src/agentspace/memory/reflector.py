@@ -305,6 +305,11 @@ class Reflector:
             col(AgentRow.tools).contains([MEMORY]),
         )
 
+    @staticmethod
+    def _top_level_chat() -> tuple[ColumnElement[bool], ...]:
+        """A chat the user started. Not a group, whose transcript memory doesn't learn from yet (ADR-110 §8)."""
+        return (col(SessionRow.parent_session_id).is_(None), col(SessionRow.kind) == "chat")
+
     async def due(self) -> list[str]:
         """Users with a top-level chat changed since their cursor and quiet for a while, oldest change first."""
         async with self.db_factory() as db:
@@ -314,7 +319,7 @@ class Reflector:
                 .join(MemoryReflectionRow, col(MemoryReflectionRow.user_id) == col(SessionRow.user_id), isouter=True)
                 .join(AgentRow, col(AgentRow.id) == col(SessionRow.agent_id), isouter=True)
                 .where(
-                    col(SessionRow.parent_session_id).is_(None),
+                    *self._top_level_chat(),
                     col(SessionRow.updated_at) <= now - self.quiet,
                     or_(
                         col(MemoryReflectionRow.reflected_through).is_(None),
@@ -407,7 +412,7 @@ class Reflector:
             .join(AgentRow, col(AgentRow.id) == col(SessionRow.agent_id), isouter=True)
             .where(
                 col(SessionRow.user_id) == user_id,
-                col(SessionRow.parent_session_id).is_(None),
+                *self._top_level_chat(),
                 col(SessionRow.updated_at) <= until,
                 *([col(SessionRow.updated_at) > cursor] if cursor else []),
                 self._reads_memory(),

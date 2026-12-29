@@ -39,6 +39,14 @@ its final answer (ADR-052). It is a real session (`parent_session_id`) with its 
 parent's worker drives it inside the call, in the parent's workspace. Hidden from the sidebar; stopping the parent stops
 it. Code: `apps/api/src/agentspace/subagents.py`, tool in `apps/api/src/agentspace/tools/subagent.py`.
 
+## Group
+
+A chat with several of the user's agents in it (ADR-110): a session of kind `group`, whose transcript is the shared
+conversation. Each agent in it is a **member**, with a **handle** (`@sales-writer`) and a hidden chat of its own, a
+session of kind `member`, where it does its work. One message of the user's is one run of the group, a **discussion**:
+it gives members a **turn** each until nobody is left to speak (it settles) or a limit is hit (it pauses). Not a subagent, which
+answers one tool call and never sees the conversation. Code: `apps/api/src/agentspace/groups/`.
+
 ## Eval task
 
 A small job a real user would ask for, as a folder in `apps/api/evals/core/` (ADR-066): the user's message (or

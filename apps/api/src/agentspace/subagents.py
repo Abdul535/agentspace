@@ -193,7 +193,8 @@ class Subagents:
         """Start a child for the call, wait for it within the time limit, and return what it said."""
         # Never offered to a child; checked here too, so a grandchild can't start even if it were.
         if session.parent_session_id is not None:
-            return refused("A subagent can't start subagents of its own.")
+            who = "An agent in a group" if session.kind == "member" else "A subagent"
+            return refused(f"{who} can't start subagents of its own.")
         if args.background and self.tasks is None:
             return refused("Background subagents aren't available here. Leave out `background`.")
         agent = await self.mentioned_agent(parent, session, args.agent) if args.agent else None

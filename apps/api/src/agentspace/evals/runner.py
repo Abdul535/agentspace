@@ -294,8 +294,14 @@ def run_trial(task: Task, agent: Agent, trial: Trial, out: Path) -> TrialResult:
 
 
 def new_chat(api: EvalApi, task: Task, agent: Agent, sessions: list[str]) -> str:
-    """A new chat for the trial's user, in the task's approval mode; its id is added to `sessions`."""
-    session_id = api.create_session(agent.model, f"eval: {task.name}")
+    """A new chat (or the task's group) for the trial's user, in the task's approval mode; its id is added to
+    `sessions`."""
+    title = f"eval: {task.name}"
+    if task.group:
+        ids = [api.create_agent(a.name, a.description, a.instructions, agent.model, a.tools) for a in task.group]
+        session_id = api.create_group(ids, title)
+    else:
+        session_id = api.create_session(agent.model, title)
     sessions.append(session_id)
     api.set_approval_mode(session_id, task.approval_mode)
     return session_id
@@ -342,9 +348,17 @@ def run_step(
     quiet = 0.0 if agent.kind == "nop" else QUIET_SECONDS
     settled = settle(api, session_id, task.timeout_sec, answer, trial, quiet)
     # A model call that failed (no credits, an outage, a spent oracle script) says nothing about the agent.
-    if (failure := model_failure(api.session(session_id)["messages"])) is not None:
+    if (failure := failure_in(api, session_id)) is not None:
         raise TrialError(f"Step '{step.name}': the model call failed: {failure}")
     return grade_step(step, trial, api, session_id, user_id, out, settled)
+
+
+def failure_in(api: EvalApi, session_id: str) -> str | None:
+    """`model_failure` of the chat, or of any member's own chat when it is a group (ADR-110)."""
+    session = api.session(session_id)
+    transcripts = [session["messages"], *(api.transcript(m["session_id"]) for m in session.get("members", []))]
+    # TS: next(...) over a generator is like Array.find over the mapped values: the first that failed, or None.
+    return next((failure for messages in transcripts if (failure := model_failure(messages)) is not None), None)
 
 
 def model_failure(messages: list[dict[str, Any]]) -> str | None:
@@ -446,6 +460,8 @@ def cost_of(api: EvalApi, session_id: str) -> float:
     except EvalApiError:
         return 0.0
     total = sum(m.get("usage", {}).get("cost", {}).get("total", 0) for m in messages if m.get("role") == "assistant")
+    # A group's own transcript holds what each member's turn cost (ADR-110).
+    total += sum(m["cost"]["total"] for m in messages if m.get("role") == "member_turn")
     return round(total, 6)
 
 

@@ -10,6 +10,7 @@ import {
   CircleSlash,
   CornerDownRight,
   FileText,
+  Reply,
   RotateCw,
   Undo2,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import { MemoryRecallDivider } from "@/components/chat/memory-cues";
 import { PromptChangeDivider } from "@/components/chat/prompt-change-cue";
 import { ToolCallView } from "@/components/chat/tool-call";
 import { ToolSteps } from "@/components/chat/tool-steps";
+import { MemberTurn, Passes } from "@/components/groups/member-turn";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -40,6 +42,7 @@ import type {
 import { type MentionContent, imagesOf, mentionsOf, textOf } from "@/lib/api/content";
 import type { ShownMessage } from "@/lib/api/transcript";
 import type { ToolDetails } from "@/lib/api/use-agent-run";
+import { pauseText } from "@/lib/groups";
 import { chatItems, type PlacedBlock } from "@/lib/steps";
 import { cn } from "@/lib/utils";
 
@@ -82,6 +85,8 @@ export function MessageList({
   afterMessage,
   actionsFor,
   replaced,
+  live,
+  given,
 }: {
   entries: ShownMessage[];
   draft: string | null;
@@ -100,6 +105,10 @@ export function MessageList({
   actionsFor?: (seq: number, role: "user" | "assistant", compact?: boolean) => ReactNode;
   /** What shows in place of a message, by its place: a prompt being edited. */
   replaced?: Map<number, ReactNode>;
+  /** What goes on now, below everything saved: the turn of a group's speaker (ADR-110). */
+  live?: ReactNode;
+  /** The member whose own chat this is: its prompts are the group's messages and rules, not something the user typed. */
+  given?: string;
 }) {
   const messages = entries.map((entry) => entry.message);
   const results = new Map<string, ToolResultMessage>();
@@ -111,6 +120,7 @@ export function MessageList({
   const renderMessage = (message: Message, index: number): ReactNode => {
     if (message.role === "user") {
       const text = textOf(message.content);
+      if (given) return <GivenTurn name={given} text={text} />;
       return (
         <div className="flex max-w-[85%] flex-col items-end gap-2 self-end">
           <ImageThumbnails images={imagesOf(message.content)} className="justify-end" />
@@ -152,6 +162,15 @@ export function MessageList({
     }
     if (message.role === "playbook_step") {
       return <PlaybookStepHeader message={message} />;
+    }
+    if (message.role === "member_turn") {
+      return <MemberTurn turn={message} />;
+    }
+    if (message.role === "group_event") {
+      const who = message.name ?? "An agent";
+      if (message.event === "joined") return <Notice text={`${who} joined the group`} />;
+      if (message.event === "left") return <Notice text={`${who} left the group`} />;
+      return <Notice text={message.event === "paused" ? pauseText(entries, index) : "You let the agents continue"} />;
     }
     return null;
   };
@@ -255,6 +274,17 @@ export function MessageList({
             </div>
           );
         }
+        if (item.kind === "passes") {
+          const [first, ...others] = item.marks;
+          return (
+            <div key={item.key} data-seq={first} className="relative">
+              {others.map((seq) => (
+                <span key={seq} data-seq={seq} className="absolute top-0" aria-hidden />
+              ))}
+              <Passes turns={item.turns} />
+            </div>
+          );
+        }
         const { seq, message, saved } = item.entry;
         const swap = item.kind === "message" ? replaced?.get(seq) : undefined;
         // Saved prompts and kept replies can be branched from; discarded tries and failed requests can't.
@@ -280,8 +310,31 @@ export function MessageList({
           {draft}
         </Streamdown>
       )}
+      {live}
       {working && !groupWorking && <Working />}
     </div>
+  );
+}
+
+// What a group gave a member to read before its turn (ADR-110): folded, since the group's own chat says it better.
+function GivenTurn({ name, text }: { name: string; text: string }) {
+  return (
+    <Collapsible className="flex flex-col gap-2">
+      <CollapsibleTrigger className="group flex items-center gap-3 text-xs text-muted-foreground transition-colors duration-150 hover:text-foreground">
+        <div className="h-px flex-1 bg-border" />
+        <span className="flex items-center gap-1.5">
+          <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+          <Reply className="size-3.5" strokeWidth={1.75} aria-hidden />
+          {name}&apos;s turn · what it was given to read
+        </span>
+        <div className="h-px flex-1 bg-border" />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <pre className="max-h-96 overflow-auto border border-dashed border-input bg-card px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
+          {text}
+        </pre>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 

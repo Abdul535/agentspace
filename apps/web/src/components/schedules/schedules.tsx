@@ -34,20 +34,24 @@ import { cn } from "@/lib/utils";
 // The schedules page (ADR-046): each schedule with its next run and last result, pause/resume, delete and history.
 export function Schedules() {
   const schedules = useSchedules();
-  // The sidebar's list, already loaded: its first chat, the most recent, is the form's first pick.
+  // The sidebar's list, already loaded: its most recent chat that can be scheduled is the form's first pick.
   const chats = useSessionList("");
+  // A group can't be scheduled (ADR-110).
+  const firstChat = chats.data?.find((chat) => chat.kind !== "group");
   const create = useCreateSchedule();
   const [adding, setAdding] = useState(false);
 
-  // No chat to run a schedule on yet: the empty state offers to start one.
-  const needsChat = chats.isSuccess && chats.data.length === 0;
+  // No chat to run a schedule on yet: the empty state offers to start one. Older ones may still be there to load.
+  const needsChat = chats.isSuccess && !firstChat && !chats.hasNextPage;
   // Why "New schedule" can't be pressed yet; undefined when it can.
   const addBlocked = chats.isPending
     ? "Loading your chats…"
     : chats.isError && !chats.data
       ? `Couldn't load your chats, so there's none to pick: ${chats.error.message}`
       : needsChat
-        ? "Start a chat first, by sending it a message: a schedule sends its prompt to one."
+        ? chats.data.length > 0
+          ? "Groups can't be scheduled yet. Start a chat with one agent first, by sending it a message."
+          : "Start a chat first, by sending it a message: a schedule sends its prompt to one."
         : undefined;
 
   function openForm() {
@@ -109,7 +113,7 @@ export function Schedules() {
       <ScheduleForm
         open={adding}
         onOpenChange={setAdding}
-        defaultChat={chats.data?.[0]}
+        defaultChat={firstChat}
         pending={create.isPending}
         error={create.error?.message}
         onCreate={onCreate}
