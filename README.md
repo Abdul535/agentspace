@@ -134,9 +134,11 @@ pnpm lint:web                   # from the root
 pnpm gen:api                    # regenerate the web app's API types after an API change
 ```
 
-`pnpm install` sets up a git pre-commit hook (husky) that runs `pnpm check` before every
-commit; CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same checks on
-every push to `dev` and every pull request.
+`pnpm install` sets up a git pre-commit hook (husky) that runs these checks before every commit,
+except for the apps whose files already passed as they are
+([ADR-111](.agents/adr/ADR-111-faster-checks.md)); CI
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same checks on every push to `dev`
+and every pull request.
 
 `pnpm gen:api` exports the OpenAPI spec without starting the server and runs
 `openapi-typescript` into `apps/web/src/lib/api/schema.d.ts`; both generated files are

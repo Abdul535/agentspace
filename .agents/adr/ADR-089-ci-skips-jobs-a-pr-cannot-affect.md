@@ -1,6 +1,6 @@
 # ADR-089 — CI skips the jobs a pull request can't affect
 
-- **Status:** Proposed
+- **Status:** Proposed; where the file list lives, and what a `package.json` change runs, superseded by ADR-111
 - **Date:** 2026-12-25
 - **Deciders:** project owner
 
