@@ -17,6 +17,7 @@ import {
   type SessionListItem,
   type SessionStatus,
   type AgentCreate,
+  type GroupCreate,
   type AgentUpdate,
   type McpServerCreate,
   type MemoryCreate,
@@ -306,6 +307,62 @@ export function useCreateSession() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
     },
+  });
+}
+
+// Makes a group of the user's agents (ADR-110). As with a new chat, the status brings it into the sidebar's list.
+export function useCreateGroup() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: Omit<GroupCreate, "approval_mode">) => {
+      const { data, error } = await api.POST("/groups", { body: { ...body, approval_mode: "ask" } });
+      if (error) throw new Error(errorMessage(error));
+      return data;
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus });
+    },
+  });
+}
+
+// After an agent joined or left: the group's members, and the line saying so, which its new length brings in (ADR-077).
+// Waited for, so the panel's button spins until the list shows the change; after a refusal too, since it may mean
+// another tab changed the group first.
+function useRefreshGroup(groupId: string) {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.session(groupId), exact: true }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.sessionStatus }),
+    ]);
+}
+
+// Adds one of the user's agents to a group; the API refuses (409) while its agents talk.
+export function useAddMember(groupId: string) {
+  const refresh = useRefreshGroup(groupId);
+  return useMutation({
+    mutationFn: async (agentId: string) => {
+      const { error } = await api.POST("/groups/{group_id}/members", {
+        params: { path: { group_id: groupId } },
+        body: { agent_id: agentId },
+      });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSettled: refresh,
+  });
+}
+
+// Takes a member out of a group; what it said stays. Refused (409) while its agents talk.
+export function useRemoveMember(groupId: string) {
+  const refresh = useRefreshGroup(groupId);
+  return useMutation({
+    mutationFn: async (memberId: string) => {
+      const { error } = await api.DELETE("/groups/{group_id}/members/{member_id}", {
+        params: { path: { group_id: groupId, member_id: memberId } },
+      });
+      if (error) throw new Error(errorMessage(error));
+    },
+    onSettled: refresh,
   });
 }
 

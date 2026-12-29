@@ -71,7 +71,7 @@ def says(*lines: str) -> list[Reply]:
 
 def server(tmp_path: Path, cast_: Cast, **settings: object) -> TestClient:
     """An API server with a worker inside and group chats on; no rate limits, as `wait_for` asks often."""
-    options = {"enable_rate_limits": False, "groups_enabled": True, **settings}
+    options = {"enable_rate_limits": False, **settings}
     return make_client(tmp_path, cast_, **options)  # ty: ignore[invalid-argument-type]
 
 
@@ -638,27 +638,12 @@ def test_a_members_own_chat_only_runs_for_its_group(tmp_path: Path) -> None:
         assert client.patch(url, json={"thinking_level": "high"}).status_code == 200
 
 
-def test_groups_can_be_turned_off_and_stay_readable(tmp_path: Path) -> None:
-    with server(tmp_path, Cast(ada=says("Hi."))) as client:
-        group = make_group(client, "Ada", "Linus")
-        send(client, group, "hi")
-    with server(tmp_path, Cast(), groups_enabled=False) as client:
-        agents = [m["agent_id"] for m in group["members"]]
-        refused = [
-            client.post("/groups", json={"agent_ids": agents}),
-            client.post(f"/sessions/{group['id']}/messages", json={"content": "hi"}),
-        ]
-        assert [(r.status_code, r.json()["detail"]["code"]) for r in refused] == [(403, "groups_off")] * 2
-        assert talk(client, group) == ["you: hi", "ada: Hi.", "linus passed"]
-
-
 def test_another_users_group_and_agents_are_404(tmp_path: Path) -> None:
     settings = Settings(
         _env_file=None,
         data_dir=tmp_path,
         supabase_url=SUPABASE_URL,
         enable_rate_limits=False,
-        groups_enabled=True,
     )
     app = create_app(settings)
     app.state.auth = TokenVerifier(SUPABASE_URL, keys=FixedKeys())

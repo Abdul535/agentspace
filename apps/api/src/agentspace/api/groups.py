@@ -32,15 +32,7 @@ from agentspace.session.models import SessionRow
 MAX_NAME_CHARS = 100
 
 
-def groups_on(settings: SettingsDep) -> None:
-    """403 while group chats are off on this server."""
-    if not settings.groups_enabled:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, refusal("groups_off", "Group chats are turned off on this server.")
-        )
-
-
-router = APIRouter(prefix="/groups", tags=["groups"], dependencies=[Depends(groups_on)])
+router = APIRouter(prefix="/groups", tags=["groups"])
 
 # TS: like `z.string().trim().max(100)`, reused as a type.
 type GroupName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_CHARS)]

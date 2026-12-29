@@ -58,7 +58,8 @@ function readAsDataUrl(file: File): Promise<string> {
 }
 
 // What the attach button's tooltip says: what it does, or why it's off right now.
-function attachHint(canAttach: boolean, running: boolean, sending: boolean): string {
+function attachHint(canAttach: boolean, running: boolean, sending: boolean, group: boolean): string {
+  if (group) return "Group chats take text only for now.";
   if (!canAttach) return "This model can't see images. Pick one that can in the model menu.";
   if (running) return "Images go with your next prompt. Wait for this run to finish.";
   if (sending) return "Your message is on its way. Wait for the chat to open.";
@@ -75,6 +76,7 @@ function attachHint(canAttach: boolean, running: boolean, sending: boolean): str
  * An `@` opens the mention menu (ADR-064): a pick leaves its `@token` in the text and a chip above the input, and
  * goes with the next prompt; deleting the token or the chip drops it. Mentions are off while a run goes.
  * Escape stops a run, like the Stop button.
+ * In a group (`mentionRules.members`, ADR-110) `@` picks who answers, also while the agents talk; it takes no images.
  */
 export function Composer({
   value,
@@ -136,13 +138,14 @@ export function Composer({
   const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
   // The `@query` at the caret opens the mention menu, until Escape closes it for that exact text and caret.
   const [caret, setCaret] = useState(0);
-  const mention = mentionRules && !running && !menuQuery(value) ? mentionQueryAt(value, caret) : null;
+  const group = Boolean(mentionRules?.members);
+  const mention = mentionRules && (!running || group) && !menuQuery(value) ? mentionQueryAt(value, caret) : null;
   const mentionKey = mention ? `${mention.start}:${value}` : null;
   const [mentionDismissed, setMentionDismissed] = useState<string | null>(null);
   const mentionOpen = mention !== null && mentionDismissed !== mentionKey;
   const mentionMenu = useMentionOptions(mention?.query ?? "", mentionOpen, mentionRules ?? EMPTY_RULES);
   const mentionActive = Math.min(active, Math.max(mentionMenu.options.length - 1, 0));
-  const attachable = canAttach && !running && !sending;
+  const attachable = canAttach && !running && !sending && !group;
   const canSend =
     !running &&
     !sending &&
@@ -165,9 +168,12 @@ export function Composer({
   // Swaps the typed `@query` for the pick's token and adds its chip; a disabled row only keeps the menu open.
   function pickMention(option: MentionOption) {
     if (!mention || option.disabled) return;
-    const next = insertPick(value, mention.start, caret, option.pick);
+    const { pick } = option;
+    const next = insertPick(value, mention.start, caret, pick);
     change(next.text, next.caret);
-    if (!mentions.some((m) => pickKey(m) === pickKey(option.pick))) onMentionsChange?.([...mentions, option.pick]);
+    if (pick.kind !== "member" && !mentions.some((m) => pickKey(m) === pickKey(pick))) {
+      onMentionsChange?.([...mentions, pick]);
+    }
     // After React writes the new value, put the caret just after the inserted token.
     requestAnimationFrame(() => {
       textarea.current?.focus();
@@ -240,7 +246,7 @@ export function Composer({
         <ul className="flex flex-col gap-1" aria-label="Queued messages">
           {queued.map((q, i) => (
             <li key={i} className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
-              <Badge variant="outline">{q.kind === "steer" ? "After this turn" : "When done"}</Badge>
+              <Badge variant="outline">{group ? "After this reply" : q.kind === "steer" ? "After this turn" : "When done"}</Badge>
               <span className="truncate">{q.content}</span>
             </li>
           ))}
@@ -325,7 +331,7 @@ export function Composer({
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
           if (!attachable) {
-            setAttachError(attachHint(canAttach, running, sending));
+            setAttachError(attachHint(canAttach, running, sending, group));
             return;
           }
           void addFiles([...event.dataTransfer.files]);
@@ -453,13 +459,17 @@ export function Composer({
             }
           }}
           placeholder={
-            running
-              ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done. Esc stops it."
-              : mentionRules
-                ? mentionRules.sessionId === null
-                  ? "Ask the agent… Type / for saved prompts, @ to mention a skill or agent."
-                  : "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
-                : "Ask the agent to read or write files… Type / for your saved prompts."
+            group
+              ? running
+                ? "Say something: they read it after the reply being written. Esc stops them."
+                : "Message the group… Type @ to choose who answers."
+              : running
+                ? "Steer the agent: Enter adds it after this turn, Alt+Enter when it's done. Esc stops it."
+                : mentionRules
+                  ? mentionRules.sessionId === null
+                    ? "Ask the agent… Type / for saved prompts, @ to mention a skill or agent."
+                    : "Ask the agent… Type / for saved prompts, @ to mention a file, skill or agent."
+                  : "Ask the agent to read or write files… Type / for your saved prompts."
           }
           aria-label="Message"
           data-composer
@@ -485,7 +495,7 @@ export function Composer({
             </span>
           </TooltipTrigger>
           <TooltipContent side="top" id={attachable ? undefined : "attach-disabled-reason"}>
-            {attachHint(canAttach, running, sending)}
+            {attachHint(canAttach, running, sending, group)}
           </TooltipContent>
         </Tooltip>
         {/* One button for Send and Stop, so a run starting or ending swaps its icon in place instead of popping a new

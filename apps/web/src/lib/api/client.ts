@@ -71,6 +71,12 @@ export type SessionPublic = Schemas["SessionPublic"];
 /** What a chat's replies cost, summed by the server through `through` messages (ADR-077). */
 export type SessionUsage = Schemas["SessionUsage"];
 export type BranchPublic = Schemas["BranchPublic"];
+// Group chats (ADR-110): who is in one, a member's turn and the group's own events in its transcript, and who speaks now.
+export type GroupCreate = Schemas["GroupCreate"];
+export type GroupMember = Schemas["MemberPublic"];
+export type MemberTurnMessage = Schemas["MemberTurnMessage"];
+export type GroupEventMessage = Schemas["GroupEventMessage"];
+export type Speaking = Schemas["MemberTurnState"];
 // A transcript message: the three the model reads plus the app's own, such as notices (ADR-008).
 export type Message = Schemas["AgentMessage"];
 export type NoticeMessage = Schemas["NoticeMessage"];

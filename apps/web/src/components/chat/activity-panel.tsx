@@ -15,9 +15,10 @@ type ToolStatus = "running" | "done" | "failed" | null;
 
 // One row in the timeline: a message exchanged, a tool call made, a reply the user stopped or one that failed.
 type Entry =
-  | { kind: "user" | "assistant"; text: string }
+  // `who`: the group member it is about (ADR-110); the chat's one agent when left out.
+  | { kind: "user" | "assistant"; text: string; who?: string }
   | { kind: "tool"; call: ToolCall; status: ToolStatus }
-  | { kind: "stopped" | "error"; text: string };
+  | { kind: "stopped" | "error"; text: string; who?: string };
 
 /** Right-hand timeline of every message exchanged and tool call made in the chat, or in its loaded part (ADR-077). */
 export function ActivityPanel({
@@ -100,7 +101,7 @@ function EntryRow({ entry }: { entry: Entry }) {
   }
 
   const Icon = { user: User, assistant: Bot, stopped: CircleSlash, error: AlertCircle }[entry.kind];
-  const label = { user: "You", assistant: "Agent", stopped: "Stopped", error: "Error" }[entry.kind];
+  const label = entry.who ?? { user: "You", assistant: "Agent", stopped: "Stopped", error: "Error" }[entry.kind];
   return (
     <li className="flex items-start gap-2 rounded-md px-2 py-1.5 text-sm">
       {/* A Stop the user pressed stays muted; only a failure is red. */}
@@ -139,6 +140,12 @@ function buildEntries(messages: Message[], draft: string | null, pendingTools: S
       // An image-only prompt still gets a line, so the panel shows that the user said something.
       const text = textOf(message.content) || (images === 1 ? "An image" : images ? `${images} images` : "");
       entries.push({ kind: "user", text });
+    } else if (message.role === "member_turn") {
+      const used = message.tools.length > 0 ? `Used ${message.tools.join(", ")}. ` : "";
+      if (message.outcome === "said") entries.push({ kind: "assistant", who: message.name, text: used + message.text });
+      else if (message.outcome === "passed") entries.push({ kind: "assistant", who: message.name, text: "Had nothing to add" });
+      else if (message.outcome === "failed") entries.push({ kind: "error", who: message.name, text: message.reason ?? "Couldn't answer" });
+      else entries.push({ kind: "stopped", who: message.name, text: "Stopped before it finished" });
     } else if (message.role === "assistant") {
       // A try that was retried (ADR-049) isn't what the agent did; the try that replaced it is.
       if (message.retried) continue;

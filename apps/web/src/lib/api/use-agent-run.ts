@@ -12,6 +12,7 @@ import {
   type ContextFileNote,
   errorMessage,
   type Mention,
+  type Speaking,
   UNREACHABLE,
   type UserMessage,
 } from "./client";
@@ -62,6 +63,8 @@ type RunState = {
   toolOutput: Map<string, string>;
   /** The facts behind that output, by call id: a subagent's progress (ADR-052). Each update replaces the last. */
   toolDetails: Map<string, ToolDetails>;
+  /** The group member speaking now (ADR-110); null between turns, and in any other chat. */
+  speaking: Speaking | null;
   /** The run is summarizing older messages (ADR-009). */
   compacting: boolean;
   /** The session's sandbox is being created or woken, so the first tool call waits (ADR-035). */
@@ -99,6 +102,7 @@ const idle: RunState = {
   pendingTools: new Set(),
   toolOutput: new Map(),
   toolDetails: new Map(),
+  speaking: null,
   compacting: false,
   workspaceStarting: false,
   waitingForWorker: false,
@@ -159,8 +163,14 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         waitingForWorker: event.queued ?? false,
         approval: event.approval ?? null,
         retry: event.retry ?? null,
+        speaking: event.speaking ?? null,
       };
     }
+    case "member_turn_start":
+    case "member_turn_update":
+      return { ...s, speaking: event.turn };
+    case "member_turn_end":
+      return { ...s, speaking: null };
     case "message_start":
       return event.message.role === "assistant" ? { ...s, draft: "", draftThinking: null } : s;
     case "message_update":
@@ -175,6 +185,8 @@ function reduce(s: RunState, event: RunStreamEvent): RunState {
         messages: [...s.messages, { seq: event.seq ?? null, message: event.message }],
         // In the same update as the saved copy arrives, so the prompt never shows twice or blinks.
         sent: event.message.role === "user" ? null : s.sent,
+        // The turn's own message takes the live one's place in the same update, so it never shows twice or blinks.
+        speaking: event.message.role === "member_turn" ? null : s.speaking,
         // The prompt's own copy comes before `run_queued`, so a message after it means a worker has the run.
         waitingForWorker: false,
         draft: null,
@@ -310,6 +322,10 @@ export function useAgentRun(sessionId: string, serverRunning: boolean, onUnsent:
       }
       // A tool that may write finished: the files panel looks again at what it shows (ADR-058).
       if (event.type === "tool_execution_end" && mayHaveWritten(event.result.tool_name)) {
+        void refreshFiles(queryClient, sessionId);
+      }
+      // The same for a group member's turn, whose tool calls run in its own chat (ADR-110).
+      if (event.type === "message_end" && event.message.role === "member_turn" && event.message.tools?.some(mayHaveWritten)) {
         void refreshFiles(queryClient, sessionId);
       }
       // A failed compaction leaves no message behind, so its reason is kept to show once the run ends.

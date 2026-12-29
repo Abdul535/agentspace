@@ -50,6 +50,10 @@ import { TaskPanel } from "@/components/chat/task-panel";
 import { TodoPanel } from "@/components/chat/todo-panel";
 import { TurnUndo, undoPlacement } from "@/components/chat/turn-undo";
 import { FilesPanel } from "@/components/files/files-panel";
+import { ContinueNote, MemberFooter, TooFewNote, WhoAnswers } from "@/components/groups/group-notes";
+import { LiveTurn } from "@/components/groups/member-turn";
+import { Members } from "@/components/groups/members";
+import { SpeakingStrip } from "@/components/groups/speaking-strip";
 import { LoadError } from "@/components/load-error";
 import { TerminalPanelLoading } from "@/components/terminal/terminal-loading";
 import { PlaybookProgressStrip } from "@/components/playbooks/playbook-progress";
@@ -61,12 +65,20 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { chatOpened } from "@/lib/api/start-chat";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { BranchPublic, ImageInput } from "@/lib/api/client";
+import type { BranchPublic, GroupMember, ImageInput } from "@/lib/api/client";
 import type { PreviewApp } from "@/lib/api/previews";
 import { imagesOf, resendable, textOf } from "@/lib/api/content";
-import { useAgents, useCreateBranch, useModels, useProviderKeys, useSession, useTurnSnapshots } from "@/lib/api/queries";
+import {
+  useAgents,
+  useCreateBranch,
+  useModels,
+  useProviderKeys,
+  useSession,
+  useTurnSnapshots,
+} from "@/lib/api/queries";
 import { shownMessages, useTranscript } from "@/lib/api/transcript";
 import { useAgentRun } from "@/lib/api/use-agent-run";
+import { MIN_MEMBERS, nameList, openPause, pauseText } from "@/lib/groups";
 import { type MentionPick, toMention } from "@/lib/mentions";
 import { playbookProgress } from "@/lib/playbooks";
 import { useStickToBottom } from "@/lib/use-stick-to-bottom";
@@ -152,9 +164,14 @@ export function Chat({ sessionId }: { sessionId: string }) {
   // What `@` may offer in this chat: its agent's skills, and whether it can hand work to another agent (ADR-064).
   const agents = useAgents(Boolean(session.data?.agent_id));
   const chatAgent = agents.data?.find((a) => a.id === session.data?.agent_id) ?? null;
+  // A group of agents taking turns, or one member's own side of it (ADR-110).
+  const isGroup = session.data?.kind === "group";
+  const isMember = session.data?.kind === "member";
+  const members = session.data?.members ?? [];
   const mentionRules: MentionRules | null = session.data
     ? {
         sessionId,
+        members: isGroup ? members : undefined,
         agent: chatAgent && { id: chatAgent.id, name: chatAgent.name, skills: chatAgent.skills },
         handOffBlocked: !(chatAgent ? chatAgent.tools : session.data.tools).includes("subagent")
           ? `${chatAgent ? chatAgent.name : "This chat"} can't start subagents, so it can't hand work to another agent.`
@@ -179,6 +196,11 @@ export function Chat({ sessionId }: { sessionId: string }) {
   const agentDeleted = session.data?.agent_deleted ?? false;
   const progress = playbookProgress(anchored, busy);
   const [runningPlaybook, setRunningPlaybook] = useState(false);
+  // Why the group's agents can't come or go now, and why it can't be written to; the server refuses both too.
+  const [membersOpen, setMembersOpen] = useState(false);
+  const tooFew = isGroup && members.filter((member) => member.can_speak).length < MIN_MEMBERS;
+  const membersBlock = busy ? "Wait for the agents to finish, or stop them, before you add or remove one." : null;
+  const groupBlock = tooFew ? `A group needs at least ${MIN_MEMBERS} agents to talk. Add one first.` : null;
   const keyBlock = missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null;
   const playbookBlock = keyBlock ?? (busy ? "Wait for the agent to finish, or stop it first." : null);
 
@@ -221,6 +243,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
   // Left out when something else on screen already says what the run is doing or waiting for.
   const working =
     run.running &&
+    // A group says who speaks in its own strip and card.
+    !isGroup &&
     !run.draft &&
     !run.draftThinking &&
     run.pendingTools.size === 0 &&
@@ -317,6 +341,9 @@ export function Chat({ sessionId }: { sessionId: string }) {
   // ADR-077 sends no usage: then every reply after the copied ones is summed here.
   const usage = session.data?.usage ?? { ...NO_USAGE, through: branchedAt ?? 0 };
   const costAfter = shown.filter((entry) => entry.saved && entry.seq >= usage.through).map((entry) => entry.message);
+  // Where a group waits at a pause, for the note that offers Continue.
+  const pauseAt = isGroup ? openPause(shown) : null;
+  const pauseMessage = pauseAt !== null ? shown[pauseAt].message : null;
   // Side panels read the loaded messages; while older ones aren't, they say how much of the chat that is.
   const loadedPart = <LoadedPart transcript={transcript} total={length} />;
   // With a side panel open the header is short of room, so its buttons drop their labels below 1800px.
@@ -334,19 +361,29 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   <Button variant="ghost" size="sm" className="-ml-2 shrink-0" asChild>
                     <Link href={`/sessions/${parentId}`}>
                       <ArrowLeft />
-                      Parent chat
+                      {isMember ? "Group chat" : "Parent chat"}
                     </Link>
                   </Button>
                   <span className="shrink-0 border border-input px-1.5 py-0.5 font-mono text-[10.5px] tracking-[0.06em] text-muted-foreground uppercase">
-                    Subagent
+                    {isMember ? "Group member" : "Subagent"}
                   </span>
                 </>
               )}
               <h1 className="min-w-0 truncate text-sm font-medium">{session.data.title ?? "Untitled chat"}</h1>
               {/* Beside a side panel below xl the header is short of room: the panel toggles must stay in reach. */}
-              <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
-                <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
-              </span>
+              {isGroup ? (
+                <Members
+                  groupId={sessionId}
+                  members={members}
+                  blocked={membersBlock}
+                  open={membersOpen}
+                  onOpenChange={setMembersOpen}
+                />
+              ) : (
+                <span className={cn("contents", sidePanel !== null && "max-xl:hidden")}>
+                  <AgentLabel name={session.data.agent_name ?? null} deleted={session.data.agent_deleted ?? false} />
+                </span>
+              )}
               {/* A subagent never runs again, so its model only says what it ran with; a chat's is on the message box. */}
               {parentId && (
                 <span className="truncate text-xs text-muted-foreground">
@@ -372,7 +409,8 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 iconOnly={sidePanel !== null}
               />
             )}
-            {session.data && !parentId && (
+            {/* A group has no playbooks, no context of its own to compact, and no window to show (ADR-110 §6). */}
+            {session.data && !parentId && !isGroup && (
               <Tooltip>
                 {/* A span keeps the tooltip working: a disabled button gets no hover events. */}
                 <TooltipTrigger asChild>
@@ -391,7 +429,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
                 <TooltipContent side="bottom">{playbookBlock ?? "Run one of your saved playbooks in this chat"}</TooltipContent>
               </Tooltip>
             )}
-            {session.data && !parentId && (
+            {session.data && !parentId && !isGroup && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span tabIndex={run.running ? 0 : undefined}>
@@ -409,7 +447,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
               </Tooltip>
             )}
             {/* Hidden below lg, where the panels themselves are hidden. */}
-            {session.data && (
+            {session.data && !isGroup && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
@@ -517,12 +555,11 @@ export function Chat({ sessionId }: { sessionId: string }) {
                   <Skeleton className="h-20 w-full" />
                 </div>
               ) : shown.length === 0 && !run.running ? (
-                // Without a Daytona key the chat has no computer, and the note above the message box says so.
-                <p className="pt-16 text-center text-balance text-muted-foreground">
-                  {missingSandbox
-                    ? "Ask the agent anything."
-                    : "Ask the agent anything. In this chat it has its own computer: it can run commands, and the files it writes show in Files."}
-                </p>
+                <EmptyChat
+                  members={isGroup ? members : null}
+                  memberName={isMember ? (session.data?.title ?? "This agent") : null}
+                  noComputer={missingSandbox !== null}
+                />
               ) : (
                 <>
                   <TranscriptTop transcript={transcript} />
@@ -537,8 +574,16 @@ export function Chat({ sessionId }: { sessionId: string }) {
                     working={working}
                     approvals={{ open: run.approval, outcomes: run.approvalOutcomes, answer: run.answer }}
                     afterMessage={afterMessage}
-                    actionsFor={parentId ? undefined : actionsFor}
+                    // A group can't be branched or its messages edited yet (ADR-110 §6).
+                    actionsFor={parentId || isGroup ? undefined : actionsFor}
                     replaced={replaced}
+                    given={isMember ? (session.data?.title ?? "This agent") : undefined}
+                    live={
+                      run.speaking && (
+                        // One card per turn, so each starts empty.
+                        <LiveTurn key={`${run.speaking.member_id}-${run.speaking.round}`} turn={run.speaking} />
+                      )
+                    }
                   />
                 </>
               )}
@@ -616,7 +661,15 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </p>
           )}
           {/* The last run stopped (error, Stop, server restart) before the agent replied: offer to pick it up. */}
-          {!run.running && !parentId && session.data?.can_continue && !progress?.resumable && (
+          {!busy && isGroup && session.data?.can_continue && !groupBlock && !missingKey && (
+            <ContinueNote
+              pause={pauseMessage?.role === "group_event" ? pauseMessage : null}
+              text={pauseAt !== null ? pauseText(shown, pauseAt) : ""}
+              onContinue={run.resume}
+            />
+          )}
+          {tooFew && !busy && <TooFewNote members={members} onAdd={() => setMembersOpen(true)} />}
+          {!run.running && !parentId && !isGroup && session.data?.can_continue && !progress?.resumable && (
             <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm">
               <span className="text-muted-foreground">The agent stopped before it finished replying.</span>
               <Button size="sm" variant="outline" onClick={run.resume}>
@@ -664,8 +717,12 @@ export function Chat({ sessionId }: { sessionId: string }) {
               }}
             />
           )}
+          {/* In line for a worker nobody speaks yet, and the note above says so. */}
+          {isGroup && run.running && !run.waitingForWorker && (
+            <SpeakingStrip turn={run.speaking} approval={run.approval} onAnswer={run.answer} />
+          )}
           {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
-          {session.data && !parentId && !agentDeleted && length === 0 && !run.running && (
+          {session.data && !parentId && !isGroup && !agentDeleted && length === 0 && !run.running && (
             <AgentPicker
               editor={agentSettings}
               agentId={session.data.agent_id ?? null}
@@ -673,14 +730,16 @@ export function Chat({ sessionId }: { sessionId: string }) {
               running={busy}
             />
           )}
-          {parentId ? (
+          {parentId && isMember ? (
+            <MemberFooter groupId={parentId} name={session.data?.title ?? "this agent"} />
+          ) : parentId ? (
             <SubagentFooter parentId={parentId} running={run.running} onStop={run.stop} />
           ) : agentDeleted && !run.running ? (
             <AgentDeletedFooter name={session.data?.agent_name ?? null} />
           ) : (
             <Composer
               value={input}
-              blockedReason={missingKey ? `Add your ${missingKey} API key first (API keys, in the sidebar).` : null}
+              blockedReason={keyBlock ?? groupBlock}
               onChange={setInput}
               running={run.running}
               stopping={run.stopping}
@@ -706,18 +765,30 @@ export function Chat({ sessionId }: { sessionId: string }) {
               controls={
                 session.data ? (
                   <>
-                    <ModelPicker
-                      editor={modelSettings}
-                      model={session.data.model}
-                      thinking={session.data.thinking_level}
-                      running={run.running}
-                    />
+                    {/* Each of a group's agents runs on its own model. */}
+                    {!isGroup && (
+                      <ModelPicker
+                        editor={modelSettings}
+                        model={session.data.model}
+                        thinking={session.data.thinking_level}
+                        running={run.running}
+                      />
+                    )}
                     <ApprovalModePicker
                       editor={approvalSettings}
                       mode={session.data.approval_mode ?? "ask"}
                       allowed={session.data.allowed_tools ?? []}
                       running={run.running}
                     />
+                    {isGroup && !groupBlock && (
+                      <WhoAnswers
+                        draft={input}
+                        messages={messages}
+                        members={members}
+                        speaking={run.speaking?.name ?? null}
+                        running={run.running}
+                      />
+                    )}
                   </>
                 ) : (
                   <ControlsSkeleton />
@@ -774,6 +845,34 @@ export function Chat({ sessionId }: { sessionId: string }) {
       {terminalUsed && <TerminalPanel sessionId={sessionId} hidden={!terminalOpen} />}
     </div>
   );
+}
+
+// What an empty chat says: what to do here, and what will happen.
+function EmptyChat({
+  members,
+  memberName,
+  noComputer,
+}: {
+  /** A group's agents (ADR-110); null for any other chat. */
+  members: GroupMember[] | null;
+  /** Whose side of a group this chat is; null when it isn't one. */
+  memberName: string | null;
+  /** Without a Daytona key the chat has no computer, and the note above the message box says so. */
+  noComputer: boolean;
+}) {
+  let text = "Ask the agent anything. In this chat it has its own computer: it can run commands, and the files it writes show in Files.";
+  if (members) {
+    const speakers = members.filter((member) => member.can_speak);
+    // With too few to talk, the note above the message box says what to do.
+    text = speakers.length < MIN_MEMBERS
+      ? "This group can't talk yet."
+      : `${nameList(speakers.map((member) => member.name))} are here. Everyone answers your message in turn; type @ to ask only some of them.`;
+  } else if (memberName) {
+    text = `${memberName} hasn't spoken in its group yet. What it reads and does before each reply shows here.`;
+  } else if (noComputer) {
+    text = "Ask the agent anything.";
+  }
+  return <p className="pt-16 text-center text-balance text-muted-foreground">{text}</p>;
 }
 
 // In place of the composer on a subagent's chat: why there is nothing to type, where to go, and Stop while it runs.

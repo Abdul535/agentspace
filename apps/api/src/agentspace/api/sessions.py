@@ -541,7 +541,7 @@ async def queue_prompt(
     run is queued.
     """
     if session.kind == "group":
-        return await queue_group(body, session, store, runs, settings)
+        return await queue_group(body, session, store, runs)
     prompt = await prompt_message(body, store)
     if body.mentions:
         prompt = await with_mentions(prompt, body.mentions, session, store, settings, sandboxes)
@@ -552,18 +552,13 @@ async def queue_prompt(
 
 
 async def queue_group(
-    body: MessageCreate | None, session: SessionRow, store: SessionStore, runs: RunManager, settings: Settings
+    body: MessageCreate | None, session: SessionRow, store: SessionStore, runs: RunManager
 ) -> QueuedRun:
     """Queue a group's run (ADR-110) on a new message, or on what is left to say when `body` is None.
 
-    403 while groups are off, 409 `group_too_small` with fewer than two agents left, 422 for a message that isn't
+    409 `group_too_small` with fewer than two agents left, 422 for a message that isn't
     plain text or when there is nothing to continue.
     """
-    if not settings.groups_enabled:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            refusal("groups_off", "Group chats are turned off on this server. You can still read this one."),
-        )
     if body is not None and (body.images or body.mentions):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -652,12 +647,10 @@ def nothing_to_continue(messages: list[AgentMessage]) -> str | None:
     return "Nothing to continue: the transcript is empty or already ends with the agent's reply."
 
 
-async def queue_continue(
-    session: RunnableSessionDep, store: StoreDep, runs: RunsDep, settings: SettingsDep
-) -> QueuedRun:
+async def queue_continue(session: RunnableSessionDep, store: StoreDep, runs: RunsDep) -> QueuedRun:
     """Queue a run on the transcript as it is; 422 if there is nothing to continue."""
     if session.kind == "group":
-        return await queue_group(None, session, store, runs, settings)
+        return await queue_group(None, session, store, runs)
     return await queue_run(runs, session, store, "continue", refuse=nothing_to_continue)
 
 

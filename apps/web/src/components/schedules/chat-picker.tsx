@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronsUpDown, GitBranch, LoaderCircle } from "lucide-react";
+import { ChevronsUpDown, GitBranch, LoaderCircle, Users } from "lucide-react";
 import { useState } from "react";
 
 import { LoadError } from "@/components/load-error";
@@ -97,9 +97,18 @@ function ChatOptions({ picked, onPick }: { picked?: string; onPick: (chat: Sessi
         {chats.data && chats.data.length > 0 && (
           <CommandGroup>
             {chats.data.map((chat) => (
-              <CommandItem key={chat.id} value={chat.id} data-checked={chat.id === picked} onSelect={() => onPick(chat)}>
+              <CommandItem
+                key={chat.id}
+                value={chat.id}
+                data-checked={chat.id === picked}
+                // The API refuses a group (ADR-110), so it says why here instead of after the form is sent.
+                disabled={chat.kind === "group"}
+                onSelect={() => onPick(chat)}
+              >
+                {chat.kind === "group" && <Users aria-label="Group" strokeWidth={1.5} />}
                 {chat.branched_at != null && <GitBranch aria-label="Branch" strokeWidth={1.5} />}
                 <span className="min-w-0 flex-1 truncate">{chat.title ?? UNTITLED_CHAT}</span>
+                {chat.kind === "group" && <span className="shrink-0 text-xs">Groups can&apos;t be scheduled yet</span>}
               </CommandItem>
             ))}
           </CommandGroup>

@@ -140,7 +140,6 @@ row, as a subagent's does, so it never waits in the queue and can't deadlock.
 - Live events: `member_turn_start`, `member_turn_update` (tool, step, open question) and `member_turn_end`. The words as
   they are written come from the member's own event stream, which already exists.
 - Refused on a group with a clear reason: model and thinking switches, compact, undo, branch, playbooks, schedules.
-- While `AGENTSPACE_GROUPS_ENABLED` is off, making a group and writing to one are a 403 `groups_off`; reading still works.
 
 ### 7. What the user sees
 - **New group** beside New chat: pick agents (name and description), an optional name. Create is disabled under 2, and
@@ -160,9 +159,11 @@ and branching; subagents and background tasks started by a member; group notes; 
 transcript; agents messaging each other outside a group. `next_turn` is the one place a lead or router would plug in.
 
 ### 9. Build order
-1. **Backend**, behind `AGENTSPACE_GROUPS_ENABLED` (off): migration, `next_turn`, the group run, the API, tests. An old
-   worker would run a group as a plain chat, so workers are deployed before the switch goes on.
-2. **Web app**, checked in the preview, then the switch goes on.
+1. **Backend**: migration, `next_turn`, the group run, the API, tests.
+2. **Web app**, checked in the preview.
+
+Groups are always on, with no switch (the owner's call, 2026-12-29). An old worker would run a group as a plain chat,
+but none can meet one: `infra/scripts/deploy.sh` retires every old worker before it rolls the API that makes groups.
 
 Evals (ADR-066), graded on state: *only the mentioned agent answers*; *a writer hands its file to a reviewer, who fixes
 it*; *a group with nothing left to say settles before the cap*. The runner learns to set up a group.

@@ -112,8 +112,6 @@ def eval_server(run_dir: Path, signin: SignIn, oracle_dir: Path, settings: Setti
         # `tools-truthful` check what the agent says about a tool it doesn't have.
         "AGENTSPACE_ENABLE_WEB_TOOLS": "false",
         "AGENTSPACE_EMBEDDED_WORKER": "true",
-        # Tasks with a `[[group]]` (ADR-110) run whether or not dev has group chats on yet.
-        "AGENTSPACE_GROUPS_ENABLED": "true",
         "AGENTSPACE_LOCAL_PREVIEW_ORIGIN": f"http://localhost:{port}",
         # The to-do MCP server (ADR-107), which the eval API serves itself.
         "AGENTSPACE_TODO_MCP_URL": f"http://127.0.0.1:{port}/todo-mcp/mcp",

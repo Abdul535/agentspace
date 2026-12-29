@@ -12,17 +12,17 @@ import type { ApprovalDecision, ApprovalEnd, ApprovalRequest } from "@/lib/api/c
 const NOTE_MAX = 2000;
 
 // What the tool call would do, as the user should read it before allowing: bash's command, web_fetch's URL, else its inputs.
-function describe(request: ApprovalRequest): { label: string; body: string } {
+function describe(request: ApprovalRequest, who: string): { label: string; body: string } {
   const command = request.arguments.command;
   if (request.tool_name === "bash" && typeof command === "string") {
-    return { label: "The agent wants to run this command", body: command };
+    return { label: `${who} wants to run this command`, body: command };
   }
   const url = request.arguments.url;
   if (request.tool_name === "web_fetch" && typeof url === "string") {
     // Anything in the URL reaches that site, so the user reads all of it before allowing.
-    return { label: "The agent wants to open this page from our server", body: url };
+    return { label: `${who} wants to open this page from our server`, body: url };
   }
-  return { label: `The agent wants to call ${request.tool_name} with`, body: JSON.stringify(request.arguments, null, 2) };
+  return { label: `${who} wants to call ${request.tool_name} with`, body: JSON.stringify(request.arguments, null, 2) };
 }
 
 // Whether the user is typing in a field right now, so a card that appears mid-sentence leaves their focus alone.
@@ -49,13 +49,16 @@ export function ApprovalCard({
   request,
   onAnswer,
   alwaysScope = "in this chat",
+  who = "The agent",
 }: {
   request: ApprovalRequest;
   onAnswer: (decision: ApprovalDecision, note?: string) => Promise<void>;
   /** Where "Always allow" applies, as it reads after the tool's name: this chat, or a subagent's own chat. */
   alwaysScope?: string;
+  /** Who asks: in a group, the member's name (ADR-110). */
+  who?: string;
 }) {
-  const { label, body } = describe(request);
+  const { label, body } = describe(request, who);
   const timeLeft = useTimeLeft(request.expires_at);
   // Which answer is on its way, so its button spins and the others wait; null when none is.
   const [sending, setSending] = useState<ApprovalDecision | null>(null);
@@ -118,7 +121,7 @@ export function ApprovalCard({
     >
       {/* Said aloud as the card appears, since focus may stay where the user was typing. */}
       <p role="alert" className="sr-only">
-        The agent is waiting for your answer: allow or deny {request.tool_name}.
+        {who} is waiting for your answer: allow or deny {request.tool_name}.
       </p>
       <p className="flex items-center gap-1.5 text-xs text-pretty">
         <ShieldAlert className="size-3.5 shrink-0 text-link" />

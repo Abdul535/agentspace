@@ -15,11 +15,13 @@ import {
   LayoutGrid,
   Plug,
   Search,
+  Users,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import { useId, useState } from "react";
 
+import { NewGroupButton } from "@/components/groups/new-group-dialog";
 import { LoadError } from "@/components/load-error";
 import { Logo } from "@/components/logo";
 import { NewSessionButton } from "@/components/new-session-button";
@@ -78,7 +80,10 @@ export function SessionSidebar() {
         </Link>
         <ThemeToggle />
       </div>
-      <NewSessionButton className="w-full" />
+      <div className="flex gap-2">
+        <NewSessionButton className="min-w-0 flex-1" />
+        <NewGroupButton className="min-w-0 flex-1" />
+      </div>
       <div className="relative">
         <span className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground">
           <SwapIcon shown={!searching}>
@@ -135,6 +140,7 @@ export function SessionSidebar() {
               {chat.branched_at != null && (
                 <GitBranch aria-label="Branch" className="size-3.5 shrink-0" strokeWidth={1.5} />
               )}
+              {chat.kind === "group" && <Users aria-label="Group" className="size-3.5 shrink-0" strokeWidth={1.5} />}
               <span className="min-w-0 flex-1 truncate">{chat.title ?? UNTITLED_CHAT}</span>
               {waiting.has(chat.id) ? (
                 // The run waits on the user (ADR-039): a hand, not a spinner, since nothing moves until they answer.
