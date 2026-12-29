@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import socket
 import threading
 import time
@@ -421,10 +422,11 @@ def make_key(client: TestClient, name: str = "Claude Code", headers: dict[str, s
     return response.json()
 
 
-def ask(url: str, key: str, sender: str = "203.0.113.7") -> httpx.Response:
+def ask(url: str, key: str, sender: str = "203.0.113.7", method: str = "tools/list", **params: Any) -> httpx.Response:
     """One MCP request with `key`, as Caddy passes it on from `sender`."""
     headers = {"Authorization": f"Bearer {key}", "Accept": "application/json", "X-Forwarded-For": sender}
-    return httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, headers=headers)
+    message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    return httpx.post(url, json=message, headers=headers)
 
 
 def at_once(count: int, action: Callable[[int], int]) -> list[int]:
@@ -594,3 +596,88 @@ def test_a_full_list_says_so(client: TestClient, todo_url: str, monkeypatch: pyt
     failed, text = call(todo_url, key, "add_todo", title="three")
     assert failed and "full" in text
     assert client.post("/quicktest/todos", json={"title": "three"}).status_code == 409
+
+
+# --- Resources and prompts, for the user's own programs (ADR-109) -----------------------------------------------------
+
+
+def read(url: str, key: str, uri: str) -> Any:
+    """What the resource at `uri` holds."""
+    (content,) = ask(url, key, method="resources/read", uri=uri).json()["result"]["contents"]
+    assert content["uri"] == uri and content["mimeType"] == "application/json"
+    return json.loads(content["text"])
+
+
+def refusal(response: httpx.Response) -> str:
+    """The message of a request refused as the caller's mistake (JSON-RPC "invalid params")."""
+    error = response.json()["error"]
+    assert error["code"] == -32602, error
+    return error["message"]
+
+
+def test_the_open_and_the_finished_list_can_be_attached(client: TestClient) -> None:
+    url, key = client.get("/todo-keys").json()["url"], make_key(client)["key"]
+    _, milk = call(url, key, "add_todo", title="buy milk")
+    _, bread = call(url, key, "add_todo", title="buy bread")
+    _, bread = call(url, key, "update_todo", todo_id=bread["id"], done=True)
+
+    listed = ask(url, key, method="resources/list").json()["result"]["resources"]
+    assert [resource["uri"] for resource in listed] == ["todos://open", "todos://done"]
+    assert read(url, key, "todos://open") == {"todos": [milk], "next_cursor": None}
+    assert read(url, key, "todos://done") == {"todos": [bread], "next_cursor": None}
+
+
+def test_a_long_list_is_cut_and_says_where_to_read_on(
+    client: TestClient, todo_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agentspace.todo_mcp.server.MAX_ATTACHED", 2)
+    key = make_key(client)["key"]
+    for title in ("one", "two", "three"):
+        call(todo_url, key, "add_todo", title=title)
+    attached = read(todo_url, key, "todos://open")
+    assert [todo["title"] for todo in attached["todos"]] == ["one", "two"]
+    _, rest = call(todo_url, key, "list_todos", done=False, cursor=attached["next_cursor"])
+    assert [todo["title"] for todo in rest["todos"]] == ["three"]
+
+
+def test_attaching_never_reaches_another_users_todos(signed_in: TestClient, todo_url: str) -> None:
+    alice, bob = (make_key(signed_in, headers=auth(make_token(sub=name)))["key"] for name in ("alice", "bob"))
+    _, todo = call(todo_url, alice, "add_todo", title="alice's")
+    assert read(todo_url, alice, "todos://open")["todos"] == [todo]
+    assert read(todo_url, bob, "todos://open")["todos"] == []
+
+
+@pytest.mark.parametrize("uri", ["todos://nope", "todos://open/", "todos://a%00b", "file:///etc/passwd"])
+def test_a_resource_that_is_not_there_is_the_callers_mistake(client: TestClient, todo_url: str, uri: str) -> None:
+    refusal(ask(todo_url, make_key(client)["key"], method="resources/read", uri=uri))
+
+
+def test_the_prompts_name_only_tools_the_server_has(client: TestClient, todo_url: str) -> None:
+    key = make_key(client)["key"]
+    tools = {tool["name"] for tool in ask(todo_url, key).json()["result"]["tools"]}
+    prompts = ask(todo_url, key, method="prompts/list").json()["result"]["prompts"]
+    assert {prompt["name"] for prompt in prompts} == {"plan_my_day", "save_open_points", "tidy_list"}
+    for prompt in prompts:
+        # Each can be picked as it is: a program may offer no way to fill in an argument.
+        assert not any(argument["required"] for argument in prompt.get("arguments") or [])
+        (message,) = ask(todo_url, key, method="prompts/get", name=prompt["name"]).json()["result"]["messages"]
+        named = set(re.findall(r"\b[a-z]+_todos?\b", message["content"]["text"]))
+        assert message["role"] == "user" and named and named <= tools
+
+
+def test_plan_my_day_takes_how_many(client: TestClient, todo_url: str) -> None:
+    key = make_key(client)["key"]
+
+    def plan(how_many: str) -> httpx.Response:
+        """The prompt for that many."""
+        return ask(todo_url, key, method="prompts/get", name="plan_my_day", arguments={"how_many": how_many})
+
+    assert "at most 10 " in plan("10").json()["result"]["messages"][0]["content"]["text"]
+    for wrong in ("0", "11", "-1", "two", "", "\u00b2", "9" * 5000):
+        assert "from 1 to 10" in refusal(plan(wrong))
+
+
+@pytest.mark.parametrize("method", ["resources/list", "resources/read", "prompts/list", "prompts/get"])
+def test_resources_and_prompts_need_a_key_too(todo_url: str, method: str) -> None:
+    refused = ask(todo_url, new_key(), method=method, uri="todos://open", name="tidy_list")
+    assert refused.status_code == 401 and "result" not in refused.text

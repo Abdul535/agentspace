@@ -1,5 +1,8 @@
 """The to-do MCP server (ADR-107): create, read, update and delete the user's to-dos, over streamable HTTP.
 
+Beside the tools, which the agent calls, it has resources, to-dos the user attaches to a message, and prompts, requests
+the user picks (`prompts.py`); both are for the user's own programs (ADR-109).
+
 Its own process beside the API and the worker, on the same image and database:
 `uvicorn --factory agentspace.todo_mcp.server:create_app`. Built on the official MCP SDK. Every MCP request carries a
 random key (`keys.py`), which says whose to-dos it may touch. It keeps nothing in memory between requests but a copy of
@@ -11,16 +14,18 @@ the internet for the user's own programs, such as a coding agent (ADR-108). Requ
 
 import hashlib
 import ipaddress
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any, override
 
 import httpx
+from mcp.server.context import ServerRequestContext
+from mcp.server.extension import ResourceProvider
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import ReadResourceRequestParams, ReadResourceResult, Resource, TextResourceContents, ToolAnnotations
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -38,6 +43,7 @@ from agentspace.sentry import start_sentry
 from agentspace.session.db import create_engine, session_factory
 from agentspace.session.models import TodoRow
 from agentspace.todo_mcp.keys import user_for_key
+from agentspace.todo_mcp.prompts import add_prompts
 from agentspace.todos import Title
 
 MAX_BODY_BYTES = 64 * 1024
@@ -47,6 +53,11 @@ INSTRUCTIONS = (
     "The user's own to-do list. It is saved for good and shared by all their chats and coding agents. "
     "It is not a place for your plan of the current job."
 )
+
+JSON = "application/json"
+
+MAX_ATTACHED = 100
+"""The most to-dos in an attached list, as in one page of `list_todos`: it goes into the conversation whole."""
 
 type DbFactory = async_sessionmaker[AsyncSession]
 
@@ -81,18 +92,73 @@ def _missing(todo_id: str) -> ToolError:
     return ToolError(f"There is no to-do with the id '{todo_id}'. Call list_todos to see the current ones.")
 
 
-def _user_id(ctx: Context) -> str:
+def _user_id(ctx: Context | ServerRequestContext[Any, Any]) -> str:
     """Whose request this is, as `RequireKey` noted on it."""
-    request = ctx.request_context.request
+    request = ctx.request_context.request if isinstance(ctx, Context) else ctx.request
     if request is None:
-        raise RuntimeError("The to-do tools need an HTTP request, which carries the key.")
+        raise RuntimeError("The to-do server needs an HTTP request, which carries the key.")
     return request.state.user_id
 
 
+class TodoLists(ResourceProvider):
+    """The user's open and finished to-dos, each a list they can attach to a message.
+
+    A provider, not `@server.resource`: a resource with a fixed address isn't told whose request it answers, and one
+    with a variable in its address isn't in the list that programs show.
+    """
+
+    identifier = "agentspace/todo-lists"
+
+    LISTS = (
+        Resource(
+            uri="todos://open",
+            name="open",
+            title="Open to-dos",
+            description=f"The user's to-dos that aren't done yet, the oldest {MAX_ATTACHED}.",
+            mime_type=JSON,
+        ),
+        Resource(
+            uri="todos://done",
+            name="done",
+            title="Finished to-dos",
+            description=f"The user's to-dos that are done, the oldest {MAX_ATTACHED}.",
+            mime_type=JSON,
+        ),
+    )
+
+    def __init__(self, db_factory: DbFactory) -> None:
+        self.db_factory = db_factory
+
+    @override
+    async def list_resources(self, ctx: ServerRequestContext[Any, Any]) -> Sequence[Resource]:
+        """Both lists, the same for everyone; only their contents are the user's."""
+        return self.LISTS
+
+    @override
+    async def read_resource(
+        self, ctx: ServerRequestContext[Any, Any], params: ReadResourceRequestParams
+    ) -> ReadResourceResult | None:
+        """The list at `params.uri` as `list_todos` gives it; None when it isn't one of ours."""
+        if params.uri not in {resource.uri for resource in self.LISTS}:
+            return None
+        async with self.db_factory() as db:
+            rows, next_cursor = await todos.page_of_todos(
+                db, _user_id(ctx), limit=MAX_ATTACHED, done=params.uri == "todos://done"
+            )
+        # The cursor works in `list_todos` too, so an agent given a cut list can read on.
+        page = TodoPage(todos=[_shown(row) for row in rows], next_cursor=next_cursor)
+        return ReadResourceResult(
+            contents=[TextResourceContents(uri=params.uri, mime_type=JSON, text=page.model_dump_json())]
+        )
+
+
 def build_server(db_factory: DbFactory) -> MCPServer:
-    """The MCP server with its five tools, which open their DB sessions from `db_factory`."""
+    """The MCP server with its tools, resources and prompts, which open their DB sessions from `db_factory`."""
     # log_level=None: the SDK leaves logging to the process.
-    server = MCPServer("agentspace to-dos", instructions=INSTRUCTIONS, log_level=None)
+    server = MCPServer(
+        "agentspace to-dos", instructions=INSTRUCTIONS, log_level=None, extensions=[TodoLists(db_factory)]
+    )
+    add_prompts(server)
 
     # TS: a decorator wraps the function below it, here `server.tool(...)(add_todo)`: the SDK turns its parameters into
     # the tool's JSON schema, its docstring into the description, and checks every call's arguments against them.

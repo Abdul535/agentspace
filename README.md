@@ -59,7 +59,8 @@ Agent runs are queued by the API and driven by a worker. In dev the worker runs 
 
 To give agents the user's to-do list, run `pnpm dev:todo-mcp` next to the API (one port up, `8001`) and click
 **Add to-do list** on the MCP page (ADR-107). The same page makes a key and the setup command for your own coding agent,
-such as Claude Code (ADR-108).
+such as Claude Code (ADR-108). In Claude Code, type `/todos` for its ready-made prompts and `@todos` to attach your open
+or finished to-dos to a message (ADR-109).
 
 ## How it works
 

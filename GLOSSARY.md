@@ -28,7 +28,8 @@ A process (or the API itself, in dev) that takes queued runs oldest first and dr
 
 Our own MCP server (ADR-107): tools to add, list, read, update and delete the user's saved to-dos (the `todos` table),
 let in by a random key. Added on the MCP page as `todos` for the user's agents; the same page makes named keys for their
-own coding agents, which come in through its public address (ADR-108). Not the `todo` tool, which is the agent's plan for
+own coding agents, which come in through its public address (ADR-108). For those programs it also has prompts, requests
+picked as slash commands, and resources, the open and the finished list to attach to a message (ADR-109). Not the `todo` tool, which is the agent's plan for
 one chat (ADR-042). Code: `apps/api/src/agentspace/todo_mcp/`, locally `pnpm dev:todo-mcp`.
 
 ## Subagent
