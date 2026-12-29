@@ -1,8 +1,10 @@
 """MCP (ADR-017): our stdio client, tool wrapping, per-session connections and the settings routes."""
 
 import asyncio
+import contextlib
+import gc
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from agentspace.ai.messages import ImageContent, TextContent, ToolCall
 from agentspace.ai.providers.fake import FakeProvider, text_reply, tool_reply
 from agentspace.config import Settings
 from agentspace.main import create_app
-from agentspace.mcp.client import CallToolResult, McpError
+from agentspace.mcp.client import CallToolResult, McpError, StdioClient
 from agentspace.mcp.manager import McpManager, StdioServer, connect
 from agentspace.mcp.tools import McpArgs, McpTool, convert_result, cut_middle, mcp_tool_name
 from agentspace.workspace import Workspace
@@ -111,6 +113,58 @@ async def test_a_command_that_does_not_exist_is_an_mcp_error(where: Where) -> No
     # Here the start fails at once; in a sandbox the shell's `exec` fails, and its stderr says why.
     with pytest.raises(McpError, match=r"Could not start|exited with code 127[^$]*not found"):
         await connect(where.workspace, missing)
+
+
+class ExitedProcess:
+    """A `Process` that exited before anything was written to it."""
+
+    def __init__(self, code: int | None, stdout_closed: bool) -> None:
+        """`code` is its exit code; None when its sandbox stopped. `stdout_closed`: the reader sees the end first."""
+        self._code = code
+        self._stdout_closed = asyncio.Event()
+        if stdout_closed:
+            self._stdout_closed.set()
+
+    async def lines(self) -> AsyncIterator[bytes]:
+        """Nothing, until its stdout closes."""
+        await self._stdout_closed.wait()
+        for line in ():
+            yield line
+
+    async def write(self, data: bytes) -> None:
+        """Refused a moment later, as by a pipe whose other end is gone."""
+        await asyncio.sleep(0.01)
+        raise ConnectionError("The program's terminal is closed.")
+
+    async def wait(self) -> int | None:
+        """The exit code."""
+        return self._code
+
+    async def stderr_tail(self) -> str:
+        """What a shell says of a command it can't find."""
+        return "exec: nope: not found"
+
+    def keep_awake(self) -> contextlib.AbstractAsyncContextManager[None]:
+        """Nothing to keep awake."""
+        return contextlib.nullcontext()
+
+    async def kill(self) -> None:
+        """Close its stdout."""
+        self._stdout_closed.set()
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"), [(127, "exited with code 127[^$]*not found"), (None, "computer stopped or restarted")]
+)
+@pytest.mark.parametrize("stdout_closed", [False, True])
+async def test_a_server_gone_before_the_first_message_says_why(
+    code: int | None, reason: str, stdout_closed: bool
+) -> None:
+    # The write and the reader can each be the first to notice. Either way the exit code is told, and told once: an
+    # error left on a future nobody awaits would reach asyncio's handler, which fails the test.
+    with pytest.raises(McpError, match=reason):
+        await StdioClient(ExitedProcess(code, stdout_closed), "gone").start()
+    gc.collect()
 
 
 async def test_the_server_gets_only_safe_variables_plus_its_own_env(

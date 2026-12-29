@@ -161,11 +161,13 @@ async def test_a_users_first_run_makes_their_session_and_later_runs_reuse_it(db_
 async def test_two_first_runs_at_once_both_end_up_on_the_first_saved_session(db_factory: Any) -> None:
     fake = FakeComposio()
     fake.gates = {1: asyncio.Event(), 2: asyncio.Event()}
-    first, second = (asyncio.create_task(composio(db_factory, fake).server_for("u1")) for _ in range(2))
+    runs = {asyncio.create_task(composio(db_factory, fake).server_for("u1")) for _ in range(2)}
     while len(fake.created) < 2:  # both found no row and asked Composio
         await asyncio.sleep(0.01)
     fake.gates[1].set()
-    saved_first = await first  # its session is saved before the other's answer comes
+    # Whichever run asked first gets its answer, and its session is saved before the other's answer comes.
+    [first], [second] = await asyncio.wait(runs, return_when=asyncio.FIRST_COMPLETED)
+    saved_first = await first
     fake.gates[2].set()
     later = await second
     assert saved_first is not None and later == saved_first and later.url == mcp_url("trs_1")

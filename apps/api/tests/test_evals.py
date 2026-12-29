@@ -485,19 +485,23 @@ def test_trials_run_side_by_side_and_come_back_in_task_order() -> None:
     started = threading.Barrier(len(tasks), timeout=10)
     finish_order = [tasks[2].name, tasks[0].name, tasks[1].name]
     turn = threading.Condition()
-    done: list[str] = []
+    reported: list[str] = []
 
     def run_one(task: Any) -> TrialResult:
         started.wait()
         with turn:
-            # Finish in a different order from the tasks', so the results' order is the runner's doing.
-            turn.wait_for(lambda: finish_order[len(done)] == task.name, timeout=10)
-            done.append(task.name)
-            turn.notify_all()
+            # Finish in a different order from the tasks', so the results' order is the runner's doing. A trial ends
+            # only once the one before it was reported: two ending together could be reported either way round.
+            turn.wait_for(lambda: finish_order[len(reported)] == task.name, timeout=10)
         return result_of(task.name)
 
-    reported: list[str] = []
-    results = run_trials(tasks, run_one, 3, lambda result: reported.append(result.task))
+    def report(result: TrialResult) -> None:
+        """Note the result and let the next trial end."""
+        with turn:
+            reported.append(result.task)
+            turn.notify_all()
+
+    results = run_trials(tasks, run_one, 3, report)
     assert reported == finish_order
     assert [result.task for result in results] == [task.name for task in tasks]
 

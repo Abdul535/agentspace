@@ -193,12 +193,15 @@ class HostShell:
         """Its exit code once it exited (128 + n when signal n killed it)."""
         _running.add(self)
         # TS: like a worker thread: a blocking read loop that doesn't hold up any event loop.
-        threading.Thread(target=self._read, name="host-shell", daemon=True).start()
+        self._reader = threading.Thread(target=self._read, name="host-shell", daemon=True)
 
     def attach(self, connection: "HostTerminal") -> None:
-        """Send the shell's output to `connection` from now on."""
+        """Send the shell's output to `connection` from now on; the first one gets it from the start."""
         with self._lock:
             self._connections.append(connection)
+            # Read only once somebody listens: on a busy machine the first prompt was read, and lost, before that.
+            if self._reader.ident is None:
+                self._reader.start()
 
     def detach(self, connection: "HostTerminal") -> None:
         """Stop sending output to `connection`."""

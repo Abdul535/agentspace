@@ -196,6 +196,10 @@ class StdioClient(McpClient):
             raise
         finally:
             self.pending.pop(request_id, None)
+            # When the write failed, the reader may have failed this future too, and nobody awaits it: take its error,
+            # or asyncio logs it as never retrieved.
+            if future.done() and not future.cancelled():
+                future.exception()
         if not isinstance(result, dict):
             raise McpError(f"{method} returned {type(result).__name__}, not an object")
         return result
@@ -218,10 +222,13 @@ class StdioClient(McpClient):
             try:
                 await self.process.write(line.encode())
             except ConnectionError as exc:
-                # The pipe is gone (a stopped sandbox often shows it only here). Killing it ends the reader, which
-                # fails every other waiting call with the same reason; the next call reconnects.
+                # The pipe is gone: the server just exited (a command not found does at once), or its sandbox stopped,
+                # which often shows only here. Asked before `closed` is set, so the reader still explains an exit too.
+                reason = await self._explain_exit(unknown=LOST_MESSAGE)
+                # Killing it ends the reader, which fails every other waiting call with the same reason; the next call
+                # reconnects.
                 self.closed = True
-                self.exit_message = self.exit_message or LOST_MESSAGE
+                self.exit_message = self.exit_message or reason
                 await self.process.kill()
                 raise McpError(self.exit_message) from exc
 
@@ -250,13 +257,16 @@ class StdioClient(McpClient):
                 if not future.done():
                     future.set_exception(error)
 
-    async def _explain_exit(self) -> str:
-        """Why stdout ended: the exit code and the end of stderr, or that the sandbox's connection was lost."""
+    async def _explain_exit(
+        self, unknown: str = "The MCP server closed its output. It starts again on the next call."
+    ) -> str:
+        """Why the server is gone: its exit code and the end of stderr, or that the sandbox's connection was lost;
+        `unknown` when it hasn't ended."""
         try:
             async with asyncio.timeout(EXIT_WAIT_S):
                 code = await self.process.wait()
         except TimeoutError:
-            return "The MCP server closed its output. It starts again on the next call."
+            return unknown
         if code is None:
             return LOST_MESSAGE
         text = f"The MCP server exited with code {code}"

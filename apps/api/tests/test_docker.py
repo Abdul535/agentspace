@@ -208,8 +208,9 @@ async def test_a_terminal_is_a_real_one_and_closing_it_ends_what_runs_in_it(name
     assert await output(box, "cat size where shell secret", "/tmp") == "31 97\n/tmp\n/usr/bin/zsh\ntwo\nlines"
 
     await terminal.resize(TerminalSize(120, 40))
-    await terminal.send(b"stty size > size2\n")
-    await until("grep -q '40 120' /tmp/size2", box)
+    # `docker exec` passes the new size on a moment later, so the shell looks until it has arrived.
+    await terminal.send(b'until [ "$(stty size)" = "40 120" ]; do sleep 0.1; done; touch resized\n')
+    await until("test -e /tmp/resized", box)
 
     await terminal.kill()
     assert await output(box, "pgrep -x zsh || echo none") == "none"

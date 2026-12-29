@@ -481,7 +481,9 @@ async def test_exec_returns_when_a_background_child_holds_the_output_and_kills_i
     assert code == 0
     assert time.monotonic() - started < 15  # not held open until the child's 30 s are up
     assert (tmp_path / "o.log").read_text() == "hi\n"
-    assert await sh(ws, "kill -0 $(cat child.pid) 2>/dev/null && echo ALIVE || echo DEAD", tmp_path) == "DEAD\n"
+    # A killed process is there until the system reaps it, a moment on a busy machine; the child itself lives 30 s.
+    gone = "for _ in $(seq 100); do kill -0 $(cat child.pid) 2>/dev/null || { echo DEAD; exit; }; sleep 0.1; done"
+    assert await sh(ws, f"{gone}; echo ALIVE", tmp_path) == "DEAD\n"
 
 
 # --- spawn: a long-running program, talked to both ways (ADR-036) ----------------------------------------------------
