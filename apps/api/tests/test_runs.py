@@ -22,6 +22,7 @@ from fakes import use_fakes
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.types import Message, Receive, Scope, Send
 from transcript import transcript
 
 import agentspace.run_log
@@ -228,8 +229,34 @@ def open_gate_soon(provider: GatedProvider) -> Callable[[], object]:
     return later
 
 
+def open_gate_when_sent(
+    text: bytes, provider: GatedProvider, monkeypatch: pytest.MonkeyPatch, *, by: TestClient, runs_on: TestClient
+) -> None:
+    """Let the reply finish once the server `by` has sent `text`, however slow the machine; `runs_on` drives the run."""
+    loop = portal(runs_on).call(asyncio.get_running_loop)
+    app = cast(FastAPI, by.app)
+    stack = app.middleware_stack
+    assert stack is not None
+
+    async def watched(scope: Scope, receive: Receive, send: Send) -> None:
+        """The app, with an eye on what it sends."""
+
+        async def sent(message: Message) -> None:
+            """Pass the message on, then open the gate if it is the one."""
+            await send(message)
+            if text in message.get("body", b""):
+                # The two servers have a loop each, and the gate may only be touched from the run's.
+                loop.call_soon_threadsafe(provider.gate.set)
+
+        await stack(scope, receive, sent)
+
+    monkeypatch.setattr(app, "middleware_stack", watched)
+    # If it is never sent, the test must fail on its own assertion instead of hanging.
+    loop.call_soon_threadsafe(loop.call_later, 10, provider.gate.set)
+
+
 def test_a_late_client_gets_a_snapshot_with_the_partial_reply_then_live_events(
-    client: TestClient, provider: GatedProvider
+    client: TestClient, provider: GatedProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     session_id = client.post("/sessions", json={}).json()["id"]
     post = in_background(lambda: client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}))
@@ -237,7 +264,7 @@ def test_a_late_client_gets_a_snapshot_with_the_partial_reply_then_live_events(
     assert client.get(f"/sessions/{session_id}").json()["running"] is True
 
     # The GET below blocks until the run ends, so the gate opens from the app's event loop.
-    portal(client).start_task_soon(open_gate_soon(provider))
+    open_gate_when_sent(b"run_snapshot", provider, monkeypatch, by=client, runs_on=client)
     events = sse_events(client.get(f"/sessions/{session_id}/events").text)
     post["thread"].join(5)
 
@@ -702,14 +729,14 @@ def test_a_quiet_stream_gets_a_heartbeat_comment(
     # FastAPI sends `: ping` after 15 s of silence; shortened here so the test is quick.
     monkeypatch.setattr(fastapi.routing, "_PING_INTERVAL", 0.05)
     session_id = client.post("/sessions", json={}).json()["id"]
-    portal(client).start_task_soon(open_gate_soon(provider))
+    open_gate_when_sent(b": ping", provider, monkeypatch, by=client, runs_on=client)
     body = client.post(f"/sessions/{session_id}/messages", json={"content": "hi"}).text
     assert ": ping" in body.splitlines()
     assert sse_events(body)[-1]["reason"] == "done"
 
 
 def test_another_server_can_watch_steer_and_report_a_run(
-    servers: tuple[TestClient, TestClient], provider: GatedProvider
+    servers: tuple[TestClient, TestClient], provider: GatedProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, b = servers
     session_id = a.post("/sessions", json={}).json()["id"]
@@ -722,7 +749,7 @@ def test_another_server_can_watch_steer_and_report_a_run(
     # B's steer reaches A through A's control Stream.
     assert b.post(f"/sessions/{session_id}/steer", json={"content": "shorter please"}).status_code == 202
 
-    portal(a).start_task_soon(open_gate_soon(provider))
+    open_gate_when_sent(b"run_snapshot", provider, monkeypatch, by=b, runs_on=a)
     events = sse_events(b.get(f"/sessions/{session_id}/events").text)
     post["thread"].join(5)
 
