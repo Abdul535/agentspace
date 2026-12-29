@@ -752,6 +752,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp-servers/todo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Todo Server
+         * @description Give the caller's agents our to-do server (ADR-107), with a new random key only they have.
+         *
+         *     Calling it again returns the one they have. 404 when this agentspace doesn't run the server; 409 when another of
+         *     the caller's servers has its name. No admin token: nothing the caller chose is saved or run.
+         */
+        post: operations["add_todo_server_mcp_servers_todo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mcp-servers/{server_id}": {
         parameters: {
             query?: never;
@@ -885,7 +908,7 @@ export interface paths {
         put?: never;
         /**
          * Create Todo
-         * @description Add a todo for the caller, not done yet.
+         * @description Add a todo for the caller, not done yet; 409 when their list is full.
          */
         post: operations["create_todo_quicktest_todos_post"];
         delete?: never;
@@ -960,6 +983,51 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/todo-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Todo Keys
+         * @description The caller's keys, oldest first.
+         */
+        get: operations["list_todo_keys_todo_keys_get"];
+        put?: never;
+        /**
+         * Create Todo Key
+         * @description Make a key and return it this once. 409 when the name is taken or the caller has too many; 404 when this
+         *     agentspace doesn't open its to-do server to the outside.
+         */
+        post: operations["create_todo_key_todo_keys_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/todo-keys/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Todo Key
+         * @description End a key at once; the to-dos stay.
+         */
+        delete: operations["delete_todo_key_todo_keys__key_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2221,6 +2289,8 @@ export interface components {
             runs_in_sandbox: boolean;
             /** Admin Token Set */
             admin_token_set: boolean;
+            /** Todo Offered */
+            todo_offered: boolean;
             /** Servers */
             servers: components["schemas"]["McpServerPublic"][];
         };
@@ -2251,6 +2321,8 @@ export interface components {
             /** Header Names */
             header_names: string[];
             sign_in?: components["schemas"]["McpSignInPublic"] | null;
+            /** Is Todo */
+            is_todo: boolean;
             /** Enabled */
             enabled: boolean;
             /**
@@ -3727,6 +3799,64 @@ export interface components {
         TodoCreate: {
             /** Title */
             title: string;
+        };
+        /**
+         * TodoKeyCreate
+         * @description A new key, named after where it will be used.
+         */
+        TodoKeyCreate: {
+            /** Name */
+            name: string;
+        };
+        /**
+         * TodoKeyCreated
+         * @description A key just made, with the key itself: the only time it is ever sent.
+         */
+        TodoKeyCreated: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Hint */
+            hint: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Key */
+            key: string;
+        };
+        /**
+         * TodoKeyList
+         * @description The caller's keys, and where to use them.
+         */
+        TodoKeyList: {
+            /** Url */
+            url: string | null;
+            /** Keys */
+            keys: components["schemas"]["TodoKeyPublic"][];
+        };
+        /**
+         * TodoKeyPublic
+         * @description A key as the API shows it: never the key itself.
+         */
+        TodoKeyPublic: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Hint */
+            hint: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
         };
         /**
          * TodoUpdate
@@ -5661,6 +5791,26 @@ export interface operations {
             };
         };
     };
+    add_todo_server_mcp_servers_todo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServerPublic"];
+                };
+            };
+        };
+    };
     delete_server_mcp_servers__server_id__delete: {
         parameters: {
             query?: never;
@@ -6102,6 +6252,88 @@ export interface operations {
                 content: {
                     "text/event-stream": components["schemas"]["StreamedNumber"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_todo_keys_todo_keys_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodoKeyList"];
+                };
+            };
+        };
+    };
+    create_todo_key_todo_keys_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TodoKeyCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TodoKeyCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_todo_key_todo_keys__key_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

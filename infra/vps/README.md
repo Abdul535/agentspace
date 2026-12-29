@@ -7,15 +7,17 @@ Staging runs on one DigitalOcean VPS (`178.128.104.130`) with Docker Compose (AD
 browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (grey cloud) → VPS
             VPS: Caddy :443 → api :8000 ─┐
                                  worker ─┼→ redis (on the VPS, ADR-102)
+                                         ├→ todo-mcp :8000 (on the VPS, ADR-107) → Supabase
                                          └→ Supabase (staging) + Daytona (each user's key)
+a user's coding agent → https://api-staging.hackerlab.network/mcp → Caddy → todo-mcp :8000 (ADR-108)
 ```
 
 | File | Job | When |
 |---|---|---|
 | `setup.sh` | Runs on the server: swap, Docker check, secrets into `/opt/agentspace/app.env`. | Once, and to add a missing secret |
 | `deploy.sh` | Runs on your laptop: build → send over SSH → migrate → restart → check `/health`. | Every release |
-| `docker-compose.yml` | What runs: `api`, `worker`, `redis`, `caddy`, and the one-off `migrate`. | Copied by `deploy.sh` |
-| `Caddyfile` | HTTPS for `api-staging.hackerlab.network`. | Copied by `deploy.sh` |
+| `docker-compose.yml` | What runs: `api`, `worker`, `todo-mcp`, `redis`, `caddy`, and the one-off `migrate`. | Copied by `deploy.sh` |
+| `Caddyfile` | HTTPS for `api-staging.hackerlab.network`; `/mcp` goes to `todo-mcp`, the rest to `api`. | Copied and reloaded by `deploy.sh` |
 
 ## First time
 
@@ -31,7 +33,8 @@ browser → Vercel (web, staging) → /api/* → api-staging.hackerlab.network (
    ```
    Back up the generated `AGENTSPACE_SECRET_KEY` in your password manager: losing it makes saved keys unreadable.
 5. **Deploy.** From an up-to-date `dev` checkout: `infra/vps/deploy.sh`.
-6. **Check.** `curl https://api-staging.hackerlab.network/health`.
+6. **Check.** `curl https://api-staging.hackerlab.network/health`. `curl https://api-staging.hackerlab.network/mcp`
+   must say the key is missing (401).
 7. **Web.** In Vercel's staging (Preview) environment set `API_URL=https://api-staging.hackerlab.network` and the
    staging Supabase `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`. In the staging Supabase
    project → Auth → URL Configuration, add the staging web URL.
@@ -49,8 +52,8 @@ To try a branch before it's merged: `STAGING_ANY_COMMIT=1 infra/vps/deploy.sh`.
 | Want to | Run |
 |---|---|
 | See what's running | `docker compose ps` |
-| Read logs | `docker compose logs -f --tail 100 api worker` |
+| Read logs | `docker compose logs -f --tail 100 api worker todo-mcp` |
 | Look inside Redis | `docker compose exec redis redis-cli` (e.g. `info memory`, `dbsize`) |
-| Change a secret | edit `app.env`, then `docker compose up -d --force-recreate api worker` |
+| Change a secret | edit `app.env`, then `docker compose up -d --force-recreate api worker todo-mcp` |
 | Restart everything | `docker compose restart` |
 | Go back one deploy | `docker images agentspace-api`, set `TAG=` in `.env` to the older tag, then `docker compose up -d` (only if no migration was added since) |

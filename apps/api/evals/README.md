@@ -42,6 +42,9 @@ The eval API always runs without `web_fetch` and `web_search`, whatever `.env` s
 from our server. It keeps bash, MCP and Composio as `.env` sets them; the `connector-*` tasks need
 `COMPOSIO_API_KEY` and MCP on, and call Composio's API (no account is ever signed in).
 
+A task about the user's saved to-dos sets `todo_server = true` under `[setup]` in `task.toml`: the runner adds the to-do
+MCP server (ADR-107) for the user before the first step, and `g.api.todos()` reads what is saved. Needs MCP on.
+
 A multi-step task puts each step's files in `steps/<step-name>/` and lists the steps in `task.toml`. Each step is the
 user's next message in the same chat, or an approval answer (`action = "allow"` or `"deny"`, no `instruction.md`):
 
@@ -113,7 +116,8 @@ tools, approvals and memory do the work:
 ]
 ```
 
-`{{memory_id:<word>}}` becomes the id of the newest memory the model was shown whose line holds `<word>`.
+`{{memory_id:<word>}}` becomes the id of the newest memory the model was shown whose line holds `<word>`, and
+`{{todo_id:<word>}}` that of the newest to-do whose title does.
 
 Before you open a PR, `--agent oracle` passes the new task and `--agent nop` fails it. A grader that `nop` passes
 checks nothing; one that the oracle fails is wrong.

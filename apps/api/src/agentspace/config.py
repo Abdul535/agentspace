@@ -199,6 +199,15 @@ class Settings(BaseSettings):
     composio_api_key: str | None = Field(default=None, validation_alias="COMPOSIO_API_KEY")
     """A Composio project key (`ak_…`, dashboard.composio.dev). Set, every user's runs get a built-in `composio` MCP
     server for their apps (Gmail, Notion, …), wherever MCP is on (ADR-067). Unset, nothing changes."""
+    todo_mcp_url: str = Field(default="", pattern=r"^(https?://\S+/mcp)?$")
+    """Where our to-do MCP server is (ADR-107), such as `http://todo-mcp:8000/mcp`. The MCP page then offers it, and
+    this one address may be private. The server itself reads it too, to know its own name. Empty: not offered."""
+    todo_mcp_public_url: str = Field(
+        default="", pattern=r"^(https://\S+/mcp|http://(localhost|127\.0\.0\.1):\d+/mcp)?$"
+    )
+    """The to-do MCP server's address from outside, such as `https://api.example.com/mcp`, for the user's own coding
+    agents (ADR-108): the MCP page then makes keys for them. `https`, as a key travels in every request, or this
+    machine. Empty: only agentspace's own agents reach the server."""
     mcp_admin_token: str | None = None
     """With the `local` backend, the secret the web page must send to add, change, delete or test MCP servers; those
     routes refuse all while unset. Not used with sandboxes, where a server can reach only its user's sandbox."""
@@ -269,6 +278,12 @@ class Settings(BaseSettings):
     """Routes that start, steer or answer a model run (send, continue, steer, follow-up, an approval, a branch, a
     playbook, an undo, an agent draft). A person sends a few a minute; answering a run's questions one after another
     sends a burst of 10 or so. `max_runs_per_user` still caps how many run at once."""
+    rate_limit_todos: RateBudget = RateBudget(per_minute=120, burst=60)
+    """A user's own programs calling the to-do MCP server from outside, all their keys together (ADR-108). A coding
+    agent sends a handful of requests to connect, then one a tool call."""
+    rate_limit_todo_addresses: RateBudget = RateBudget(per_minute=300, burst=100)
+    """Everything one internet address sends the to-do MCP server, counted before its key is looked up, so guessing
+    keys costs us no query past it (ADR-108). Above the user's budget: an office shares one address."""
 
     openrouter_api_key: str | None = Field(default=None, validation_alias="OPENROUTER_API_KEY")
     """Local mode only: copied into the local user's saved keys at startup if they have none (ADR-026).
@@ -327,7 +342,13 @@ class Settings(BaseSettings):
     @property
     def rate_budgets(self) -> dict[BudgetName, RateBudget]:
         """Each budget by name, for the limiter."""
-        return {"cheap": self.rate_limit_cheap, "sandbox": self.rate_limit_sandbox, "runs": self.rate_limit_runs}
+        return {
+            "cheap": self.rate_limit_cheap,
+            "sandbox": self.rate_limit_sandbox,
+            "runs": self.rate_limit_runs,
+            "todos": self.rate_limit_todos,
+            "todo_addresses": self.rate_limit_todo_addresses,
+        }
 
     @property
     def mcp_on(self) -> bool:

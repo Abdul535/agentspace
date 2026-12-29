@@ -1,11 +1,12 @@
 "use client";
 
-import { CircleCheck, CircleX, Globe, KeyRound, Loader2, Pencil, Plug, Plus, ShieldX, Trash2 } from "lucide-react";
+import { CircleCheck, CircleX, Globe, KeyRound, ListTodo, Loader2, Pencil, Plug, Plus, ShieldX, Trash2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
 import { LoadError } from "@/components/load-error";
 import { McpServerForm } from "@/components/mcp/mcp-server-form";
 import { SignInPanel, SignInResultBanner } from "@/components/mcp/mcp-sign-in";
+import { TodoKeys } from "@/components/mcp/todo-keys";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,7 @@ import { Waits } from "@/components/unsaved-changes";
 import type { McpServer, McpServerCreate, McpServerTest, McpServerUpdate } from "@/lib/api/client";
 import { getMcpAdminToken, setMcpAdminToken, subscribeMcpAdminToken } from "@/lib/api/mcp-admin-token";
 import {
+  useAddTodoServer,
   useCreateMcpServer,
   useDeleteMcpServer,
   useMcpServers,
@@ -80,7 +82,7 @@ export function McpServers() {
         <Alert>
           <AlertTitle>No admin token</AlertTitle>
           <AlertDescription className="text-pretty">
-            Adding, changing or testing a server needs an admin token, and this agentspace has none yet. Whoever runs
+            Adding, changing or testing your own server needs an admin token, and this agentspace has none yet. Whoever runs
             agentspace can set one with <code className="font-mono">AGENTSPACE_MCP_ADMIN_TOKEN</code>; a field to enter it
             then shows here.
           </AlertDescription>
@@ -106,6 +108,7 @@ export function McpServers() {
           </p>
         </div>
       )}
+      {servers.data?.todo_offered && !servers.data.servers.some((server) => server.is_todo) && <TodoServerOffer />}
       <ul className="flex flex-col gap-3">
         {servers.data?.servers.map((server) => (
           <ServerCard
@@ -118,6 +121,8 @@ export function McpServers() {
         ))}
       </ul>
 
+      <TodoKeys />
+
       <McpServerForm
         open={editing !== undefined}
         onOpenChange={(open) => !open && setEditing(undefined)}
@@ -129,6 +134,42 @@ export function McpServers() {
         onUpdate={updateServer}
       />
     </div>
+  );
+}
+
+// The offer of agentspace's own to-do server (ADR-107), shown until it's added: one click, no key to copy.
+function TodoServerOffer() {
+  const add = useAddTodoServer();
+  return (
+    <section aria-label="To-do list" className="flex flex-col gap-3 border bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+          <ListTodo className="mt-0.5 size-4 shrink-0 text-muted-foreground" strokeWidth={1.75} aria-hidden />
+          <div className="flex min-w-0 flex-col gap-1">
+            <h2 className="text-sm font-medium">To-do list</h2>
+            <p className="text-xs text-pretty text-muted-foreground">
+              Let the agent keep your to-dos: add, find, tick off and delete them, the same list in every chat.
+              agentspace makes a private key for it, so there&apos;s nothing to set up.
+            </p>
+          </div>
+        </div>
+        <Waits reason={add.isPending ? "Adding it…" : null}>
+          <Button variant="outline" size="sm" disabled={add.isPending} onClick={() => add.mutate()}>
+            {add.isPending ? (
+              <Loader2 className="animate-spin" data-icon="inline-start" />
+            ) : (
+              <Plus data-icon="inline-start" />
+            )}
+            Add to-do list
+          </Button>
+        </Waits>
+      </div>
+      {add.isError && (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          Couldn&apos;t add the to-do list: {add.error.message}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -167,11 +208,19 @@ function ServerCard({
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="font-mono text-sm font-medium">{server.name}</span>
-          <code className="flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground" title={where(server)}>
-            {remote && <Globe className="size-3.5 shrink-0" strokeWidth={1.75} aria-label="Remote server" />}
-            <span className="truncate">{where(server)}</span>
-          </code>
-          {remote && headerCount > 0 && (
+          {server.is_todo ? (
+            // Its address is inside agentspace and its key was made for the user: neither says anything to them.
+            <span className="text-xs text-pretty text-muted-foreground">
+              Your to-do list, run by agentspace. Ask the agent in any chat, such as &ldquo;add milk to my to-do
+              list&rdquo;. It asks you before it changes anything, unless the chat has full access.
+            </span>
+          ) : (
+            <code className="flex min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground" title={where(server)}>
+              {remote && <Globe className="size-3.5 shrink-0" strokeWidth={1.75} aria-label="Remote server" />}
+              <span className="truncate">{where(server)}</span>
+            </code>
+          )}
+          {remote && !server.is_todo && headerCount > 0 && (
             <span className="text-xs text-muted-foreground">
               <span className="tabular-nums">{headerCount}</span> header{headerCount === 1 ? "" : "s"}:{" "}
               <span className="font-mono">{server.header_names.join(", ")}</span>
@@ -227,10 +276,13 @@ function ServerCard({
                   : "Start it once and list its tools")}
           </TooltipContent>
         </Tooltip>
-        <Button variant="ghost" size="sm" onClick={onEdit}>
-          <Pencil data-icon="inline-start" />
-          Edit
-        </Button>
+        {/* agentspace sets the to-do server's address and key, so there is nothing to edit. */}
+        {!server.is_todo && (
+          <Button variant="ghost" size="sm" onClick={onEdit}>
+            <Pencil data-icon="inline-start" />
+            Edit
+          </Button>
+        )}
         {!confirming && (
           <Button
             variant="ghost"
@@ -251,6 +303,7 @@ function ServerCard({
         <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
           <span className="mr-auto text-xs text-pretty text-muted-foreground">
             Delete {server.name}? Chats stop getting its tools from their next message.
+            {server.is_todo && " Your to-dos stay saved: add the list again to get them back."}
           </span>
           {/* Focus starts on the safe choice, so the Delete button it replaced doesn't drop it to the page. */}
           <Button variant="ghost" size="sm" onClick={() => setConfirming(false)} disabled={remove.isPending} autoFocus>
@@ -272,7 +325,7 @@ function ServerCard({
       {!test.isPending && test.error && (
         <p className="text-sm text-pretty text-destructive">Couldn&apos;t run the test: {test.error.message}</p>
       )}
-      {!test.isPending && test.data && <TestResult result={test.data} remote={remote} />}
+      {!test.isPending && test.data && <TestResult result={test.data} remote={remote} isTodo={server.is_todo} />}
     </li>
   );
 }
@@ -323,7 +376,7 @@ function splitError(error: string): { message: string; output?: string } {
 }
 
 // What a test found: the tools the server offers, or why it failed to start or connect.
-function TestResult({ result, remote }: { result: McpServerTest; remote: boolean }) {
+function TestResult({ result, remote, isTodo }: { result: McpServerTest; remote: boolean; isTodo: boolean }) {
   // The sign-in panel above already says what's needed and has the button.
   if (result.needs_sign_in) return null;
   if (result.blocked) {
@@ -360,11 +413,13 @@ function TestResult({ result, remote }: { result: McpServerTest; remote: boolean
         )}
         <p className="text-xs text-pretty text-muted-foreground">
           {/* The API words a failure of the computer itself (not the server) as "The sandbox …". */}
-          {remote
-            ? "Fix the URL or headers with Edit, then test again."
-            : message.startsWith("The sandbox")
-              ? "The test computer itself had a problem, not your server. Test again in a moment."
-              : "Fix the command, arguments or environment with Edit, then test again."}
+          {isTodo
+            ? "Test again in a moment. If it keeps failing, delete it and add it again, which makes a new key. Your to-dos stay saved."
+            : remote
+              ? "Fix the URL or headers with Edit, then test again."
+              : message.startsWith("The sandbox")
+                ? "The test computer itself had a problem, not your server. Test again in a moment."
+                : "Fix the command, arguments or environment with Edit, then test again."}
         </p>
       </div>
     );

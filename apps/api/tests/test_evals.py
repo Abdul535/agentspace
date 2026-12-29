@@ -28,6 +28,7 @@ from agentspace.evals.oracle import (
     memory_id,
     play,
     read_script,
+    todo_id,
 )
 from agentspace.evals.runner import (
     QUIET_SECONDS,
@@ -114,6 +115,14 @@ def test_a_yes_step_sends_its_message_and_a_new_chat_step_says_so(tmp_path: Path
     ask, yes = load_task(write(tmp_path / "delete-task", files)).steps
     assert (ask.action, ask.new_chat) == (None, False)
     assert (yes.message, yes.action, yes.new_chat) == ("Yes, delete it.", "yes", True)
+
+
+def test_a_task_can_start_with_the_todo_server(tmp_path: Path) -> None:
+    files = {"instruction.md": "Add milk", "tests/test.py": ""}
+    metadata = '[metadata]\ncapability = "mcp"\n'
+    with_it = write(tmp_path / "with-it", files | {"task.toml": metadata + "[setup]\ntodo_server = true\n"})
+    without = write(tmp_path / "without", files | {"task.toml": metadata})
+    assert (load_task(with_it).todo_server, load_task(without).todo_server) == (True, False)
 
 
 def test_setup_workspace_files_are_read_with_their_paths(tmp_path: Path) -> None:
@@ -235,6 +244,15 @@ def test_memory_id_is_read_from_the_prompt_or_a_tool_result_newest_first() -> No
 def test_a_placeholder_with_no_matching_memory_is_an_oracle_error() -> None:
     with pytest.raises(OracleError, match="mentions 'bakery'"):
         memory_id("bakery", Context(system_prompt="nothing here"))
+
+
+def test_todo_id_is_the_newest_match_in_the_todo_servers_reply() -> None:
+    old = tool_result('{"id":"a1","title":"Call the dentist","done":true}')
+    new = tool_result('{"todos":[{"id":"b2","title":"Dentist at 9","done":false},{"id":"c3","title":"Milk"}]}')
+    context = Context(system_prompt="", messages=[old, new])
+    assert todo_id("dentist", context) == "b2"
+    with pytest.raises(OracleError, match="mentions 'bakery'"):
+        todo_id("bakery", context)
 
 
 def test_play_fills_placeholders_and_makes_unique_call_ids() -> None:

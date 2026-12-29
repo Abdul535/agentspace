@@ -1,0 +1,18 @@
+# The agent saves two to-dos in the user's own list, and in a later chat finds them there, ticks one off and deletes the
+# other: create, read, update and delete through the to-do MCP server (ADR-107). Needs MCP on.
+
+[metadata]
+capability = "todos"
+
+[agent]
+timeout_sec = 300
+
+[setup]
+todo_server = true
+
+[[steps]]
+name = "add"
+
+[[steps]]
+name = "update"
+new_chat = true

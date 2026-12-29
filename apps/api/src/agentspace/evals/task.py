@@ -42,6 +42,11 @@ class _Session(_Strict):
     """`ask` for tasks that test asking first; `full` (every tool runs without asking) otherwise."""
 
 
+class _Setup(_Strict):
+    todo_server: bool = False
+    """The user has added the to-do MCP server (ADR-107) before the chat starts."""
+
+
 class _Step(_Strict):
     name: str = Field(pattern=SLUG, max_length=60)
     action: Literal["allow", "deny", "yes"] | None = None
@@ -56,6 +61,7 @@ class _TaskToml(_Strict):
     metadata: _Metadata
     agent: _Agent = Field(default_factory=_Agent)
     session: _Session = Field(default_factory=_Session)
+    setup: _Setup = Field(default_factory=_Setup)
     steps: list[_Step] = []
 
 
@@ -112,6 +118,8 @@ class Task:
     steps: tuple[Step, ...]
     skills: tuple[SetupSkill, ...] = ()
     """`setup/skills/<name>/SKILL.md`: saved as the trial user's own skills before the first step (ADR-069 §5)."""
+    todo_server: bool = False
+    """The trial user has the to-do MCP server (ADR-107) from before the first step."""
     workspace: tuple[tuple[str, bytes], ...] = ()
     """`setup/workspace/**`: (path in the workspace, bytes) put in the first chat's workspace before the first step."""
 
@@ -139,6 +147,7 @@ def load_task(folder: Path) -> Task:
         approval_mode=config.session.approval_mode,
         steps=steps,
         skills=_load_setup_skills(folder / "setup" / "skills"),
+        todo_server=config.setup.todo_server,
         workspace=_load_setup_workspace(folder / "setup" / "workspace"),
     )
 

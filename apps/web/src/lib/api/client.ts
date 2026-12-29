@@ -120,6 +120,9 @@ export type McpServerCreate = Schemas["McpServerCreate"];
 export type McpServerUpdate = Schemas["McpServerUpdate"];
 export type McpServerTest = Schemas["McpServerTest"];
 export type McpSignIn = Schemas["McpSignInPublic"];
+// Keys the user's own programs reach their to-dos with (ADR-108); only a key just made carries the key itself.
+export type TodoKey = Schemas["TodoKeyPublic"];
+export type TodoKeyCreated = Schemas["TodoKeyCreated"];
 // The user's own model API keys, one entry per provider (ADR-026).
 export type ProviderKey = Schemas["ProviderKeyPublic"];
 export type ProviderKeySaved = Schemas["ProviderKeySaved"];

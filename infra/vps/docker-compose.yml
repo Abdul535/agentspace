@@ -1,10 +1,11 @@
-# Staging on one VPS (ADR-060): the API, one worker and Caddy (HTTPS), all from the one API image, and Redis (ADR-102).
+# Staging on one VPS (ADR-060): the API, one worker and the to-do MCP server (ADR-107), all from the one API image, with
+# Caddy (HTTPS) and Redis (ADR-102).
 # Lives at /opt/agentspace on the server; `infra/vps/deploy.sh` copies it there and sets TAG in /opt/agentspace/.env.
 # Secrets come from /opt/agentspace/app.env, written by `infra/vps/setup.sh`, and never leave the server.
 
 name: agentspace-staging
 
-# The settings the API, the worker and the migration share: the same code with another command (ADR-037).
+# The settings the API, the worker, the to-do server and the migration share: the same code with another command (ADR-037).
 x-app: &app
   image: agentspace-api:${TAG:?run infra/vps/deploy.sh, which sets TAG}
   env_file: app.env
@@ -30,6 +31,11 @@ x-app-environment: &app-environment
   # Each process's share of those 15: 2 kept free (the migration, a person), the rest split between the api and the
   # worker. A process whose own settings could open more refuses to start.
   AGENTSPACE_DATABASE_CONNECTION_BUDGET: "6"
+  # The `todo-mcp` service below, on Compose's private network (ADR-107): the API offers it on the MCP page and calls it
+  # there, the worker calls it in runs, and the server itself answers to this name and the public one below.
+  AGENTSPACE_TODO_MCP_URL: http://todo-mcp:8000/mcp
+  # The same server from the internet, through Caddy (ADR-108): the MCP page makes keys for users' own coding agents.
+  AGENTSPACE_TODO_MCP_PUBLIC_URL: https://api-staging.hackerlab.network/mcp
   # Sentry (ADR-096), when app.env has SENTRY_DSN: staging's issues apart from production's, each tagged with the
   # image that raised it.
   SENTRY_ENVIRONMENT: staging
@@ -73,6 +79,31 @@ services:
     depends_on:
       redis: { condition: service_healthy }
 
+  # The to-do MCP server (ADR-107): the agents' tools over their user's to-dos, in the same database, each request with
+  # a user's own key. The API and the worker reach it on this network, users' own programs through Caddy (ADR-108).
+  todo-mcp:
+    <<: *app
+    command: ["uvicorn", "--factory", "agentspace.todo_mcp.server:create_app", "--host", "0.0.0.0", "--port", "8000",
+              "--timeout-graceful-shutdown", "10",
+              # Believe Caddy's X-Forwarded-For, which rate limits count by; nothing else outside reaches this port.
+              "--forwarded-allow-ips", "*"]
+    environment:
+      <<: *app-environment
+      # It opens no heartbeat connection, and its pool goes to the transaction pooler: nothing from the session pooler's
+      # 15. The check counts a heartbeat anyway, so 1 is the least that starts.
+      AGENTSPACE_DATABASE_CONNECTION_BUDGET: "1"
+      AGENTSPACE_DATABASE_POOL_SIZE: "2"
+    # Its calls take milliseconds, so it needs none of the runs' 120 s.
+    stop_grace_period: 15s
+    # Counts requests from outside; it starts and answers without Redis too, on its own count.
+    depends_on: [redis]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
   # Queues, live streams and rate limits for the API and the worker (ADR-102). No published port: only they reach it.
   redis:
     image: redis:8.2-alpine
@@ -101,7 +132,7 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [api]
+    depends_on: [api, todo-mcp]
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "5" }

@@ -22,7 +22,7 @@ from sentry_sdk.transport import Transport
 from agentspace.config import Settings
 from agentspace.preview.links import LABEL
 
-Service = Literal["api", "worker"]
+Service = Literal["api", "worker", "todo-mcp"]
 
 # Breadcrumbs and spans of what the server runs and calls. Stdlib records each subprocess's full command line (the
 # agent's `bash` commands with the local backend) and http.client URLs; the HTTP clients record outgoing URLs, whose
@@ -124,7 +124,7 @@ def start_sentry(settings: Settings, service: Service, *, transport: Transport |
         # Tells the SDK its setup checklist was followed, so it stops pointing coding agents at it.
         _experiments={"agent_setup_complete": True},
     )
-    # The API and the worker run the same image (ADR-037); the tag tells their issues apart.
+    # The API, the worker and the to-do server run the same image (ADR-037, ADR-107); the tag tells their issues apart.
     sentry_sdk.set_tag("service", service)
     return True
 

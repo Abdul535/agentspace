@@ -151,6 +151,14 @@ class EvalApi:
         """The user's memories (ADR-065), newest edit first."""
         return self.call("GET", "/memories").json()["memories"]
 
+    def add_todo_server(self) -> None:
+        """Add the to-do MCP server (ADR-107), as on the MCP page."""
+        self.call("POST", "/mcp-servers/todo")
+
+    def todos(self) -> list[dict[str, Any]]:
+        """The user's saved to-dos (`title`, `done`), oldest first."""
+        return self.call("GET", "/quicktest/todos").json()
+
     def connected_apps(self) -> list[str]:
         """The slugs of the apps the user has signed in to through Composio (ADR-068); [] when it isn't set up."""
         page = self.call("GET", "/composio/apps", params={"connected": "true"}).json()
