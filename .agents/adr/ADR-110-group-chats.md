@@ -111,11 +111,13 @@ row, as a subagent's does, so it never waits in the queue and can't deadlock.
 - **Limits per turn:** `max_turns` (50) and 15 minutes; past either, the turn is `failed` with the reason, and the
   discussion goes on.
 - **A message sent while they talk** waits for the current speaker to finish, then starts a fresh first round with a
-  new budget, so the user can always redirect the group.
+  new budget, so the user can always redirect the group. One sent just as they finish is either answered by the same
+  run or refused, never accepted and forgotten: the last look at the queue also closes it.
 - **Stop** stops the speaker and the discussion. A member's own chat can be read but not written to, steered or stopped
-  by itself: its turns are the group's to give.
+  by itself: its turns are the group's to give. A second Stop doesn't cut short saying in the group who was stopped.
 - **Approvals** (ADR-039) show in the group with the member's name, and are answered there. Ask-first or full access is
-  set for the whole group; "always allow" is remembered per member.
+  set for the whole group; "always allow" is remembered per member (on its own chat), and the group's approvals menu
+  lists it with "Ask again".
 - **A missing API key** ends the run at once with the usual message, rather than failing once per member.
 
 ### 5. Crashes, races and exactly once
@@ -146,7 +148,8 @@ row, as a subagent's does, so it never waits in the queue and can't deadlock.
   its tooltip says so. With fewer than 2 agents saved, the dialog explains that and links to New agent.
 - **In the chat list**, groups sit among the chats with a group icon.
 - **The composer says who will answer** before sending: "All 3 agents will answer" or "Only Ada will answer". That is
-  also the cost cue. `@` lists the members and `@all`.
+  also the cost cue. A name nobody has is pointed out ("No @adaa here"), since everyone then answers. `@` lists the
+  members and `@all`.
 - **While they talk**, a strip shows who is speaking, what they are doing and who is next.
 - **Each reply** carries the agent's name and a "See what Ada did" link to its own chat, tool calls included.
 - **Never silent about silence:** passes fold into one quiet line ("Linus had nothing to add"); a failure names the

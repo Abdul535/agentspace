@@ -366,6 +366,24 @@ export function useRemoveMember(groupId: string) {
   });
 }
 
+// Takes back an "Always allow" of a group's member: it is kept on the member's own chat, and listed with the group's.
+export function useMemberAllowedTools(groupId: string) {
+  const queryClient = useQueryClient();
+  const refresh = useRefreshGroup(groupId);
+  return useMutation({
+    mutationFn: async ({ sessionId, tools }: { sessionId: string; tools: string[] }) => {
+      const { error } = await api.PATCH("/sessions/{session_id}", {
+        params: { path: { session_id: sessionId } },
+        body: { allowed_tools: tools },
+      });
+      if (error) throw new Error(errorMessage(error));
+    },
+    // Awaited, so the row stays busy until the list without it is here.
+    onSettled: (_data, _error, { sessionId }) =>
+      Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: queryKeys.session(sessionId), exact: true })]),
+  });
+}
+
 // The model catalog; the API caches it for an hour, so there's no point refetching sooner.
 export function useModels() {
   return useQuery({

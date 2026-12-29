@@ -79,7 +79,7 @@ import {
 import { shownMessages, useTranscript } from "@/lib/api/transcript";
 import { useAgentRun } from "@/lib/api/use-agent-run";
 import { MIN_MEMBERS, nameList, openPause, pauseText } from "@/lib/groups";
-import { type MentionPick, toMention } from "@/lib/mentions";
+import { type MentionPick, pickLabel, toMention } from "@/lib/mentions";
 import { playbookProgress } from "@/lib/playbooks";
 import { useStickToBottom } from "@/lib/use-stick-to-bottom";
 import { cn } from "@/lib/utils";
@@ -631,7 +631,7 @@ export function Chat({ sessionId }: { sessionId: string }) {
             </p>
           )}
           {/* Faded in late: a run a worker took at once still looks queued while it connects to its MCP servers. */}
-          {run.waitingForWorker && (
+          {run.waitingForWorker && !isGroup && (
             <p
               role="status"
               className="mb-3 flex animate-in items-center gap-2 text-sm text-pretty text-muted-foreground fade-in fill-mode-backwards delay-3000"
@@ -717,9 +717,14 @@ export function Chat({ sessionId }: { sessionId: string }) {
               }}
             />
           )}
-          {/* In line for a worker nobody speaks yet, and the note above says so. */}
-          {isGroup && run.running && !run.waitingForWorker && (
-            <SpeakingStrip turn={run.speaking} approval={run.approval} onAnswer={run.answer} />
+          {/* It says when the group waits in line too, so one box stays put from the first moment to the last. */}
+          {isGroup && run.running && (
+            <SpeakingStrip
+              turn={run.speaking}
+              inLine={run.waitingForWorker}
+              approval={run.approval}
+              onAnswer={run.answer}
+            />
           )}
           {/* The agent is picked before the first message; after that the header says which one it is (ADR-059). */}
           {session.data && !parentId && !isGroup && !agentDeleted && length === 0 && !run.running && (
@@ -779,12 +784,15 @@ export function Chat({ sessionId }: { sessionId: string }) {
                       mode={session.data.approval_mode ?? "ask"}
                       allowed={session.data.allowed_tools ?? []}
                       running={run.running}
+                      group={isGroup ? { id: sessionId, members } : undefined}
                     />
                     {isGroup && !groupBlock && (
                       <WhoAnswers
                         draft={input}
                         messages={messages}
                         members={members}
+                        queued={run.queued.map((message) => message.content)}
+                        picked={mentions.map(pickLabel)}
                         speaking={run.speaking?.name ?? null}
                         running={run.running}
                       />

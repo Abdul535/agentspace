@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { GroupEventMessage, GroupMember, Message } from "@/lib/api/client";
-import { MIN_MEMBERS, nameList, whoAnswers } from "@/lib/groups";
+import { calledMembers, MIN_MEMBERS, nameList, unknownHandle, whoAnswers } from "@/lib/groups";
 
 // A line above the message box saying where the group stands, with what to do about it.
 function Note({ icon, children, action }: { icon: ReactNode; children: ReactNode; action?: ReactNode }) {
@@ -75,11 +75,17 @@ export function WhoAnswers({
   draft,
   messages,
   members,
+  queued,
+  picked,
   speaking,
   running,
 }: {
   draft: string;
   messages: Message[];
+  /** Messages sent while somebody speaks, read together with this one. */
+  queued: string[];
+  /** Files and skills picked in the `@` menu: they call nobody. */
+  picked: string[];
   members: GroupMember[];
   /** Who speaks now; null between turns. */
   speaking: string | null;
@@ -88,19 +94,22 @@ export function WhoAnswers({
   // While they talk an empty box says nothing: "all 3 will answer" would read as being about the talk going on.
   if (running && !draft.trim()) return null;
   const speakers = members.filter((member) => member.can_speak).length;
-  const answering = whoAnswers(draft, messages, members);
+  const answering = whoAnswers(draft, { messages, queued, speaking: speaking !== null, members });
   const everyone = answering.length === speakers;
   const who = everyone
     ? speakers === 2
       ? "Both agents will answer"
       : `All ${speakers} agents will answer`
     : `${answering.length === 1 ? "Only " : ""}${nameList(answering.map((member) => member.name))} will answer`;
+  // A mistyped name calls nobody, so everyone answers: say it before that costs a reply from each.
+  const unknown = calledMembers(draft, members).length === 0 ? unknownHandle(draft, members, picked) : null;
   const when = running ? ` once ${speaking ?? "the current reply"} is done` : "";
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span tabIndex={0} className="ml-auto truncate rounded-sm text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <span aria-live="polite">
+            {unknown !== null && <span className="text-foreground">No @{unknown} here. </span>}
             {who}
             {when}
           </span>

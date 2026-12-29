@@ -2603,6 +2603,11 @@ export interface components {
             session_id: string;
             /** Can Speak */
             can_speak: boolean;
+            /**
+             * Allowed Tools
+             * @default []
+             */
+            allowed_tools: string[];
         };
         /**
          * MemberTurnEndEvent

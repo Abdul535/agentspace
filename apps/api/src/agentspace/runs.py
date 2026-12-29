@@ -310,6 +310,17 @@ class ActiveRun:
             self.accepting = False
         return taken
 
+    def take_queued_or_close(self) -> list[AgentMessage]:
+        """All the user queued, of both kinds; with nothing there, the run refuses messages from here on.
+
+        For a run that saves them itself (a group's, ADR-110). Not async: nothing can be queued between the look and
+        the close, so no message is accepted and then forgotten.
+        """
+        taken = [*self.steering.drain(), *self.follow_ups.drain()]
+        if not taken:
+            self.accepting = False
+        return taken
+
     def snapshot(self) -> RunSnapshot:
         """The run's state now; copied, because the run keeps changing it after this returns."""
         return RunSnapshot(

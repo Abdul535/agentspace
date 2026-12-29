@@ -15,11 +15,14 @@ import { cn } from "@/lib/utils";
  */
 export function SpeakingStrip({
   turn,
+  inLine,
   approval,
   onAnswer,
 }: {
   /** Null for the moment between two turns. */
   turn: Speaking | null;
+  /** The discussion waits for a free worker, so nobody speaks yet. */
+  inLine: boolean;
   approval: ApprovalRequest | null;
   onAnswer: (toolCallId: string, decision: ApprovalDecision, note?: string) => Promise<void>;
 }) {
@@ -43,6 +46,11 @@ export function SpeakingStrip({
               {turn.next.length > 0 ? `Next: ${turn.next.join(", ")}` : "Nobody else is waiting to speak"}
             </span>
           </>
+        ) : inLine ? (
+          // Faded in late: a discussion a worker took at once still looks in line for a moment.
+          <span role="status" className="animate-in text-pretty text-muted-foreground fade-in fill-mode-backwards delay-3000">
+            Waiting in line… Your message is saved; they start when it&apos;s your turn. Stop cancels it.
+          </span>
         ) : (
           // Faded in late: the gap between two turns is a blink, and words that short would only flicker.
           <span className="animate-in text-muted-foreground fade-in fill-mode-backwards delay-500">

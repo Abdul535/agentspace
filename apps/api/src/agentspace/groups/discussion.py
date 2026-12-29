@@ -7,6 +7,7 @@ Nothing about the discussion is kept in memory: a run that died is picked up fro
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -118,7 +119,7 @@ class Discussions:
                 await self.speak(run, group, seats, step, emit)
                 continue
             # The last look at the queue: from here on the run refuses messages, so none is taken and then forgotten.
-            if late := await run.take_follow_ups():
+            if late := run.take_queued_or_close():
                 for message in late:
                     await self.save(emit, message)
                 continue
@@ -225,8 +226,19 @@ class Discussions:
         except asyncio.CancelledError:
             # Stop, or the server is shutting down: the speaker ends first, then its turn says so in the group.
             reason: EndReason = run.stop_reason
-            await Subagents.stop(turn, reason)
-            await self.save(emit, message("stopped" if reason == "aborted" else "interrupted"))
+
+            async def cut_off() -> None:
+                """End the speaker's run, then post that it was cut off."""
+                await Subagents.stop(turn, reason)
+                await self.save(emit, message("stopped" if reason == "aborted" else "interrupted"))
+
+            # In a task of its own: a second Stop would otherwise cancel this too, and the turn would never say so.
+            ending = asyncio.create_task(cut_off(), name=f"cut-off:{turn.session_id}")
+            while not ending.done():
+                # TS: `wait` is like `Promise.allSettled`: cancelling it leaves the task it waits for running.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([ending])
+            ending.result()  # raises what went wrong, if anything did
             raise
         if why is None and turn.reason == "max_turns":
             why = f"It used all {self.settings.max_turns} of its steps before it replied."

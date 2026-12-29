@@ -22,6 +22,10 @@ depends_on: str | Sequence[str] | None = None
 LOCK_TIMEOUT = "5s"
 """Give up rather than queue behind a long transaction: this locks `sessions`, which every request reads."""
 CURRENT = sa.text("left_at IS NULL")
+KIND_KNOWN = (
+    "kind = 'chat' OR (kind = 'group' AND parent_session_id IS NULL)"
+    " OR (kind = 'member' AND parent_session_id IS NOT NULL)"
+)
 
 
 def upgrade() -> None:
@@ -29,12 +33,8 @@ def upgrade() -> None:
     op.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
     # A constant default: Postgres adds the column without rewriting the table. Every row so far is a chat.
     op.add_column("sessions", sa.Column("kind", sa.String(), server_default=sa.text("'chat'"), nullable=False))
-    op.create_check_constraint(
-        "sessions_kind_known",
-        "sessions",
-        "kind = 'chat' OR (kind = 'group' AND parent_session_id IS NULL)"
-        " OR (kind = 'member' AND parent_session_id IS NOT NULL)",
-    )
+    # `NOT VALID`: checks new rows only, so the table isn't read while it is locked; validated below.
+    op.execute(f"ALTER TABLE sessions ADD CONSTRAINT sessions_kind_known CHECK ({KIND_KNOWN}) NOT VALID")
     op.create_table(
         "group_members",
         sa.Column("id", sqlmodel.sql.sqltypes.AutoString(), nullable=False),
@@ -63,6 +63,10 @@ def upgrade() -> None:
     )
     op.create_index(op.f("ix_group_members_agent_id"), "group_members", ["agent_id"])
     op.create_index(op.f("ix_group_members_group_id"), "group_members", ["group_id"])
+    # After the commit, whose lock would otherwise keep every query off `sessions` while its rows are read; validating
+    # lets reads and writes go on. Every row passes: each is a chat.
+    with op.get_context().autocommit_block():
+        op.execute("ALTER TABLE sessions VALIDATE CONSTRAINT sessions_kind_known")
 
 
 def downgrade() -> None:

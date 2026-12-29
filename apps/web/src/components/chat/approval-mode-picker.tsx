@@ -7,7 +7,8 @@ import type { SettingsEditor } from "@/components/chat/settings-editor";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import type { ApprovalMode } from "@/lib/api/client";
+import type { ApprovalMode, GroupMember } from "@/lib/api/client";
+import { useMemberAllowedTools } from "@/lib/api/queries";
 import { cn } from "@/lib/utils";
 
 // The two modes (ADR-063), in the words the menu and the trigger use.
@@ -24,6 +25,18 @@ const MODES: { mode: ApprovalMode; label: string; hint: string }[] = [
   },
 ];
 
+// A tool that runs without asking, and how to have it ask again.
+type AllowedTool = {
+  /** Unique in the list: two agents may be allowed the same tool, and share a name. */
+  key: string;
+  tool: string;
+  /** In a group, whose it is. */
+  who?: string;
+  /** Being taken back now. */
+  removing: boolean;
+  askAgain: () => void;
+};
+
 /**
  * How much the agent may do without asking (ADR-039, ADR-063), on the message box: Ask first or Full access,
  * plus the tools this chat always allows, each with "Ask again".
@@ -33,14 +46,19 @@ export function ApprovalModePicker({
   mode,
   allowed,
   running,
+  group,
 }: {
   /** Saves a pick: on the chat, or for the chat its first message makes (ADR-097). */
   editor: SettingsEditor;
   mode: ApprovalMode;
   allowed: string[];
   running: boolean;
+  /** Set in a group chat (ADR-110): each of its agents has its own always-allowed tools. */
+  group?: { id: string; members: GroupMember[] };
 }) {
   const [open, setOpen] = useState(false);
+  const memberTools = useMemberAllowedTools(group?.id ?? "");
+  const busy = update.pending || memberTools.isPending;
 
   // The API refuses changes mid-run: the run read them when it started.
   const blocked = running ? "Wait for the agent to finish to change what it may do without asking" : null;
@@ -54,9 +72,25 @@ export function ApprovalModePicker({
     update.apply({ approval_mode: next });
   }
 
-  function askAgain(tool: string) {
-    update.apply({ allowed_tools: allowed.filter((t) => t !== tool) });
-  }
+  const own: AllowedTool[] = allowed.map((tool) => ({
+    key: tool,
+    tool,
+    removing: removing != null && !removing.includes(tool),
+    askAgain: () => update.apply({ allowed_tools: allowed.filter((t) => t !== tool) }),
+  }));
+  const members: AllowedTool[] = (group?.members ?? []).flatMap((member) => {
+    const tools = member.allowed_tools ?? [];
+    const change = memberTools.isPending && memberTools.variables.sessionId === member.session_id ? memberTools.variables : null;
+    return tools.map((tool) => ({
+      key: `${member.id}:${tool}`,
+      tool,
+      who: member.name,
+      removing: change !== null && !change.tools.includes(tool),
+      askAgain: () => memberTools.mutate({ sessionId: member.session_id, tools: tools.filter((t) => t !== tool) }),
+    }));
+  });
+  const rows = [...own, ...members];
+  const error = update.error ?? (memberTools.isError ? memberTools.error.message : null);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -71,7 +105,7 @@ export function ApprovalModePicker({
                 // Red only for danger (DESIGN.md): full access is the one risky state.
                 className={cn(full && "text-destructive hover:text-destructive aria-expanded:text-destructive")}
                 disabled={blocked !== null || update.pending}
-                aria-label={`Approvals: ${label}${!full && allowed.length ? `, ${allowed.length} always allowed` : ""}`}
+                aria-label={`Approvals: ${label}${!full && rows.length ? `, ${rows.length} always allowed` : ""}`}
                 aria-describedby={blocked ? "approval-blocked-reason" : undefined}
               >
                 {update.pending ? (
@@ -82,8 +116,8 @@ export function ApprovalModePicker({
                   <ShieldCheck />
                 )}
                 {label}
-                {!full && allowed.length > 0 && (
-                  <span className="text-muted-foreground tabular-nums">· {allowed.length} allowed</span>
+                {!full && rows.length > 0 && (
+                  <span className="text-muted-foreground tabular-nums">· {rows.length} allowed</span>
                 )}
                 <ChevronsUpDown />
               </Button>
@@ -129,10 +163,10 @@ export function ApprovalModePicker({
             );
           })}
         </div>
-        <AlwaysAllowed allowed={allowed} full={mode === "full"} removing={removing} busy={update.pending} onAskAgain={askAgain} />
-        {update.error !== null && (
+        <AlwaysAllowed rows={rows} full={mode === "full"} busy={busy} isGroup={group !== undefined} />
+        {error !== null && (
           <p role="alert" className="px-3 pb-2 text-xs text-pretty text-destructive">
-            Couldn&apos;t change the approvals: {update.error}
+            Couldn&apos;t change the approvals: {error}
           </p>
         )}
       </PopoverContent>
@@ -142,17 +176,15 @@ export function ApprovalModePicker({
 
 // The tools this chat runs without asking, each with "Ask again"; under full access the list is moot, and says so.
 function AlwaysAllowed({
-  allowed,
+  rows,
   full,
-  removing,
   busy,
-  onAskAgain,
+  isGroup,
 }: {
-  allowed: string[];
+  rows: AllowedTool[];
   full: boolean;
-  removing: string[] | null | undefined;
   busy: boolean;
-  onAskAgain: (tool: string) => void;
+  isGroup: boolean;
 }) {
   return (
     <div className="flex flex-col gap-1 px-3 py-2.5">
@@ -161,17 +193,27 @@ function AlwaysAllowed({
       </p>
       {full ? (
         <p className="text-xs text-pretty text-muted-foreground">With full access, every tool runs without asking.</p>
-      ) : allowed.length === 0 ? (
+      ) : rows.length === 0 ? (
         <p className="text-xs text-pretty text-muted-foreground">
-          None yet. Pick &ldquo;Always allow&rdquo; when the agent asks, and that tool stops asking in this chat.
+          None yet. Pick &ldquo;Always allow&rdquo; when {isGroup ? "an" : "the"} agent asks, and that tool
+          stops asking {isGroup ? "for that agent" : "in this chat"}.
         </p>
       ) : (
         <ul className="-mx-3 flex flex-col">
-          {allowed.map((tool) => (
-            <li key={tool} className="flex items-center gap-2 px-3 py-0.5">
-              <span className="min-w-0 flex-1 truncate font-mono text-xs">{tool}</span>
-              <Button variant="ghost" size="sm" disabled={busy} onClick={() => onAskAgain(tool)}>
-                {removing && !removing.includes(tool) ? <LoaderCircle className="animate-spin" /> : <Undo2 />}
+          {rows.map(({ key, tool, who, removing, askAgain }) => (
+            <li key={key} className="flex items-center gap-2 px-3 py-0.5">
+              <span className="min-w-0 flex-1 truncate text-xs">
+                {who !== undefined && <span className="text-muted-foreground">{who} · </span>}
+                <span className="font-mono">{tool}</span>
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                aria-label={who === undefined ? undefined : `Ask again before ${who} uses ${tool}`}
+                onClick={askAgain}
+              >
+                {removing ? <LoaderCircle className="animate-spin" /> : <Undo2 />}
                 Ask again
               </Button>
             </li>

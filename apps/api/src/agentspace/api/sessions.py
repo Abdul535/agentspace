@@ -2,7 +2,7 @@
 
 import base64
 import binascii
-from collections.abc import AsyncIterable, AsyncIterator
+from collections.abc import AsyncIterable, AsyncIterator, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Self
 
@@ -46,7 +46,7 @@ from agentspace.api.deps import (
 )
 from agentspace.config import Settings
 from agentspace.groups.models import GroupMemberRow
-from agentspace.groups.store import GroupError, check_ready, members_of
+from agentspace.groups.store import GroupError, allowed_tools_of, check_ready, members_of
 from agentspace.groups.store import can_continue as group_can_continue
 from agentspace.mentions import MAX_MENTIONS, Mention, MentionError, MentionErrorKind, MentionScope, resolve_mentions
 from agentspace.runs import MEMBER_REFUSAL, QueuedRun, QueueKind, RunManager, RunSnapshot
@@ -196,12 +196,16 @@ class MemberPublic(BaseModel):
     session_id: str
     """Its own chat, with its tool calls: read it at `GET /sessions/{id}`."""
     can_speak: bool
+    allowed_tools: list[str] = []
+    """Tools it runs without asking ("Always allow"); change them with `PATCH /sessions/{session_id}`."""
 
     # TS: a static factory method, called as `MemberPublic.of(row)`.
     @classmethod
-    def of(cls, row: GroupMemberRow) -> Self:
-        """The API's view of a membership."""
-        return cls.model_validate(row, from_attributes=True)
+    def of(cls, row: GroupMemberRow, allowed_tools: Sequence[str] = ()) -> Self:
+        """The API's view of a membership; a new member is allowed nothing yet."""
+        out = cls.model_validate(row, from_attributes=True)
+        out.allowed_tools = list(allowed_tools)
+        return out
 
 
 # TS: interface SessionDetail extends SessionPublic
@@ -396,7 +400,9 @@ async def get_session(session: SessionRowDep, store: StoreDep, runs: RunsDep) ->
     anchors = [TranscriptEntry(seq=seq, message=message) for seq, message in await store.anchors(session.id)]
     usage = await store.usage(session.id, copied=session.branched_at or 0)
     group = session.kind == "group"
-    members = [MemberPublic.of(row) for row in await members_of(store.db, session.id)] if group else []
+    rows = await members_of(store.db, session.id) if group else []
+    allowed = await allowed_tools_of(store.db, rows) if rows else {}
+    members = [MemberPublic.of(member, allowed.get(member.session_id, [])) for member in rows]
     goes_on = await (group_can_continue(store.db, session.id) if group else store.can_continue(session.id))
     # TS: `**dict` spreads keyword arguments: new SessionDetail({ ...public, length, ... }).
     return SessionDetail(

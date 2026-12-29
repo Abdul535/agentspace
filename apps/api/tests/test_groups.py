@@ -19,15 +19,17 @@ from test_runs import in_background, make_client, portal, run_statuses, runs_of,
 from transcript import transcript
 
 from agentspace.agent.messages import MemberTurnMessage
-from agentspace.ai.messages import AssistantMessage, Cost, ToolCall, Usage
+from agentspace.ai.messages import AssistantMessage, Cost, ToolCall, Usage, UserMessage
 from agentspace.ai.provider import AssistantEvent, Context
 from agentspace.ai.providers import MissingApiKeyError
 from agentspace.ai.providers.fake import FakeProvider, Reply, failed_reply, text_reply, tool_reply
 from agentspace.auth import TokenVerifier
 from agentspace.config import Settings
+from agentspace.groups import discussion
 from agentspace.groups.discussion import Discussions
 from agentspace.main import create_app
 from agentspace.services import ProviderLookup
+from agentspace.subagents import Subagents
 
 
 class Cast(FakeProvider):
@@ -289,6 +291,93 @@ def test_stop_ends_the_speaker_and_the_discussion_and_continue_picks_it_up(tmp_p
         assert actors.called() == ["ada", "linus", "linus"]  # Ada had answered already
 
 
+def test_a_message_sent_as_the_discussion_ends_is_still_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actors = Cast(ada=says("One.", "Three."), linus=says("Two.", "(pass)"))
+    with server(tmp_path, actors) as client:
+        group = make_group(client, "Ada", "Linus")
+        look = discussion.talk_of
+
+        async def late(db: Any, group_id: str) -> Any:
+            """Enter pressed (a steer) after the queue was emptied, once nobody is left to speak."""
+            talk = await look(db, group_id)
+            if len([e for e in talk if isinstance(e.message, MemberTurnMessage)]) == 2:
+                assert runs_of(client).runs[group_id].queue("steer", UserMessage(content="@ada and now?"))
+            return talk
+
+        monkeypatch.setattr(discussion, "talk_of", late)
+        send(client, group, "hi")
+        assert talk(client, group) == ["you: hi", "ada: One.", "linus: Two.", "you: @ada and now?", "ada: Three."]
+
+
+def test_pressing_stop_twice_still_says_the_speaker_was_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actors = Cast(hold=("ada",), ada=says("One."))
+    stopping, go, stop = threading.Event(), asyncio.Event(), Subagents.stop
+
+    async def slow(run: Any, reason: Any) -> None:
+        """A speaker that takes a while to end, so the second Stop lands meanwhile."""
+        stopping.set()
+        await go.wait()
+        await stop(run, reason)
+
+    monkeypatch.setattr(Subagents, "stop", staticmethod(slow))
+    with server(tmp_path, actors) as client:
+        group = make_group(client, "Ada", "Linus")
+        post = send_soon(client, group, "hi")
+        assert actors.waiting.wait(5)
+        first = in_background(lambda: client.post(f"/sessions/{group['id']}/abort"))
+        assert stopping.wait(5)
+        second = in_background(lambda: client.post(f"/sessions/{group['id']}/abort"))
+        task = runs_of(client).runs[group["id"]].task
+        assert task is not None
+        wait_for(lambda: task.cancelling() == 2)
+        portal(client).call(go.set)
+        for thread in (post, first, second):
+            thread["thread"].join(10)
+        assert talk(client, group) == ["you: hi", "ada stopped"]
+
+
+def test_two_continue_clicks_at_once_answer_once(tmp_path: Path) -> None:
+    actors = Cast(hold=("ada",), ada=says("One."), linus=says("Two."))
+    with server(tmp_path, actors) as client:
+        group = make_group(client, "Ada", "Linus")
+        post = send_soon(client, group, "hi")
+        assert actors.waiting.wait(5)
+        client.post(f"/sessions/{group['id']}/abort")
+        post["thread"].join(10)
+        portal(client).call(actors.gate.set)
+        clicks = [in_background(lambda: client.post(f"/sessions/{group['id']}/continue").status_code) for _ in range(2)]
+        for click in clicks:
+            click["thread"].join(10)
+        # The second finds a run going (409), or nothing left to say when the first has ended already (422).
+        assert sorted(click["result"] for click in clicks) in ([200, 409], [200, 422])
+        assert talk(client, group) == ["you: hi", "ada stopped", "ada: One.", "linus: Two."]
+
+
+def test_a_member_change_and_a_message_at_once_never_mix(tmp_path: Path) -> None:
+    with server(tmp_path, Cast()) as client:
+        grace = make_agent(client, "Grace")
+        group = make_group(client, "Ada", "Linus")
+        for _ in range(5):
+            adding = in_background(lambda: client.post(f"/groups/{group['id']}/members", json={"agent_id": grace}))
+            sending = send_soon(client, group, "hi")
+            for thread in (adding, sending):
+                thread["thread"].join(10)
+            asked = [e["turn"]["handle"] for e in sending["result"] if e["type"] == "member_turn_start"]
+            added = adding["result"]
+            # Either she was in before the message and answers it, or she was turned away or came after it.
+            events = [m.get("event") or m["role"] for m in transcript(client, group["id"])]
+            last_user = len(events) - 1 - events[::-1].index("user")
+            before = added.status_code == 201 and "joined" not in events[last_user:]
+            assert added.status_code in (201, 409)
+            assert asked == (["ada", "linus", "grace"] if before else ["ada", "linus"])
+            if added.status_code == 201:
+                assert client.delete(f"/groups/{group['id']}/members/{added.json()['id']}").status_code == 204
+
+
 def test_two_groups_at_once_fit_a_cap_of_two_runs(tmp_path: Path) -> None:
     actors = Cast(hold=("ada", "grace"), ada=says("A."), linus=says("L."), grace=says("G."), bob=says("B."))
     with server(tmp_path, actors, max_runs_per_user=2) as client:
@@ -340,6 +429,37 @@ def test_a_members_risky_call_is_asked_and_answered_in_the_group(tmp_path: Path)
         assert detail(client, group)["awaiting_approval"] is False
 
 
+def test_what_a_member_may_always_do_is_listed_in_the_group_and_can_be_taken_back(tmp_path: Path) -> None:
+    runs_echo = [tool_reply(ToolCall(id=f"b{n}", name="bash", arguments={"command": "echo hi"})) for n in (1, 2)]
+    actors = Cast(ada=[runs_echo[0], text_reply("Ran it."), runs_echo[1], text_reply("Again.")])
+    with server(tmp_path, actors, enable_bash=True) as client:
+        ids = [make_agent(client, "Ada", tools=["bash"]), make_agent(client, "Linus")]
+        group = client.post("/groups", json={"agent_ids": ids}).json()
+
+        def asked_then(decision: str) -> None:
+            """Have Ada run her command, which asks, and answer it."""
+            before = len(transcript(client, group["id"]))
+            post = send_soon(client, group, "@ada run it")
+            wait_for(lambda: client.get("/sessions/status").json()["awaiting_approval"] == [group["id"]])
+            call = f"b{1 if before == 0 else 2}"
+            answer = client.post(f"/sessions/{group['id']}/approvals/{call}", json={"decision": decision})
+            assert answer.status_code == 202
+            post["thread"].join(10)
+
+        def allowed() -> dict[str, list[str]]:
+            """What each member may do without asking, as the group's page says it."""
+            return {m["handle"]: m["allowed_tools"] for m in detail(client, group)["members"]}
+
+        assert allowed() == {"ada": [], "linus": []}
+        asked_then("always")
+        assert allowed() == {"ada": ["bash"], "linus": []}
+        taken_back = client.patch(f"/sessions/{chat_of(group, 'ada')}", json={"allowed_tools": []})
+        assert taken_back.status_code == 200
+        assert allowed() == {"ada": [], "linus": []}
+        asked_then("once")  # she asks again, else this waits for a question in vain
+        assert talk(client, group)[-1] == "ada: Again."
+
+
 def test_full_access_for_the_group_reaches_its_members(tmp_path: Path) -> None:
     bash = tool_reply(ToolCall(id="b1", name="bash", arguments={"command": "echo hi"}))
     with server(tmp_path, Cast(ada=[bash, text_reply("Ran it.")]), enable_bash=True) as client:
@@ -369,15 +489,15 @@ def test_members_share_one_folder_and_keep_their_own_tools(tmp_path: Path) -> No
 
 
 @pytest.fixture
-def two_workers(tmp_path: Path) -> Iterator[Callable[[Cast], tuple[TestClient, TestClient]]]:
+def two_workers(tmp_path: Path) -> Iterator[Callable[..., tuple[TestClient, TestClient]]]:
     """An API-only server, and a function that starts worker A for it; B is started by the test once A is silent."""
     with_exit: list[TestClient] = []
 
-    def start(actors: Cast) -> tuple[TestClient, TestClient]:
+    def start(actors: Cast, **settings: object) -> tuple[TestClient, TestClient]:
         """The API without a worker, and worker A."""
-        api = server(tmp_path, actors, embedded_worker=False).__enter__()
+        api = server(tmp_path, actors, embedded_worker=False, **settings).__enter__()
         with_exit.append(api)
-        a = server(tmp_path, actors).__enter__()
+        a = server(tmp_path, actors, **settings).__enter__()
         with_exit.append(a)
         return api, a
 
@@ -411,6 +531,22 @@ def test_a_worker_that_dies_mid_turn_leaves_the_turn_owed(tmp_path: Path, two_wo
         portal(a).call(actors.gate.set)
         wait_for(lambda: not runs_of(a).runs)
         assert talk(b, group) == said
+
+
+def test_a_question_is_answered_from_a_server_that_does_not_run_the_group(
+    tmp_path: Path, two_workers: Callable
+) -> None:
+    bash = tool_reply(ToolCall(id="b1", name="bash", arguments={"command": "echo hi"}))
+    api, _ = two_workers(Cast(ada=[bash, text_reply("I didn't.")]), enable_bash=True)
+    ids = [make_agent(api, "Ada", tools=["bash"]), make_agent(api, "Linus")]
+    group = api.post("/groups", json={"agent_ids": ids}).json()
+    post = send_soon(api, group, "@ada run it")
+    wait_for(lambda: api.get("/sessions/status").json()["awaiting_approval"] == [group["id"]])
+    url = f"/sessions/{group['id']}/approvals"
+    assert api.post(f"{url}/other", json={"decision": "once"}).status_code == 409
+    assert api.post(f"{url}/b1", json={"decision": "deny"}).status_code == 202
+    post["thread"].join(10)
+    assert talk(api, group) == ["you: @ada run it", "ada: I didn't."]
 
 
 def test_a_reply_saved_just_before_the_worker_died_is_posted_once(

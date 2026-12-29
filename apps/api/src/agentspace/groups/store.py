@@ -135,6 +135,15 @@ async def members_of(db: AsyncSession, group_id: str) -> list[GroupMemberRow]:
     return list(rows.all())
 
 
+async def allowed_tools_of(db: AsyncSession, members: Sequence[GroupMemberRow]) -> dict[str, list[str]]:
+    """The tools each member runs without asking, by the id of its chat, which is where "Always allow" is kept."""
+    rows = await db.exec(
+        select(SessionRow.id, SessionRow.allowed_tools).where(col(SessionRow.id).in_([m.session_id for m in members]))
+    )
+    # TS: like Object.fromEntries(rows.map(([id, tools]) => [id, [...tools]])).
+    return {session_id: list(tools) for session_id, tools in rows.all()}
+
+
 async def seats_of(db: AsyncSession, group_id: str) -> list[Seat]:
     """The members that can be given a turn, in speaking order, each with its agent as it is now."""
     rows = await db.exec(

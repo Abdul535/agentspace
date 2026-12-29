@@ -22,21 +22,53 @@ function folded(handle: string): string {
   return handle.normalize("NFKC").toUpperCase().toLowerCase().replace(/[-_]+$/, "");
 }
 
+// The handles `text` calls, as they are written there.
+function handlesIn(text: string): string[] {
+  return [...text.replace(CODE, " ").matchAll(MENTION)].map((match) => match[1]);
+}
+
 /** The members `text` calls with `@`, in the group's order; none when it calls nobody the group has. */
 export function calledMembers(text: string, members: GroupMember[]): GroupMember[] {
-  const handles = new Set([...text.replace(CODE, " ").matchAll(MENTION)].map((match) => folded(match[1])));
+  const handles = new Set(handlesIn(text).map(folded));
   if (EVERYONE.some((handle) => handles.has(handle))) return members;
   return members.filter((member) => handles.has(folded(member.handle)));
 }
 
-/** The members a message will get an answer from: those it calls, or all of them. `messages` is the chat so far. */
-export function whoAnswers(draft: string, messages: Message[], members: GroupMember[]): GroupMember[] {
+/**
+ * The members a message will get an answer from: those it calls, or all of them. `messages` is the chat so far,
+ * `queued` what waits for the current speaker to finish, and `speaking` whether there is one.
+ */
+export function whoAnswers(
+  draft: string,
+  { messages, queued, speaking, members }: { messages: Message[]; queued: string[]; speaking: boolean; members: GroupMember[] },
+): GroupMember[] {
   const speakers = members.filter((member) => member.can_speak);
   // Prompts nobody has answered yet (the user pressed Stop first) are read along with this one, their mentions too.
+  // Whoever speaks now is answering those in the chat already, so only the queued ones are left then.
   const answered = messages.findLastIndex((message) => message.role === "member_turn");
-  const open = messages.slice(answered + 1).flatMap((m) => (m.role === "user" ? [textOf(m.content)] : []));
-  const called = calledMembers([...open, draft].join("\n\n"), speakers);
+  const open = speaking
+    ? []
+    : messages.slice(answered + 1).flatMap((m) => (m.role === "user" ? [textOf(m.content)] : []));
+  const called = calledMembers([...open, ...queued, draft].join("\n\n"), speakers);
   return called.length > 0 ? called : speakers;
+}
+
+/**
+ * The first `@name` in the draft that is nobody in the group, a likely typo; null when there is none. `picked` are
+ * the files and skills chosen in the `@` menu, which are no names, and a name still being typed isn't wrong yet.
+ */
+export function unknownHandle(draft: string, members: GroupMember[], picked: string[]): string | null {
+  const known = [...EVERYONE, ...members.filter((member) => member.can_speak).map((member) => folded(member.handle))];
+  const text = picked.reduce((rest, label) => rest.replaceAll(`@${label}`, " "), draft);
+  for (const handle of handlesIn(text)) {
+    const name = folded(handle);
+    if (known.includes(name)) continue;
+    // `@plan.md` typed by hand is a file.
+    if (new RegExp(`@${handle}\\.[\\p{L}\\p{N}]`, "u").test(text)) continue;
+    if (text.endsWith(`@${handle}`) && known.some((other) => other.startsWith(name))) continue;
+    return handle;
+  }
+  return null;
 }
 
 /** Names as a sentence lists them: "Ada", "Ada and Linus", "Ada, Linus and Grace". */

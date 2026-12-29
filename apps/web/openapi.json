@@ -7385,6 +7385,14 @@
           "can_speak": {
             "type": "boolean",
             "title": "Can Speak"
+          },
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Tools",
+            "default": []
           }
         },
         "type": "object",
