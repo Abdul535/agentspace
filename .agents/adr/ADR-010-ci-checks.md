@@ -1,6 +1,6 @@
 # ADR-010 — CI checks on GitHub Actions, with `ty` for Python types
 
-- **Status:** Accepted
+- **Status:** Accepted; the hook running every check one after another, and the single `api` test job, superseded by ADR-111
 - **Date:** 2026-11-20
 - **Deciders:** project owner
 

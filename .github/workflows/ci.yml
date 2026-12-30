@@ -1,4 +1,4 @@
-# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-089).
+# Checks every push to dev and every pull request: lint, types, tests and build for the API, the web app and the landing page, and the deploy script's tests (ADR-010, ADR-023, ADR-027, ADR-082, ADR-089, ADR-111).
 name: CI
 
 on:
@@ -61,12 +61,55 @@ jobs:
       - name: Test CI change detection
         run: bash .github/scripts/ci-changes.test.sh
 
-  api:
-    name: api (ruff, ty, pytest)
+      # Which checks the pre-commit hook runs, the same way.
+      - name: Test the pre-commit hook
+        run: bash scripts/check.test.sh
+
+  # Lint and types need no database, so they don't wait for one.
+  api-lint:
+    name: api lint (ruff, ty)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.api != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: apps/api/uv.lock
+
+      # --locked fails if uv.lock is out of date with pyproject.toml instead of quietly updating it.
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check --output-format=github .
+
+      - name: Format
+        run: uv run ruff format --check .
+
+      - name: Typecheck
+        run: uv run ty check --error-on-warning --output-format=github
+
+  # The tests, split over machines that each have their own Postgres and Redis (ADR-111).
+  api-test:
+    name: api test (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.api != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      # A failing shard doesn't stop the others: the run shows every failing test, not only the first.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     # The tests make their own databases on it (ADR-027): the same Postgres image local Supabase runs.
     # From GitHub's own registry: ECR Public refuses anonymous pulls from GitHub runners ("Data limit exceeded"), and
     # Docker Hub rate-limits them (429 Too Many Requests). Same image Supabase publishes to both.
@@ -119,21 +162,38 @@ jobs:
           sudo install ripgrep-15.2.0-x86_64-unknown-linux-musl/rg /usr/local/bin/rg
           rg --version
 
-      # --locked fails if uv.lock is out of date with pyproject.toml instead of quietly updating it.
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Lint
-        run: uv run ruff check --output-format=github .
+      # Each test makes and drops a database, and every drop waits for a disk flush; nothing here outlives the job.
+      # Only `supabase_admin` may change these, through the container's own socket.
+      - name: Stop Postgres flushing to disk
+        run: >-
+          docker exec ${{ job.services.postgres.id }} psql -U supabase_admin -d postgres -q
+          -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
 
-      - name: Format
-        run: uv run ruff format --check .
-
-      - name: Typecheck
-        run: uv run ty check --error-on-warning --output-format=github
-
+      # Two workers a shard: more only adds load that timing-sensitive tests don't like (ADR-111). `thread`: a hung test
+      # ends its worker, which is replaced; the default can leave the test's cleanup hanging with no limit left.
       - name: Test
-        run: uv run pytest
+        run: uv run pytest --shard ${{ matrix.shard }}/${{ strategy.job-total }} -n 2 --dist worksteal --timeout-method=thread
+
+  # The one API check branch protection requires, under the name it always had: green only when lint and every shard
+  # passed. `always()`: were it skipped with a cancelled run, GitHub would count it as passed.
+  api:
+    name: api (ruff, ty, pytest)
+    needs: [changes, api-lint, api-test]
+    if: ${{ always() && needs.changes.outputs.api != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Lint and every test shard passed
+        env:
+          LINT: ${{ needs.api-lint.result }}
+          TESTS: ${{ needs.api-test.result }}
+        run: |
+          echo "lint: $LINT, tests: $TESTS"
+          [ "$LINT" = success ] && [ "$TESTS" = success ]
 
   web:
     name: web (eslint, tsc, build, API types)

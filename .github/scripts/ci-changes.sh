@@ -5,15 +5,18 @@
 # Usage: EVENT=pull_request bash .github/scripts/ci-changes.sh   (run in a checkout of the PR's merge commit)
 set -euo pipefail
 
-jobs=(api web landing infra)
 out="${GITHUB_OUTPUT:-/dev/stdout}"
 
 # Every job runs; the run stops here.
 run_all() {
-  for job in "${jobs[@]}"; do echo "$job=true"; done >>"$out"
+  for job in api web landing infra; do echo "$job=true"; done >>"$out"
   exit 0
 }
 trap run_all ERR
+
+# Which parts read which files: the same list as the pre-commit hook's (ADR-111).
+# shellcheck source=scripts/check-parts.sh
+. "$(dirname "$0")/../../scripts/check-parts.sh"
 
 [ "${EVENT:-}" = pull_request ] || run_all
 
@@ -21,25 +24,15 @@ trap run_all ERR
 files="$(git diff --name-only HEAD^1 HEAD)"
 [ -n "$files" ] || run_all
 
-api=false web=false landing=false infra=false
+needed=" "
 while IFS= read -r file; do
-  case "$file" in
-    # The web job exports the API's OpenAPI spec and checks the generated types against it.
-    apps/api/*) api=true web=true ;;
-    apps/web/*) web=true ;;
-    apps/landing/*) landing=true ;;
-    infra/*) infra=true ;;
-    package.json | pnpm-lock.yaml | pnpm-workspace.yaml) web=true landing=true ;;
-    # Notes for people and agents: no job reads them.
-    .agents/* | .claude/* | .vscode/* | *.md) ;;
-    # The workflow itself, scripts, Supabase config and anything new: check everything.
-    *) run_all ;;
-  esac
+  set_parts_of_file "$file"
+  needed+="$parts_of_file "
 done <<<"$files"
 
-{
-  echo "api=$api"
-  echo "web=$web"
-  echo "landing=$landing"
-  echo "infra=$infra"
-} >>"$out"
+for job in api web landing infra; do
+  case "$needed" in
+    *" $job "*) echo "$job=true" ;;
+    *) echo "$job=false" ;;
+  esac
+done >>"$out"

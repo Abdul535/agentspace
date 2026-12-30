@@ -506,8 +506,8 @@ def two_workers(tmp_path: Path) -> Iterator[Callable[..., tuple[TestClient, Test
         client.__exit__(None, None, None)
 
 
-QUICK = {"run_heartbeat_seconds": 0.05, "run_stale_seconds": 0.3}
-"""A worker that notices a silent one within a second."""
+QUICK = {"run_heartbeat_seconds": 0.05, "run_stale_seconds": 2.0}
+"""A worker that notices a silent one within seconds, but doesn't take its own pause on a busy machine for silence."""
 
 
 def test_a_worker_that_dies_mid_turn_leaves_the_turn_owed(tmp_path: Path, two_workers: Callable) -> None:

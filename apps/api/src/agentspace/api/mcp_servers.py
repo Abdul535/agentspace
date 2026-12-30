@@ -428,7 +428,6 @@ async def add_todo_server(db: DBDep, user: UserDep, box: SecretBoxDep, settings:
     mine = select(McpServerRow).where(owned_by(user), col(McpServerRow.todo_key_hash).is_not(None))
     if (row := (await db.exec(mine)).first()) is not None:
         return public(row, box)
-    await check_name_free(db, user, todo_keys.SERVER_NAME)
     key = todo_keys.new_key()
     # shortcut: the address is saved with the server; if it ever moves, users delete the server and add it again.
     row = McpServerRow(
@@ -438,7 +437,8 @@ async def add_todo_server(db: DBDep, user: UserDep, box: SecretBoxDep, settings:
         headers=box.encrypt_dict(user.id, {"Authorization": f"Bearer {key}"}),
         todo_key_hash=todo_keys.hash_key(key),
     )
-    # Two clicks at once both get here; the unique indexes let one in, and the other returns that one.
+    # Two clicks at once both get here; the unique indexes let one in, and the other returns that one. No check before
+    # it that the name is free: it would see the first click's new server and refuse the second.
     await db.exec(insert(McpServerRow).values(row.model_dump()).on_conflict_do_nothing())
     await db.commit()
     saved = (await db.exec(mine)).first()

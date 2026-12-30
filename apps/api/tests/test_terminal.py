@@ -853,7 +853,10 @@ async def test_a_shell_on_the_machine_of_a_server_that_died_ends_as_orphaned_and
         # Had it only stalled, it learns at its next renewal and kills the shell nobody can reach.
         await one.sweep()
         assert await ending_of(first) == Ended("orphaned")
-        assert shell.killed
+        # The page hears of the end just before the shell is killed.
+        async with asyncio.timeout(READ_SECONDS):
+            while not shell.killed:
+                await asyncio.sleep(0.01)
 
 
 @pytest.mark.anyio

@@ -1,6 +1,6 @@
 # ADR-027 — Postgres everywhere, on Supabase
 
-- **Status:** Accepted; the connection's statement timeout and the uniquely named statements on port 6543 superseded by ADR-081 (set in each transaction; unnamed statements); `pool_pre_ping` superseded by ADR-093 (one simple query with a timeout)
+- **Status:** Accepted; the connection's statement timeout and the uniquely named statements on port 6543 superseded by ADR-081 (set in each transaction; unnamed statements); `pool_pre_ping` superseded by ADR-093 (one simple query with a timeout); the tests' database being on the local Supabase server superseded by ADR-111 (their own Postgres in RAM)
 - **Date:** 2026-11-22
 - **Deciders:** project owner
 

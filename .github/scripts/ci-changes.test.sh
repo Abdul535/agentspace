@@ -67,6 +67,7 @@ expect "api=false web=false landing=false infra=false" "notes alone run nothing"
   pull_request README.md .agents/adr/ADR-001-x.md
 expect "$ALL" "the workflow itself runs everything" pull_request .github/workflows/ci.yml apps/web/x.ts
 expect "$ALL" "a file it doesn't know runs everything" pull_request scripts/db.sh
+expect "$ALL" "the check commands run everything" pull_request package.json
 expect "$ALL" "a push runs everything" push apps/web/src/app/page.tsx
 expect "$ALL" "a manual run runs everything" workflow_dispatch README.md
 expect "$ALL" "a PR that changes nothing runs everything" pull_request

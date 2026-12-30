@@ -17,6 +17,25 @@ from agentspace.encryption import SecretBox  # noqa: E402
 from agentspace.session.migrate import upgrade_to_head  # noqa: E402
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """`--shard i/n`: run every n-th test from the i-th on, so CI can split the suite over n machines (ADR-111)."""
+    parser.addoption("--shard", metavar="i/n", help="run only every n-th test, starting at the i-th (from 1)")
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep only this shard's tests when `--shard` is given; the others are reported as deselected."""
+    shard: str | None = config.getoption("--shard")
+    if shard is None:
+        return
+    index, total = (int(part) for part in shard.split("/"))
+    if not 1 <= index <= total:
+        raise pytest.UsageError(f"--shard {shard}: i must be from 1 to n.")
+    # Every n-th test rather than whole files: a file's slow tests sit together, and this spreads them over the shards.
+    config.hook.pytest_deselected(items=[item for at, item in enumerate(items) if at % total != index - 1])
+    # TS: `[index - 1 :: total]` keeps every total-th item; `items[:] =` changes the list in place, as pytest needs.
+    items[:] = items[index - 1 :: total]
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
